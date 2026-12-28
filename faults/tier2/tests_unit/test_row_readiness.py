@@ -25,7 +25,7 @@ def test_a_worker_row_read_before_the_schema_exists_is_not_ready(monkeypatch: py
             return None
 
         def execute(self, *args: object) -> None:
-            raise psycopg.errors.UndefinedTable('relation "horsies.horsies_workers" does not exist')
+            raise psycopg.errors.UndefinedTable('relation "perennial.perennial_workers" does not exist')
 
     class _Connection(_Cursor):
         def cursor(self) -> _Cursor:

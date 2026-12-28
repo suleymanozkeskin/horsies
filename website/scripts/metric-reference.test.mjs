@@ -10,23 +10,23 @@ import {
 	seriesBound,
 } from './metric-reference.mjs';
 
-const TWO_METRICS = `horsies.task.attempts
-  prometheus: horsies_task_attempts_total
+const TWO_METRICS = `perennial.task.attempts
+  prometheus: perennial_task_attempts_total
   kind: counter
   unit: 1
   recorder: worker
   help: Attempts.
-  label task (horsies.task.name): declared task names, fallback "(unregistered)"
-  label outcome (horsies.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE"
+  label task (perennial.task.name): declared task names, fallback "(unregistered)"
+  label outcome (perennial.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE"
   label error_code (error.type): "" "TASK_TIMEOUT" then declared custom error codes, fallback "undeclared"
-horsies.task.run.duration
-  prometheus: horsies_task_run_duration_seconds
+perennial.task.run.duration
+  prometheus: perennial_task_run_duration_seconds
   kind: histogram
   unit: s
   recorder: worker
   help: Run time.
   buckets: 0.005 1
-  label version (horsies.version): the version of the process
+  label version (perennial.version): the version of the process
 `;
 
 /**
@@ -54,13 +54,13 @@ function refused(text) {
 describe('parseSnapshot', () => {
 	test('a block gives its names, kind, unit, recorder, buckets and labels in order', () => {
 		const [attempts, duration] = parsed(TWO_METRICS);
-		expect(attempts.name).toBe('horsies.task.attempts');
-		expect(attempts.prometheus).toBe('horsies_task_attempts_total');
+		expect(attempts.name).toBe('perennial.task.attempts');
+		expect(attempts.prometheus).toBe('perennial_task_attempts_total');
 		expect(attempts.kind).toBe('counter');
 		expect(attempts.unit).toBe('1');
 		expect(attempts.recorder).toBe('worker');
 		expect(attempts.labels.map((label) => label.name)).toEqual(['task', 'outcome', 'error_code']);
-		expect(attempts.labels[1].attribute).toBe('horsies.task.outcome');
+		expect(attempts.labels[1].attribute).toBe('perennial.task.outcome');
 		expect(duration.buckets).toEqual(['0.005', '1']);
 	});
 
@@ -114,8 +114,8 @@ describe('parseSnapshot', () => {
 	});
 
 	test('a name given twice is refused', () => {
-		const twice = TWO_METRICS.replace('horsies_task_run_duration_seconds', 'horsies_task_attempts_total');
-		expect(refused(twice).cause).toContain('prometheus horsies_task_attempts_total given twice');
+		const twice = TWO_METRICS.replace('perennial_task_run_duration_seconds', 'perennial_task_attempts_total');
+		expect(refused(twice).cause).toContain('prometheus perennial_task_attempts_total given twice');
 	});
 });
 
@@ -124,9 +124,9 @@ describe('seriesBound', () => {
 		const [attempts, duration] = parsed(TWO_METRICS);
 		expect(seriesBound(attempts)).toBeUndefined();
 		expect(seriesBound(duration)).toBe(1);
-		const closed = parsed(TWO_METRICS.replace('  label task (horsies.task.name): declared task names, fallback "(unregistered)"\n', '').replace(
+		const closed = parsed(TWO_METRICS.replace('  label task (perennial.task.name): declared task names, fallback "(unregistered)"\n', '').replace(
 			'  label error_code (error.type): "" "TASK_TIMEOUT" then declared custom error codes, fallback "undeclared"\n',
-			'  label execution (horsies.child.execution): "ISOLATED" "SHARED_ASYNC"\n',
+			'  label execution (perennial.child.execution): "ISOLATED" "SHARED_ASYNC"\n',
 		));
 		expect(seriesBound(closed[0])).toBe(6);
 	});
@@ -135,9 +135,9 @@ describe('seriesBound', () => {
 describe('renderPage', () => {
 	test('the page names each metric, its Prometheus name, its labels and their values', () => {
 		const page = renderPage(parsed(TWO_METRICS), 'core/src/telemetry/catalog_snapshot.txt');
-		expect(page).toContain('### horsies.task.attempts');
-		expect(page).toContain('| Prometheus name | `horsies_task_attempts_total` |');
-		expect(page).toContain('| `outcome` / `horsies.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE` |');
+		expect(page).toContain('### perennial.task.attempts');
+		expect(page).toContain('| Prometheus name | `perennial_task_attempts_total` |');
+		expect(page).toContain('| `outcome` / `perennial.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE` |');
 		expect(page).toContain('`""`, `TASK_TIMEOUT`, then the declared custom error codes; any other value is `undeclared`');
 		expect(page).toContain('| Lines per series | 5: 2 buckets, `+Inf`, `_sum`, `_count` |');
 		expect(page.endsWith('\n')).toBe(true);

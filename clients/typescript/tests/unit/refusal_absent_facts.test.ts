@@ -1,13 +1,13 @@
 // A member of a refusal record that the core always writes is a defect when it is missing. The key spellings and the shapes are
-// the ones of `core/src/operations/wire/refusal_record.rs`. Needs the addon for the id constructors: set HORSIES_NATIVE_ADDON_PATH.
+// the ones of `core/src/operations/wire/refusal_record.rs`. Needs the addon for the id constructors: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decodeRefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
-import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
-import "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect, isWireReason, refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import { decodeRefusalRecord } from "../../perennial/src/_catalog/wire_common.ts";
+import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
+import "../../perennial/src/engine/ids.ts";
+import { PerennialDefect, isWireReason, refusalFromRecord } from "../../perennial/src/engine/results.ts";
 import { refusalRecords } from "../support/recorded_outcomes.ts";
 import { refusalRecordOf } from "../support/refusal_records.ts";
 
@@ -27,12 +27,12 @@ function defectCause(action: () => unknown): string {
   try {
     action();
   } catch (error) {
-    assert.ok(error instanceof HorsiesDefect);
+    assert.ok(error instanceof PerennialDefect);
 
     return error.cause;
   }
 
-  return assert.fail("expected a HorsiesDefect");
+  return assert.fail("expected a PerennialDefect");
 }
 
 describe("a refusal record that lacks a member of its class is a defect", () => {

@@ -86,8 +86,8 @@ pub use environment::{
     PASSWORD_VARIABLE,
 };
 pub(crate) use idle_transaction::body_limits_sql;
-pub use schema::HORSIES_SCHEMA;
-pub(crate) use schema::{horsies_schema, horsies_search_path, HORSIES_SEARCH_PATH};
+pub use schema::PERENNIAL_SCHEMA;
+pub(crate) use schema::{perennial_schema, perennial_search_path, PERENNIAL_SEARCH_PATH};
 // The name of the password file in the home directory, for the tests of a
 // plan that no longer loads.
 #[cfg(test)]

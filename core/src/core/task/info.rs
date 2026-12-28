@@ -7,7 +7,7 @@ use crate::core::task::execution::ReportedExecution;
 use crate::core::types::status::TaskAttemptOutcome;
 use crate::core::types::TaskStatus;
 
-/// How a task run was created (`horsies_task_runs.origin`, `1..=8`).
+/// How a task run was created (`perennial_task_runs.origin`, `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TaskRunOrigin {
@@ -96,7 +96,7 @@ impl TaskRunOrigin {
     }
 }
 
-/// How a task body is invoked (`horsies_task_runs.invocation`, `1..=3`).
+/// How a task body is invoked (`perennial_task_runs.invocation`, `1..=3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum InvocationKind {
@@ -133,7 +133,7 @@ impl InvocationKind {
         }
     }
 
-    /// Whether this invocation runs via `horsies_attempt_queue`.
+    /// Whether this invocation runs via `perennial_attempt_queue`.
     pub const fn uses_attempt_queue(self) -> bool {
         match self {
             Self::Queued => true,
@@ -142,7 +142,7 @@ impl InvocationKind {
     }
 }
 
-/// Why a live attempt was asked to stop (`horsies_attempt_queue.stop_cause`). Each
+/// Why a live attempt was asked to stop (`perennial_attempt_queue.stop_cause`). Each
 /// variant is one of the stop causes of [`AttemptEndedBy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -191,7 +191,7 @@ impl AttemptStopCause {
     }
 }
 
-/// Terminal task-run facts matching `horsies_task_run_ends` in the 0.9.0 schema.
+/// Terminal task-run facts matching `perennial_task_run_ends` in the 0.9.0 schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskEndFacts {
     pub task_run_id: Uuid,
@@ -217,7 +217,7 @@ pub struct TaskEndFacts {
     pub error_data: Option<Vec<u8>>,
 }
 
-/// Superseded retry-attempt facts matching `horsies_task_run_superseded_attempts`
+/// Superseded retry-attempt facts matching `perennial_task_run_superseded_attempts`
 /// in the 0.9.0 schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SupersededAttemptFacts {
@@ -278,7 +278,7 @@ impl<R> ResultSlot<R> {
 /// ([`crate::broker::StoredEnvelopeText`]), with no typed decode (Python
 /// `PostgresBroker.get_task_info_async`). A client reads it with the task's
 /// types through [`TaskInfo::try_map_result`] (Python
-/// `Horsies.get_task_info_async`).
+/// `Perennial.get_task_info_async`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskInfo<R> {
     pub task_id: Uuid,

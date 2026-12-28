@@ -20,8 +20,8 @@ import {
   implement,
   ok,
   parseLostCall,
-} from "../../horsies/src/index.ts";
-import type { Horsies as HorsiesApp, Repeatable } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Perennial as PerennialApp, Repeatable } from "../../perennial/src/index.ts";
 import { DEFAULT_GIVE_UP_SETTINGS, LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import type { GiveUpSettings } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -99,7 +99,7 @@ const DEFINITIONS = Definitions({
 
 async function withApp(
   label: string,
-  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  body: (app: PerennialApp, rt: TestRuntime) => Promise<void>,
   settings: GiveUpSettings = { giveUpAfter: LOST_REPLY_GIVE_UP },
 ): Promise<void> {
   await withTempDatabase(label, async (url) => {
@@ -119,7 +119,7 @@ async function withApp(
   });
 }
 
-const CHECKSUM_DOMAIN = Buffer.from("horsies.text_form.v1\0", "utf8");
+const CHECKSUM_DOMAIN = Buffer.from("perennial.text_form.v1\0", "utf8");
 
 /** The same text with another format version in its header and a checksum that matches the new header. */
 function withFormatVersion(text: string, version: number): string {
@@ -373,7 +373,7 @@ describe("a lost call read back from its text", () => {
         rt.loseNextReply("SIGNAL");
         assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
       }),
-      /HorsiesDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
+      /PerennialDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
     );
     // The repair of a reply that is lost once needs time inside the bound, so this runtime has the default bound.
     await withApp("fault_met", async (app, rt) => {

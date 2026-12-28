@@ -102,9 +102,9 @@ async fn place_of(h: &GraphTestHarness, run: Uuid) -> Place {
         h.db.client()
             .query_one(
                 "SELECT v.version, r.execution_mode, q.priority \
-                 FROM horsies.horsies_wake_up_queue q \
-                 JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
-                 JOIN horsies.horsies_workflow_versions v \
+                 FROM perennial.perennial_wake_up_queue q \
+                 JOIN perennial.perennial_claim_routes r ON r.route_id = q.route_id \
+                 JOIN perennial.perennial_workflow_versions v \
                    ON v.workflow_version_id = r.workflow_version_id \
                  WHERE q.workflow_run_id = $1",
                 &[&run],
@@ -194,7 +194,7 @@ async fn release_with_the_record_of_a_reused_child(h: &GraphTestHarness, begun: 
     let released: String =
         h.db.client()
             .query_one(
-                "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
+                "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
                          p_exit_kind => 1::smallint, p_exit_value => 9)",
                 &[
                     &begun.workflow_run_id,
@@ -258,9 +258,9 @@ async fn move_to_version_2(h: &GraphTestHarness, run: Uuid) {
 async fn free_permits(h: &GraphTestHarness) -> Vec<(String, i64)> {
     h.db.client()
         .query(
-            "SELECT q.name, sum(s.free) FROM horsies.horsies_queue_permit_stripes s \
-             JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
-             JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+            "SELECT q.name, sum(s.free) FROM perennial.perennial_queue_permit_stripes s \
+             JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
+             JOIN perennial.perennial_queues q ON q.queue_id = p.queue_id \
              GROUP BY q.name ORDER BY q.name",
             &[],
         )
@@ -292,16 +292,17 @@ async fn a_re_arm_to_a_timer_is_due_at_once_when_work_arrived_while_the_wake_up_
         .await
         .expect("the re-arm");
     assert_eq!(released, WakeUpReleaseOutcome::Released);
-    let due: bool =
-        h.db.client()
-            .query_one(
-                "SELECT due_at <= horsies.horsies_now() FROM horsies.horsies_wake_up_queue \
+    let due: bool = h
+        .db
+        .client()
+        .query_one(
+            "SELECT due_at <= perennial.perennial_now() FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1",
-                &[&run],
-            )
-            .await
-            .expect("the wake-up entry of the run")
-            .get(0);
+            &[&run],
+        )
+        .await
+        .expect("the wake-up entry of the run")
+        .get(0);
     assert!(due, "the command waits in the inbox, and no timer is due");
     h.teardown().await;
 }

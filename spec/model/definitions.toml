@@ -1,6 +1,6 @@
-# horsies API v10: the definition kinds and the configuration kinds. A definition asks only for decisions: the
+# Perennial API v10: the definition kinds and the configuration kinds. A definition asks only for decisions: the
 # name, the types, the timeout (a task), the version and the deadline (a workflow), and the execution word. Every
-# other part has a stated default; `horsies check` prints every default that a definition uses.
+# other part has a stated default; `perennial check` prints every default that a definition uses.
 # Every length of time is whole microseconds. A length with a part below one microsecond is refused
 # (DURATION_NOT_WHOLE_MICROSECONDS), but the bound of a wait (`max_wait`), which nothing stores, rounds up to the next one.
 
@@ -61,7 +61,7 @@ required = ["name", "version", "execution", "deadline", "check_inputs"]
 inputs = [
   { name = "name", type = "text" }, { name = "version", type = "version number", bound = "1..32,767" },
   { name = "execution", type = "Execution" }, { name = "deadline", type = "duration or none" },
-  { name = "check_inputs", type = "non-empty list of In", bound = "1..100; horsies check validates the graphs of the check inputs" },
+  { name = "check_inputs", type = "non-empty list of In", bound = "1..100; perennial check validates the graphs of the check inputs" },
   { name = "queue", type = "Queue", default = "Queue.DEFAULT" },
   { name = "retention", type = "Retention", default = "the default_retention of Definitions" },
   { name = "signals", type = "list of Signal classes with no reply type", default = "none" },
@@ -75,9 +75,9 @@ body = "a builder from the input of the run to GraphEnd[T]"
 [definition.error]
 capability = ["DEF-2"]
 required = ["code"]
-form = "Python: a subclass of horsies.Error with the class keyword `code` (a frozen dataclass); TypeScript: defineError; Rust: #[derive(HorsiesError)]"
+form = "Python: a subclass of perennial.Error with the class keyword `code` (a frozen dataclass); TypeScript: defineError; Rust: #[derive(PerennialError)]"
 inputs = [{ name = "code", type = "text", bound = "A-Z first, then A-Z, 0-9, _; 1..64 bytes; not a built-in code, WORKFLOW_STOPPED, another end code of a run, an outcome kind (OutcomeKind), a reason name or a reason code (ReasonCode): ERROR_CODE_RESERVED, refused at the definition" }]
-decision = "A Python declared error is a subclass of horsies.Error (replacing @horsies.error); TaskResult[T, E] bounds E to horsies.Error; Retry.on takes only declared errors and built-in codes. The code is the class keyword `code=` (explicit, so a rename of the class never changes a stored code)"
+decision = "A Python declared error is a subclass of perennial.Error (replacing @perennial.error); TaskResult[T, E] bounds E to perennial.Error; Retry.on takes only declared errors and built-in codes. The code is the class keyword `code=` (explicit, so a rename of the class never changes a stored code)"
 
 [definition.signal]
 capability = ["DEF-23", "DEF-24"]
@@ -239,6 +239,6 @@ form = "encode(data, context) and decode(data, context) with CodecContext(role, 
 # v9 definition forms that v10 replaces, with the decision.
 "Execution.shared_async/shared_thread/isolated(queue, ...)" = "one required word Execution.SHARED or ISOLATED; the body says async or blocking; queue, cancel_grace and on_stop_request are their own optional arguments"
 "WorkflowExecution" = "a workflow takes the same Execution word; it never had a cancel grace (DEF-41 stays)"
-"@horsies.error(code)" = "class X(horsies.Error, code=...)"
+"@perennial.error(code)" = "class X(perennial.Error, code=...)"
 "retention (required)" = "a default on Definitions"
 "retry (required)" = "Retry.none() by default: at most one attempt"

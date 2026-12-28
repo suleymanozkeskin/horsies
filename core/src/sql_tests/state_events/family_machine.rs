@@ -41,16 +41,16 @@ const SETTLE_STEPS: usize = 40;
 /// The parent, its entry, its step of the child, and what its inbox holds.
 const READ_PARENT: &str = "\
 SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
-       q.state AS entry_state, q.due_at <= horsies.horsies_now() AS entry_is_due, \
+       q.state AS entry_state, q.due_at <= perennial.perennial_now() AS entry_is_due, \
        s.state AS child_step_state, \
-       EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+       EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                WHERE i.workflow_run_id = r.id AND i.kind = 4 AND i.command IN (1, 2)) \
            AS has_a_change_to_pass_on, \
-       EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+       EXISTS (SELECT 1 FROM perennial.perennial_workflow_run_inbox i \
                WHERE i.workflow_run_id = r.id AND i.kind = 3) AS is_told_of_the_end \
-FROM horsies.horsies_workflow_runs r \
-LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
-LEFT JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id AND s.kind = 4 \
+FROM perennial.perennial_workflow_runs r \
+LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
+LEFT JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id AND s.kind = 4 \
 WHERE r.id = $1";
 
 /// How the one run of the walk starts.
@@ -100,7 +100,7 @@ impl FamilyMachine {
             .db
             .client()
             .query_one(
-                "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT child_workflow_run_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND kind = 4",
                 &[&parent.run],
             )

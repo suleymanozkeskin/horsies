@@ -22,7 +22,7 @@ import {
   type Err,
   type NotCompleted,
   type WorkflowContext,
-} from "horsies";
+} from "perennial-engine";
 
 import { OrderOutOfStock, processOrder, reserveStock, Stock } from "./fixture";
 

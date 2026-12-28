@@ -1,4 +1,4 @@
-//! The end path of a run in a Rust child: the work of horsies after the
+//! The end path of a run in a Rust child: the work of Perennial after the
 //! body returned (encode, read-back, size check, frame write).
 //!
 //! Three things belong to it:

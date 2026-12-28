@@ -43,7 +43,7 @@ pub const PRODUCER_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(
 };
 
 /// Name of the threads of a producer runtime.
-pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
+pub const PRODUCER_THREAD_NAME: &str = "perennial-core";
 
 /// Stack of each thread of the process runtime (the worker threads and the
 /// blocking threads): 8 MiB, the default stack of a Linux main thread
@@ -71,7 +71,7 @@ pub const PRODUCER_THREAD_NAME: &str = "horsies-core";
 /// - the TypeScript graph integration test with nested joins
 ///   (`durable_and_graph.test.ts`, Bun): 2,048 KiB ends in SIGSEGV (exit 139,
 ///   inside the nested-joins test), 2,112 KiB passes (8/8, confirmed across
-///   three runs; margin 3.9 times at 8 MiB; not re-measured on horsies-build
+///   three runs; margin 3.9 times at 8 MiB; not re-measured on perennial-build
 ///   because `clients/typescript/node_modules` is absent).
 ///
 /// Margin: 8 MiB is at least 3.8 times the deepest measured need (2.1 MiB),

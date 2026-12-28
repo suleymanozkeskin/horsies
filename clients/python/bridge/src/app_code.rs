@@ -1,7 +1,7 @@
 //! Host code registry (`AppCodeParts`) bridging Python task bodies, database
 //! step bodies, durable bodies, graph builders, stored value type checks,
 //! child start hooks, notice handlers, and `TestRuntime` stand-ins to
-//! `horsies-core`.
+//! `perennial-core`.
 //!
 //! Async Python bodies are dispatched onto the host's `asyncio` event loop via
 //! `loop.call_soon_threadsafe` and started in a fresh `contextvars.copy_context()`
@@ -23,12 +23,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use horsies_core::check::{CheckText, DeclaredNumber};
-use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
-use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
-use horsies_core::host::step_statements::run_step_statement;
-use horsies_core::host::HostLoop;
-use horsies_core::host::{
+use perennial_core::check::{CheckText, DeclaredNumber};
+use perennial_core::client::{AttemptHandle, ClientFamily, HeldFence};
+use perennial_core::events::{encode_event, AnyEvent, FeedNotice};
+use perennial_core::host::step_statements::run_step_statement;
+use perennial_core::host::HostLoop;
+use perennial_core::host::{
     current_attempt, current_run, refused_return, returned_step_output, returned_workflow_output,
     run_cancel_signal, run_task_attempt, with_host_callback_mark, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts, ChildStartFuture,
@@ -43,12 +43,12 @@ use horsies_core::host::{
     TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
     UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
-use horsies_core::operations::CallOrigin;
-use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
-use horsies_core::testing::{
+use perennial_core::operations::CallOrigin;
+use perennial_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
+use perennial_core::testing::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
 };
-use horsies_core::values::JsonText;
+use perennial_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
@@ -1015,7 +1015,7 @@ struct BodyRun {
 }
 
 /// Bridge task completion callback for Python coroutines scheduled onto the host loop.
-#[pyclass(module = "horsies._core", name = "_PyCoroDone", frozen)]
+#[pyclass(module = "perennial._core", name = "_PyCoroDone", frozen)]
 struct PyCoroDone {
     reply: PyReplySlot,
     /// The run whose body the coroutine is: the tasks that the body left are
@@ -1075,7 +1075,7 @@ impl PyCoroDone {
 
 /// Starter posted via `loop.call_soon_threadsafe` to run a coroutine inside a
 /// fresh `contextvars.copy_context()` on the host asyncio event loop.
-#[pyclass(module = "horsies._core", name = "_PyCoroStart", frozen)]
+#[pyclass(module = "perennial._core", name = "_PyCoroStart", frozen)]
 struct PyCoroStart {
     event_loop: Py<PyAny>,
     make_coro: Mutex<Option<CoroFactory>>,
@@ -1098,12 +1098,12 @@ impl PyCoroStart {
         {
             let defect = crate::defect::panic_to_defect(
                 payload,
-                horsies_core::refusal::CoreComponent::HostCallback,
+                perennial_core::refusal::CoreComponent::HostCallback,
             );
             finish_coro_err(
                 &self.reply,
                 format!(
-                    "HorsiesDefect: {}: {}",
+                    "PerennialDefect: {}: {}",
                     defect.subject.text(),
                     defect.cause.text()
                 ),
@@ -1372,11 +1372,11 @@ enum BodyOutcomeEnd {
 }
 
 impl BodyOutcomeEnd {
-    fn code(&self) -> horsies_core::catalog::BuiltInCode {
+    fn code(&self) -> perennial_core::catalog::BuiltInCode {
         match self {
-            Self::NeverLookedAt(_) => horsies_core::catalog::BuiltInCode::UnhandledFailedOutcome,
+            Self::NeverLookedAt(_) => perennial_core::catalog::BuiltInCode::UnhandledFailedOutcome,
             Self::MaybeNeverLookedAt(_) => {
-                horsies_core::catalog::BuiltInCode::UnhandledMaybeOutcome
+                perennial_core::catalog::BuiltInCode::UnhandledMaybeOutcome
             }
             Self::Returned(end) => end.code(),
         }
@@ -1587,7 +1587,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
             let code = required_text(d, "error_code", subject);
             let message = optional_text(d, "error_message", subject);
             let data = declared_error_data(d, subject);
-            if let Some(built_in) = horsies_core::catalog::BuiltInCode::from_str_code(&code) {
+            if let Some(built_in) = perennial_core::catalog::BuiltInCode::from_str_code(&code) {
                 return body_built_in_end(built_in, message);
             }
             match CustomCode::parse(code) {
@@ -1855,7 +1855,7 @@ fn classify_durable_py_err(py: Python<'_>, err: &PyErr) -> HostBodyEnd {
         Ok(name) => name.to_string_lossy().into_owned(),
         Err(read_error) => format!("<unreadable error type: {read_error}>"),
     };
-    if ty_name == "_HorsiesSuspend" {
+    if ty_name == "_PerennialSuspend" {
         return HostBodyEnd::Suspended;
     }
     let msg = match err.value(py).str() {
@@ -1872,7 +1872,7 @@ fn classify_durable_py_err(py: Python<'_>, err: &PyErr) -> HostBodyEnd {
 /// (`task_body_built_in_end`). The client's own encoder always names the message of such an end; none is a
 /// client defect.
 fn body_built_in_end(
-    code: horsies_core::catalog::BuiltInCode,
+    code: perennial_core::catalog::BuiltInCode,
     message: Option<String>,
 ) -> RawTaskResult {
     let message = message.unwrap_or_else(|| {
@@ -1881,13 +1881,13 @@ fn body_built_in_end(
             code.as_str()
         )
     });
-    horsies_core::host::task_body_built_in_end(code, message)
+    perennial_core::host::task_body_built_in_end(code, message)
 }
 
 fn task_unhandled(message: &str) -> RawTaskResult {
     RawTaskResult::Err(TaskError {
         exception: None,
-        error_code: TaskErrorCode::BuiltIn(horsies_core::host::BuiltInTaskCode::Operational(
+        error_code: TaskErrorCode::BuiltIn(perennial_core::host::BuiltInTaskCode::Operational(
             OperationalCode::UnhandledException,
         )),
         data: None,

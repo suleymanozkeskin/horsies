@@ -4,26 +4,26 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Origin, RequestEndOutcome, RunEndKind, RunId, SignalOutcome, StateChangeCause,
     StepFacts, WaitError, WorkflowRunEvent,
     sets::{DurableRunEndReason, WorkflowRunEndCancel},
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
-use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers};
+use perennial_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::programs::imports::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::programs::imports::{
     self as program, CHILD_STEP_CANCEL, CHILD_STEP_KEEP, CHILD_STEP_WAITED, ChildDurableRef,
     ChildForm, ChildGraphRef, ChildSignalOut, Done, ImportIn, ImportRef, Label, NUDGE, Nudge,
     ROLES, child_label, gate_name,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const WINDOW: Duration = Duration::from_secs(3);
@@ -64,7 +64,7 @@ enum Child {
 }
 
 impl Child {
-    fn id(&self) -> &horsies::WorkflowRunId {
+    fn id(&self) -> &perennial::WorkflowRunId {
         match self {
             Child::Durable(run) => run.id(),
             Child::Graph(run) => run.id(),
@@ -124,7 +124,7 @@ impl Child {
                             Err(WaitError::NotCompleted(not_completed))
                                 if matches!(
                                     &not_completed.reason,
-                                    horsies::sets::GraphRunEndReason::Cancelled(cancelled)
+                                    perennial::sets::GraphRunEndReason::Cancelled(cancelled)
                                         if cancelled.code
                                             == WorkflowRunEndCancel::CancelledByParent
                                 )
@@ -145,7 +145,7 @@ impl Child {
     }
 }
 
-fn child_ref(job: &str, id: horsies::WorkflowRunId) -> Child {
+fn child_ref(job: &str, id: perennial::WorkflowRunId) -> Child {
     match form_of(job) {
         ChildForm::Durable => Child::Durable(program::child_durable_ref(id)),
         ChildForm::Graph => Child::Graph(program::child_graph_ref(id)),
@@ -164,7 +164,7 @@ async fn scenario(mode: Mode) {
         .expect("the worker starts");
     let pid = scenario.workers.pid(worker);
     let app = producer(program::definitions(mode), &url).expect("the app");
-    let _id = horsies_e2e::harness::live_worker_id(&app, pid).await;
+    let _id = perennial_e2e::harness::live_worker_id(&app, pid).await;
     wait_for_workers(&app, 1).await;
 
     let mut roots: BTreeMap<&'static str, ImportRef> = BTreeMap::new();
@@ -423,7 +423,7 @@ async fn sig_05_history_of_a_run_that_received_an_end_request_is_readable() {
         .expect("the worker starts");
     let pid = scenario.workers.pid(worker);
     let app = producer(program::definitions(mode), &url).expect("the app");
-    let _id = horsies_e2e::harness::live_worker_id(&app, pid).await;
+    let _id = perennial_e2e::harness::live_worker_id(&app, pid).await;
     wait_for_workers(&app, 1).await;
     let root = mix::start_run(&app, || {
         program::import_call(mode, job_input("JD", ChildForm::Durable, false))
@@ -474,7 +474,7 @@ async fn signal_scenario(mode: Mode) {
         .expect("the worker starts");
     let pid = scenario.workers.pid(worker);
     let app = producer(program::definitions(mode), &url).expect("the app");
-    let _id = horsies_e2e::harness::live_worker_id(&app, pid).await;
+    let _id = perennial_e2e::harness::live_worker_id(&app, pid).await;
     wait_for_workers(&app, 1).await;
     let root = mix::start_run(&app, || {
         program::signal_parent_call(

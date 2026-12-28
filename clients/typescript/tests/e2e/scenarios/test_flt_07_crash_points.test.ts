@@ -12,8 +12,8 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { CrashPoint as CrashPointValues } from "../../../horsies/src/_catalog/catalog.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { CrashPoint as CrashPointValues } from "../../../perennial/src/_catalog/catalog.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -164,7 +164,7 @@ function pairLabel(body: string, key: string, separator = ":"): string {
 }
 
 async function orderRef(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
   orderId: string,
@@ -175,7 +175,7 @@ async function orderRef(
 }
 
 function requireOrder(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
   orderId: string,
@@ -242,7 +242,7 @@ async function drive(
 }
 
 async function taskRunsOf(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<LabeledRun[]> {
@@ -315,7 +315,7 @@ async function taskRunsOf(
 }
 
 async function countLostAttempts(
-  app: H.Horsies,
+  app: H.Perennial,
   runs: readonly LabeledRun[],
   options: { readonly expectedCode: H.BuiltInCode; readonly expectedEndedBy: H.EndedBy },
 ): Promise<{ readonly lost: number; readonly lostByLabel: Map<string, Set<number>> }> {
@@ -341,9 +341,9 @@ async function countLostAttempts(
       if (end.kind === "ATTEMPT_FAILED") {
         assert.ok(label === "price:b1" && attempt.number === 1, `${label}: attempt ${String(attempt.number)} failed before the last`);
       } else {
-        assert.equal(end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${label}: ${JSON.stringify(attempt)}`);
+        assert.equal(end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${label}: ${JSON.stringify(attempt)}`);
 
-        if (end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+        if (end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
           throw new Error(`${label}: ${JSON.stringify(attempt)}`);
         }
 
@@ -397,7 +397,7 @@ async function dbRows(url: string): Promise<Readonly<Record<string, number>>> {
   }
 }
 
-async function liveWorkerIds(app: H.Horsies): Promise<H.WorkerId[]> {
+async function liveWorkerIds(app: H.Perennial): Promise<H.WorkerId[]> {
   const health = await app.ops.health();
 
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
@@ -414,7 +414,7 @@ function sameWorkerList(left: readonly H.WorkerId[], right: readonly H.WorkerId[
 }
 
 async function workflowRunsOf(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<invariants.AnyWorkflowRunRef[]> {

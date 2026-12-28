@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::HOOKS_PER_SUBJECT_MAXIMUM;
 
-/// The id of one registered hook target (`horsies_hook_targets.hook_target_id`).
+/// The id of one registered hook target (`perennial_hook_targets.hook_target_id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HookTargetId(i32);
 

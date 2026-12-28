@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
-    Attempt, AttemptStop, BuiltInCode, Execution, HorsiesError, KeyedSendOutcome, NoWaitApp, Once,
-    Origin, PROCESS_LOSS_CODES, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
+use perennial::{
+    Attempt, AttemptStop, BuiltInCode, Execution, KeyedSendOutcome, NoWaitApp, Once, Origin,
+    PROCESS_LOSS_CODES, PerennialError, Queue, Retention, Retry, Task, TaskRunRef, TaskSpec,
     sets::NoWaitKeyedSendReason,
 };
 use serde::{Deserialize, Serialize};
@@ -20,21 +20,21 @@ pub const PAYOUT_QUEUE: Queue = Queue::new("rideshare.payouts", 25);
 /// finds the first payout.
 pub const PAYOUT_KEY_KEEP: Duration = Duration::from_secs(30 * 86_400);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum DriverPayoutError {
-    #[horsies(code = "BANK_GATEWAY_UNAVAILABLE")]
+    #[perennial(code = "BANK_GATEWAY_UNAVAILABLE")]
     BankGatewayUnavailable { message: String },
-    #[horsies(code = "INVALID_BANK_ACCOUNT")]
+    #[perennial(code = "INVALID_BANK_ACCOUNT")]
     InvalidBankAccount { driver_id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum DispatchPayoutsError {
-    #[horsies(code = "INVALID_TIMEZONE")]
+    #[perennial(code = "INVALID_TIMEZONE")]
     InvalidTimezone { timezone_name: String },
-    #[horsies(code = "MISSING_SCHEDULE_SLOT")]
+    #[perennial(code = "MISSING_SCHEDULE_SLOT")]
     MissingScheduleSlot,
-    #[horsies(code = "LEDGER_UNAVAILABLE")]
+    #[perennial(code = "LEDGER_UNAVAILABLE")]
     LedgerUnavailable { message: String },
 }
 
@@ -130,7 +130,7 @@ fn payout_error(error: PayoutClientError) -> DriverPayoutError {
 
 pub struct PayDriver;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for PayDriver {
     const NAME: &'static str = "rideshare.pay_driver";
     type Input = DriverPayoutInput;
@@ -163,7 +163,7 @@ impl Task for PayDriver {
 
 pub struct DispatchWeeklyPayouts;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for DispatchWeeklyPayouts {
     const NAME: &'static str = "rideshare.dispatch_weekly_payouts";
     type Input = WeeklyPayoutBatchInput;

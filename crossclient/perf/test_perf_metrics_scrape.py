@@ -33,16 +33,16 @@ ROUNDS_WAIT: Final = timedelta(seconds=1)
 each round is two local reads."""
 
 EXPOSITION: Final = """\
-# HELP horsies_telemetry_events_dropped_total Events that did not reach the handler child.
-# TYPE horsies_telemetry_events_dropped_total counter
-horsies_telemetry_events_dropped_total{cause="queue_full"} 3
-horsies_telemetry_events_dropped_total{cause="child_down"} 40
-# TYPE horsies_telemetry_handler_dropped_total counter
-horsies_telemetry_handler_dropped_total{handler="app.a"} 2
-horsies_telemetry_handler_dropped_total{handler="app.b"} 5
-horsies_task_run_duration_seconds_bucket{task="t",le="0.005"} 10
-horsies_task_run_duration_seconds_sum{task="t"} 0.25
-horsies_task_run_duration_seconds_count{task="t"} 10
+# HELP perennial_telemetry_events_dropped_total Events that did not reach the handler child.
+# TYPE perennial_telemetry_events_dropped_total counter
+perennial_telemetry_events_dropped_total{cause="queue_full"} 3
+perennial_telemetry_events_dropped_total{cause="child_down"} 40
+# TYPE perennial_telemetry_handler_dropped_total counter
+perennial_telemetry_handler_dropped_total{handler="app.a"} 2
+perennial_telemetry_handler_dropped_total{handler="app.b"} 5
+perennial_task_run_duration_seconds_bucket{task="t",le="0.005"} 10
+perennial_task_run_duration_seconds_sum{task="t"} 0.25
+perennial_task_run_duration_seconds_count{task="t"} 10
 """
 
 
@@ -52,7 +52,7 @@ class TestExposition:
         assert isinstance(samples, tuple)
         assert len(samples) == 7
         assert samples[0] == Sample(
-            name='horsies_telemetry_events_dropped_total',
+            name='perennial_telemetry_events_dropped_total',
             labels=(('cause', 'queue_full'),),
             value=3.0,
         )

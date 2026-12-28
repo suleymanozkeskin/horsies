@@ -1,7 +1,7 @@
 """Fault Row L16: Kill ``LISTEN`` backend + session-cut cancel recovery.
 
 Exercises both cancel-delivery paths on the live worker with external proof:
-- 16A: ``pg_terminate_backend`` on the verified ``LISTEN "horsies_task_cancel"``
+- 16A: ``pg_terminate_backend`` on the verified ``LISTEN "perennial_task_cancel"``
   session backend, proving ``0`` active ``LISTEN`` backends before calling
   ``cancel_task(..., CancelPolicy.INCLUDE_RUNNING)`` and confirming listener
   reconnect plus bounded cancel delivery.
@@ -24,7 +24,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.harness.compat_api import is_ok, send_task
 
@@ -60,10 +60,10 @@ CONTROL_HEARTBEAT_EXTRA_S: Final = 2.0
 async def _cancel_task(handle: object) -> bool:
     outcome = await instance.app.cancel(
         handle.ref,
-        scope=horsies.CancelScope.STOP_IF_RUNNING,
+        scope=perennial.CancelScope.STOP_IF_RUNNING,
         reason='l16 fault probe',
     )
-    return isinstance(outcome, (horsies.Applied, horsies.AlreadyInTargetState))
+    return isinstance(outcome, (perennial.Applied, perennial.AlreadyInTargetState))
 
 
 @pytest.mark.fault_row('L16')
@@ -87,7 +87,7 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
     )
 
     # ------------------------------------------------------------------
-    # Sub-case 16A: Kill the verified LISTEN "horsies_task_cancel" backend.
+    # Sub-case 16A: Kill the verified LISTEN "perennial_task_cancel" backend.
     # ------------------------------------------------------------------
     run_id_a = fault_env.new_run_id('l16a')
     sent_a = await send_task(
@@ -145,11 +145,11 @@ async def test_l16_listener_killed_cancel(fault_env: FaultEnv) -> None:
             fault='pg_terminate_backend on verified LISTEN connection + session-cut cancel recovery',
             invariant='Cancel reaches running task body within one beat interval + cancel read bound',
             clients='Python',
-            precondition='Worker LISTEN "horsies_task_cancel" session visible in pg_stat_activity',
+            precondition='Worker LISTEN "perennial_task_cancel" session visible in pg_stat_activity',
             verdict=decision.verdict,
             calibrated=False,
             summary=(
-                f'NOT_EXERCISED: no LISTEN "horsies_task_cancel" session found in pg_stat_activity '
+                f'NOT_EXERCISED: no LISTEN "perennial_task_cancel" session found in pg_stat_activity '
                 f'[reason={decision.reason}]'
             ),
             duration_s=round(time.monotonic() - started, 2),

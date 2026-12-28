@@ -8,11 +8,11 @@ mod common;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError, Queue, RunStop,
     StartOutcome, TestRuntime, TestSettings, WaitAnswer, WorkflowContext,
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 use standard_programs::operator_repair::domain::RepairAction;
 use standard_programs::operator_repair::main::repair_quarantined_runs;
 use standard_programs::quick_start::main::definitions as quick_start_definitions;
@@ -29,7 +29,7 @@ static BODY_HAS_DEFECT: AtomicBool = AtomicBool::new(true);
 
 struct FlakyWorkflow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for FlakyWorkflow {
     const NAME: &'static str = "flaky_repair_workflow";
     const VERSION: u16 = 1;

@@ -1,4 +1,4 @@
-//! Plain domain records and closed choices of keyed send and wait. No horsies name.
+//! Plain domain records and closed choices of keyed send and wait. No Perennial name.
 
 use serde::{Deserialize, Serialize};
 

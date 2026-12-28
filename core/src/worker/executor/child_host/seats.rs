@@ -151,12 +151,12 @@ use crate::ExecutionMode;
 
 /// How often the poll watch reads the polls in progress.
 pub(super) const POLL_WATCH_INTERVAL: Duration = Duration::from_millis(250);
-const POLL_WATCH_THREAD_NAME: &str = "horsies-child-poll-watch";
+const POLL_WATCH_THREAD_NAME: &str = "perennial-child-poll-watch";
 /// The location of a `loop_blocked` report of a host loop: the core does
 /// not see the code that the host runs.
 const HOST_LOOP_LOCATION: &str = "the event loop of the host program";
 /// The name of the seat threads of a shared thread child.
-pub(super) const SEAT_THREAD_NAME: &str = "horsies-child-seat";
+pub(super) const SEAT_THREAD_NAME: &str = "perennial-child-seat";
 /// The location of a `loop_blocked` report of a wake-up body.
 const WAKE_UP_BODY_LOCATION: &str = "wake_up_body";
 

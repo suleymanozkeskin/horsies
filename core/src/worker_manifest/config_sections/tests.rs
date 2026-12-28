@@ -40,7 +40,7 @@ fn fixture() -> wire::WorkerManifest {
 
 fn config() -> AppConfig {
     AppConfig::from_database_url(
-        "postgresql://app@db.example/horsies",
+        "postgresql://app@db.example/perennial",
         crate::test_support::TEST_KEY_HORIZON,
     )
 }

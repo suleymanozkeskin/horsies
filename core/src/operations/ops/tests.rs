@@ -153,7 +153,7 @@ async fn a_drain_of_an_unknown_worker_and_of_a_dead_worker_is_refused_with_its_o
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now() WHERE worker_id = $1",
             &[&fx.ids.worker_id],
         )
         .await

@@ -6,6 +6,6 @@ fn assert_send_and_sync<T: Send + Sync>() {}
 
 #[test]
 fn the_app_is_send_and_sync() {
-    assert_send_and_sync::<horsies::Client>();
-    assert_send_and_sync::<std::sync::Arc<horsies::Client>>();
+    assert_send_and_sync::<perennial::Client>();
+    assert_send_and_sync::<std::sync::Arc<perennial::Client>>();
 }

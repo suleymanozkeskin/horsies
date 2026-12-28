@@ -7,23 +7,24 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use horsies::blocking::Attempt as BlockingAttempt;
-use horsies::{
-    PROCESS_LOSS_CODES, AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
-    CommandOutcome, Config, Database, Definitions, EndedBy, Execution, HeldAnswer, HorsiesError,
-    InvalidConfig, IsolatedProcesses, KeyedSendOutcome, KeyedSent, MetricsEndpoint, NoError, Once,
-    Origin, OutboxTransaction, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld, SendOutcome,
-    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task, TaskRunFacts, TaskRunId,
-    TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, Telemetry, WaitAnswer, WaitError, Worker,
+use perennial::blocking::Attempt as BlockingAttempt;
+use perennial::{
+    AnyHeldCall, Attempt, AttemptEnd, AttemptFacts, AttemptStop, BlockingTask, BuiltInCode, Client,
+    CommandOutcome, Config, Database, Definitions, EndedBy, Execution, HeldAnswer, InvalidConfig,
+    IsolatedProcesses, KeyedSendOutcome, KeyedSent, MetricsEndpoint, NoError, Once, Origin,
+    OutboxTransaction, PerennialError, Reason, ReasonCode, Retry, RunEndKind, RunId, SendHeld,
+    SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, Task,
+    TaskRunFacts, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode, TaskSpec, Telemetry,
+    WaitAnswer, WaitError, Worker, PROCESS_LOSS_CODES,
 };
-use horsies_core::text_forms::{TaskRunIdText, TextFormError};
+use perennial_core::text_forms::{TaskRunIdText, TextFormError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
-const DEFAULT_DB_URL: &str = "postgresql://horsies:horsies@postgres:5432/horsies_faults_rust?application_name=fault_rust_default";
+const DEFAULT_DB_URL: &str = "postgresql://perennial:perennial@postgres:5432/perennial_faults_rust?application_name=fault_rust_default";
 const DEFAULT_SHARED_DIR: &str = "/fault-shared";
 const GATE_POLL_MS: u64 = 20;
 const HEALTHCHECK_WAIT_SLICE_S: u64 = 5;
@@ -37,11 +38,11 @@ const RERUN_KEEP_S: u64 = 24 * 3_600;
 /// Matches Python faults/tier1/app/instance.py::L5_TASK_TIMEOUT_MS (600 s).
 pub const L5_SHARED_TIMEOUT_MS: u64 = 600_000;
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum FaultError {
-    #[horsies(code = "EXTERNAL_STORE_ERROR")]
+    #[perennial(code = "EXTERNAL_STORE_ERROR")]
     ExternalStoreError { message: String },
-    #[horsies(code = "L48_SEED_FAILURE")]
+    #[perennial(code = "L48_SEED_FAILURE")]
     L48SeedFailure { message: String },
 }
 
@@ -331,7 +332,7 @@ fn l2_l5_retry() -> Retry<FaultError> {
 
 pub struct FaultHealthcheck;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultHealthcheck {
     const NAME: &'static str = "fault_healthcheck";
     type Input = EmptyInput;
@@ -349,7 +350,7 @@ impl Task for FaultHealthcheck {
 
 pub struct FaultEcho;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultEcho {
     const NAME: &'static str = "fault_echo";
     type Input = LabelInput;
@@ -367,15 +368,15 @@ impl Task for FaultEcho {
 
 pub struct FaultL3StartProbe;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL3StartProbe {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL3StartProbe {
     const NAME: &'static str = "fault_l3_start_probe";
     type Input = L3StartProbeInput;
     type Output = String;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
     }
 
     fn run(
@@ -481,15 +482,15 @@ fn run_l2_body_sync(
 
 pub struct FaultL2FinalizeOnce;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL2FinalizeOnce {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL2FinalizeOnce {
     const NAME: &'static str = "fault_l2_finalize_once";
     type Input = L2L5Input;
     type Output = AttemptOutcomePayload;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
     }
 
     fn run(
@@ -503,15 +504,15 @@ impl horsies::BlockingTask for FaultL2FinalizeOnce {
 
 pub struct FaultL2FinalizeRetryable;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL2FinalizeRetryable {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL2FinalizeRetryable {
     const NAME: &'static str = "fault_l2_finalize_retryable";
     type Input = L2L5Input;
     type Output = AttemptOutcomePayload;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
             .retry(l2_l5_retry())
     }
 
@@ -630,15 +631,15 @@ fn run_l5_sync_body(
 
 pub struct FaultL5Zombie;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL5Zombie {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL5Zombie {
     const NAME: &'static str = "fault_l5_zombie";
     type Input = L2L5Input;
     type Output = AttemptOutcomePayload;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
             .retry(l2_l5_retry())
     }
 
@@ -659,15 +660,15 @@ impl horsies::BlockingTask for FaultL5Zombie {
 
 pub struct FaultL5ZombieDefaultPolicy;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL5ZombieDefaultPolicy {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL5ZombieDefaultPolicy {
     const NAME: &'static str = "fault_l5_zombie_default_policy";
     type Input = L2L5Input;
     type Output = AttemptOutcomePayload;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(Execution::Isolated, Duration::from_secs(60))
     }
 
     fn run(
@@ -783,7 +784,7 @@ async fn run_l5_async_body(
 
 pub struct FaultL5ZombieSharedAsync;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultL5ZombieSharedAsync {
     const NAME: &'static str = "fault_l5_zombie_shared_async";
     type Input = L2L5Input;
@@ -810,15 +811,15 @@ impl Task for FaultL5ZombieSharedAsync {
 
 pub struct FaultL5ZombieSharedThread;
 
-#[horsies::task]
-impl horsies::BlockingTask for FaultL5ZombieSharedThread {
+#[perennial::task]
+impl perennial::BlockingTask for FaultL5ZombieSharedThread {
     const NAME: &'static str = "fault_l5_zombie_shared_thread";
     type Input = L2L5Input;
     type Output = AttemptOutcomePayload;
     type Error = FaultError;
 
-    fn spec() -> horsies::BlockingTaskSpec<Self> {
-        horsies::BlockingTaskSpec::new(
+    fn spec() -> perennial::BlockingTaskSpec<Self> {
+        perennial::BlockingTaskSpec::new(
             Execution::Shared,
             Duration::from_millis(L5_SHARED_TIMEOUT_MS),
         )
@@ -842,7 +843,7 @@ impl horsies::BlockingTask for FaultL5ZombieSharedThread {
 
 pub struct FaultL47SendInEcho;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultL47SendInEcho {
     const NAME: &'static str = "fault_l47_send_in_echo";
     type Input = LabelInput;
@@ -860,7 +861,7 @@ impl Task for FaultL47SendInEcho {
 
 pub struct FaultL48SendInEcho;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultL48SendInEcho {
     const NAME: &'static str = "fault_l48_send_in_echo";
     type Input = LabelInput;
@@ -878,7 +879,7 @@ impl Task for FaultL48SendInEcho {
 
 pub struct FaultL48RerunSource;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FaultL48RerunSource {
     const NAME: &'static str = "fault_l48_rerun_source";
     type Input = RerunSourceInput;
@@ -1100,11 +1101,12 @@ fn task_meta(name: &str) -> (u32, &'static str) {
 fn task_status_text(status: &TaskRunState) -> &'static str {
     match status {
         TaskRunState::Open(open) => match open.code {
-            horsies::TaskRunOpenCode::Waiting | horsies::TaskRunOpenCode::WaitsForWorkflowRun => {
-                "PENDING"
+            perennial::TaskRunOpenCode::Waiting
+            | perennial::TaskRunOpenCode::WaitsForWorkflowRun => "PENDING",
+            perennial::TaskRunOpenCode::Claimed => "CLAIMED",
+            perennial::TaskRunOpenCode::Running | perennial::TaskRunOpenCode::Cancelling => {
+                "RUNNING"
             }
-            horsies::TaskRunOpenCode::Claimed => "CLAIMED",
-            horsies::TaskRunOpenCode::Running | horsies::TaskRunOpenCode::Cancelling => "RUNNING",
         },
         TaskRunState::Ended(ended) => match ended.end {
             RunEndKind::Completed => "COMPLETED",
@@ -1128,7 +1130,7 @@ fn attempt_outcome(fact: &AttemptFacts) -> &'static str {
         AttemptFacts::Ended(ended) => match &ended.end {
             AttemptEnd::Completed { .. } => "COMPLETED",
             AttemptEnd::Failed { .. } => "FAILED",
-            AttemptEnd::EndedByHorsies { .. } => "WORKER_FAILURE",
+            AttemptEnd::EndedByEngine { .. } => "WORKER_FAILURE",
             AttemptEnd::Cancelled { .. } => "CANCELLED",
         },
     }
@@ -1142,7 +1144,7 @@ fn attempt_error_code(fact: &AttemptFacts) -> Option<String> {
     match &ended.end {
         AttemptEnd::Completed { .. } => None,
         AttemptEnd::Failed { error, .. } => Some(error.code.clone()),
-        AttemptEnd::EndedByHorsies { code, .. } => Some(code.text().to_owned()),
+        AttemptEnd::EndedByEngine { code, .. } => Some(code.text().to_owned()),
         AttemptEnd::Cancelled { cause, .. } => Some(ReasonCode::from(*cause).text().to_owned()),
     }
 }
@@ -1151,7 +1153,7 @@ fn attempt_recorded_by_recovery(fact: &AttemptFacts) -> bool {
     match fact {
         AttemptFacts::Ended(ended) => matches!(
             &ended.end,
-            AttemptEnd::EndedByHorsies {
+            AttemptEnd::EndedByEngine {
                 ended_by: EndedBy::Recovery,
                 ..
             }
@@ -1169,7 +1171,7 @@ fn attempt_ended_at(fact: &AttemptFacts) -> Option<chrono::DateTime<chrono::Utc>
         AttemptFacts::Ended(ended) => Some(match &ended.end {
             AttemptEnd::Completed { ended_at }
             | AttemptEnd::Failed { ended_at, .. }
-            | AttemptEnd::EndedByHorsies { ended_at, .. }
+            | AttemptEnd::EndedByEngine { ended_at, .. }
             | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
         }),
         AttemptFacts::ReleasedAtDrain(released) => Some(released.released_at),
@@ -1345,7 +1347,7 @@ async fn wait_worker_state(
             Ok(report) => {
                 for entry in &report.workers {
                     match entry {
-                        horsies::WorkerEntry::Reported(facts) => {
+                        perennial::WorkerEntry::Reported(facts) => {
                             let snap_s = facts.snapshot_at.timestamp() as f64
                                 + f64::from(facts.snapshot_at.timestamp_subsec_nanos()) / 1e9;
                             if facts.hostname == hostname && snap_s >= since_epoch_s {
@@ -1378,13 +1380,13 @@ async fn list_task_ids(task_name: &str) -> Result<Vec<String>, String> {
     let rows = client
         .query(
             "SELECT t.id::text AS task_run_id
-             FROM horsies.horsies_task_runs t
-             JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id
+             FROM perennial.perennial_task_runs t
+             JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id
              WHERE n.name = $1
              UNION
              SELECT e.task_run_id::text AS task_run_id
-             FROM horsies.horsies_task_run_ends e
-             JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id
+             FROM perennial.perennial_task_run_ends e
+             JOIN perennial.perennial_task_names n ON n.task_name_id = e.task_name_id
              WHERE n.name = $1
              ORDER BY task_run_id",
             &[&task_name],
@@ -1592,7 +1594,7 @@ async fn read_command(
                 Ok(HeldAnswer::CallNotCommitted) => {
                     return Ok(command_json("not_recorded", None, None, None, None));
                 }
-                Ok(HeldAnswer::Resolved(horsies::KeyedRerunOutcome::Rerun(rerun))) => {
+                Ok(HeldAnswer::Resolved(perennial::KeyedRerunOutcome::Rerun(rerun))) => {
                     let tid = task_id_uuid(rerun.run.id());
                     return Ok(command_json(
                         "rerun_enqueued",
@@ -1602,7 +1604,7 @@ async fn read_command(
                         None,
                     ));
                 }
-                Ok(HeldAnswer::Resolved(horsies::KeyedRerunOutcome::AlreadyRerun(rerun))) => {
+                Ok(HeldAnswer::Resolved(perennial::KeyedRerunOutcome::AlreadyRerun(rerun))) => {
                     let tid = task_id_uuid(rerun.run.id());
                     return Ok(command_json(
                         "rerun_key_replayed",
@@ -1979,9 +1981,9 @@ async fn hold_at_gate(gate: &TxGate, command_id: &str) -> Result<GateStep, Strin
     }
 }
 
-async fn run_tx_action<C: horsies::CallerConnection>(
+async fn run_tx_action<C: perennial::CallerConnection>(
     client: &Client,
-    caller: &mut horsies::CallerTransaction<'_, C>,
+    caller: &mut perennial::CallerTransaction<'_, C>,
     action: &TxAction,
 ) -> Result<String, TxPhaseError> {
     match action {

@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, IsolatedProcesses, Schedule, SchedulePattern,
     ScheduleSet, Scheduler, SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker,
     WorkflowPolicy,
@@ -66,7 +66,7 @@ pub struct ShowcaseApp {
 pub enum ShowcaseAppError {
     #[error("settings: {0}")]
     Settings(SettingsError),
-    #[error("horsies config: {0}")]
+    #[error("Perennial config: {0}")]
     Config(String),
 }
 
@@ -208,7 +208,7 @@ fn monthly(day: u32, hour: u32, minute: u32) -> SchedulePattern {
 
 fn schedule(
     name: &str,
-    target: impl horsies::ScheduleTarget,
+    target: impl perennial::ScheduleTarget,
     pattern: SchedulePattern,
 ) -> Schedule {
     let _ = name;
@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn every_task_registers_and_check_passes() {
-        let passed = horsies::check(&definitions()).expect("the app check");
+        let passed = perennial::check(&definitions()).expect("the app check");
         assert_eq!(
             passed.definitions,
             u32::try_from(ALL_TASK_NAMES.len() + ALL_WORKFLOW_NAMES.len() + 29).unwrap_or(0)
@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn every_workflow_is_listed() {
-        let passed = horsies::check(&definitions()).expect("the app check");
+        let passed = perennial::check(&definitions()).expect("the app check");
         assert_eq!(
             passed.builders_run,
             u32::try_from(ALL_WORKFLOW_NAMES.len() - DURABLE_FUNCTION_NAMES.len()).unwrap_or(0)

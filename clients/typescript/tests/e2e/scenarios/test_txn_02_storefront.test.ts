@@ -8,7 +8,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import * as helpers from "./helpers.ts";
@@ -37,7 +37,7 @@ BEGIN
     PERFORM pg_sleep(30);
     RETURN OLD;
 END $$;
-CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.horsies_app_outbox
+CREATE TRIGGER e2e_hold_outbox_delete BEFORE DELETE ON public.perennial_app_outbox
 FOR EACH ROW EXECUTE FUNCTION e2e_hold_outbox_delete();
 `;
 
@@ -73,7 +73,7 @@ async function countRows(url: string, sql: string): Promise<number> {
 }
 
 const outboxRows = (appUrl: string): Promise<number> =>
-  countRows(appUrl, "SELECT count(*)::int AS n FROM public.horsies_app_outbox");
+  countRows(appUrl, "SELECT count(*)::int AS n FROM public.perennial_app_outbox");
 
 const cartRows = (appUrl: string): Promise<number> =>
   countRows(appUrl, "SELECT count(*)::int AS n FROM e2e_carts");
@@ -100,7 +100,7 @@ async function releaseOutboxDeletes(appUrl: string): Promise<void> {
       "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
       + "WHERE datname = current_database() AND pid <> pg_backend_pid()",
     );
-    await client.query("DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.horsies_app_outbox");
+    await client.query("DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.perennial_app_outbox");
     await client.query("DROP FUNCTION IF EXISTS e2e_hold_outbox_delete()");
   } finally {
     await client.end();
@@ -109,7 +109,7 @@ async function releaseOutboxDeletes(appUrl: string): Promise<void> {
 
 /** One application transaction on the app database: the cart row, a held start of checkout, a held email send and a
  * held signal_or_start of cart_session; then the commit of the application. */
-async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId: string): Promise<CartCalls> {
+async function commitCart(app: H.Perennial, prog: Program, appUrl: string, cartId: string): Promise<CartCalls> {
   const connection = new Client({ connectionString: appUrl });
 
   await connection.connect();
@@ -163,7 +163,7 @@ async function commitCart(app: H.Horsies, prog: Program, appUrl: string, cartId:
 
 /** The answer of a held checkout start once it is STARTED (before that: not committed yet or not applied yet). */
 async function startedAnswerOf(
-  app: H.Horsies,
+  app: H.Perennial,
   call: H.HeldStart<CheckoutRunRef>,
   what: string,
 ): Promise<H.Started<CheckoutRunRef>> {
@@ -179,7 +179,7 @@ async function startedAnswerOf(
 
 /** The answer of a held email send once it is SENT (before that: not committed yet or not applied yet). */
 async function sentAnswerOf(
-  app: H.Horsies,
+  app: H.Perennial,
   call: H.HeldSend<EmailRunRef>,
   what: string,
 ): Promise<H.Sent<EmailRunRef>> {
@@ -195,7 +195,7 @@ async function sentAnswerOf(
 
 /** The answer of a held signal_or_start once it is STARTED_WITH_SIGNAL. */
 async function sessionAnswerOf(
-  app: H.Horsies,
+  app: H.Perennial,
   call: H.HeldSignalOrStart<SessionRunRef, H.SignalSent>,
   what: string,
 ): Promise<H.StartedWithSignal<SessionRunRef, H.SignalSent>> {
@@ -220,7 +220,7 @@ describe("TXN-02 the storefront on its own database", () => {
         await setupConnection.query("CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)");
         await setupConnection.end();
 
-        const created = H.Horsies.create(prog.definitions, {
+        const created = H.Perennial.create(prog.definitions, {
           database: { url },
           appDatabases: [
             { name: SALES_DATABASE, url: appUrl, relayWake: { kind: "POLL", every: POLL_EVERY } },
@@ -238,7 +238,7 @@ describe("TXN-02 the storefront on its own database", () => {
         let listen: harness.WorkerProcess | undefined;
 
         try {
-          // A short worker with no app database installs the horsies schema (and opens today's id range), so the
+          // A short worker with no app database installs the Perennial schema (and opens today's id range), so the
           // application can install the outbox table before its worker starts.
           const setup = workers.start("storefront:shared_async", {
             name: "setup",
@@ -454,9 +454,9 @@ async function withStorefront<T>(
   url: string,
   appUrl: string,
   relayWake: H.RelayWake,
-  body: (app: H.Horsies) => Promise<T>,
+  body: (app: H.Perennial) => Promise<T>,
 ): Promise<T> {
-  const created = H.Horsies.create(program().definitions, {
+  const created = H.Perennial.create(program().definitions, {
     database: { url },
     appDatabases: [{ name: SALES_DATABASE, url: appUrl, relayWake }],
   });
@@ -471,7 +471,7 @@ async function withStorefront<T>(
 }
 
 /** A fresh app database with the table of the application and the outbox table. A short worker with no app database
- * installs the horsies schema first: the install of the outbox compares the two installations. */
+ * installs the Perennial schema first: the install of the outbox compares the two installations. */
 async function withAppDatabase<T>(scenario: harness.Scenario, body: (appUrl: string) => Promise<T>): Promise<T> {
   return await withTempDatabase("txn02_relay_app", async (appUrl) => {
     await rowsOf(appUrl, "CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)");
@@ -529,7 +529,7 @@ interface ApplyTimes {
 }
 
 /** Commit one cart through `app` and read the answer of its held start until a relay applied it. */
-async function applyTimes(app: H.Horsies, prog: Program, appUrl: string, cartId: string): Promise<ApplyTimes> {
+async function applyTimes(app: H.Perennial, prog: Program, appUrl: string, cartId: string): Promise<ApplyTimes> {
   let notAppliedAt = harness.monotonicMs();
   const cart = await commitCart(app, prog, appUrl, cartId);
   const committedAt = harness.monotonicMs();
@@ -551,7 +551,7 @@ async function applyTimes(app: H.Horsies, prog: Program, appUrl: string, cartId:
 }
 
 /** Every call of every cart had its effect once. */
-async function checkCartsDone(app: H.Horsies, url: string, cartIds: ReadonlySet<string>): Promise<void> {
+async function checkCartsDone(app: H.Perennial, url: string, cartIds: ReadonlySet<string>): Promise<void> {
   await helpers.waitEffectKeys(url, "checkout", cartIds);
   await helpers.waitEffectKeys(url, "email", cartIds);
   // A body writes its effect before its run ends. A run that never ends fails here at the bound.
@@ -579,19 +579,19 @@ async function checkCartsDone(app: H.Horsies, url: string, cartIds: ReadonlySet<
 const roundIds = (prefix: string): string[] => Array.from({ length: ROUNDS }, (_, number) => `${prefix}-${String(number)}`);
 
 interface ListenRefusal {
-  /** A session URL on which the LISTEN of a relay can never work: the horsies database gets no notice of the app
+  /** A session URL on which the LISTEN of a relay can never work: the Perennial database gets no notice of the app
    * database. */
-  readonly sessionUrl: (horsiesUrl: string) => string;
-  /** The exit code of `horsies worker` for the refusal: 3 a deployment problem. */
+  readonly sessionUrl: (perennialUrl: string) => string;
+  /** The exit code of `perennial worker` for the refusal: 3 a deployment problem. */
   readonly exitCode: number;
   readonly line: string;
 }
 
 const LISTEN_REFUSALS: Readonly<Record<string, ListenRefusal>> = {
   listen_on_another_database: {
-    sessionUrl: (horsiesUrl) => horsiesUrl,
+    sessionUrl: (perennialUrl) => perennialUrl,
     exitCode: 3,
-    line: "horsies worker refused [APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED]",
+    line: "perennial worker refused [APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED]",
   },
 };
 

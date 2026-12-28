@@ -9,7 +9,7 @@ from typing import Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -40,7 +40,7 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
             blocker.execute('BEGIN')
             # The holder waits for the next fire for longer than a scenario database lets a transaction stand idle.
             blocker.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
-            blocker.execute('LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE')
+            blocker.execute('LOCK TABLE perennial.perennial_schedule_state IN SHARE MODE')
             blocker_pid_row = blocker.execute('SELECT pg_backend_pid()').fetchone()
             assert blocker_pid_row is not None
             blocker_pid = int(blocker_pid_row[0])
@@ -53,8 +53,8 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
                         FROM pg_locks l
                         JOIN pg_class c ON c.oid = l.relation
                         JOIN pg_namespace n ON n.oid = c.relnamespace
-                        WHERE n.nspname = 'horsies'
-                          AND c.relname = 'horsies_schedule_state'
+                        WHERE n.nspname = 'perennial'
+                          AND c.relname = 'perennial_schedule_state'
                           AND NOT l.granted
                           AND l.mode = 'RowExclusiveLock'
                           AND l.pid <> %s
@@ -70,8 +70,8 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
             assert blocked_pid > 0
             with psycopg.connect(url, autocommit=True) as probe:
                 seen = probe.execute(
-                    'SELECT (SELECT count(*) FROM horsies.horsies_task_runs), '
-                    '(SELECT sum(fire_count) FROM horsies.horsies_schedule_state)'
+                    'SELECT (SELECT count(*) FROM perennial.perennial_task_runs), '
+                    '(SELECT sum(fire_count) FROM perennial.perennial_schedule_state)'
                 ).fetchone()
             # guarantee: SC1
             assert seen is not None and int(seen[0]) == int(seen[1]), f'a part of the blocked fire is visible: {seen}'
@@ -85,30 +85,30 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
         before_count = len(await fires_of(app, 'atomic_tick'))
         await wait_fires(app, 'atomic_tick', before_count + 2)
         sched_state = await app.schedules.state('atomic_tick')
-        assert isinstance(sched_state, horsies.Found), sched_state
+        assert isinstance(sched_state, perennial.Found), sched_state
         next_fire_before_pause = sched_state.value.next_fire_at
         paused = await app.schedules.pause('atomic_tick', reason='sch02_fire: end')
-        assert isinstance(paused, horsies.Applied), paused
+        assert isinstance(paused, perennial.Applied), paused
 
         fires = await fires_of(app, 'atomic_tick')
         # guarantee: SC1
         assert len({f.fire_time for f in fires}) == len(fires), f'duplicate fire time: {fires}'
         for fire in fires:
-            assert isinstance(fire.run_id, horsies.TaskRunId), fire
+            assert isinstance(fire.run_id, perennial.TaskRunId), fire
             ref = prog.atomic_task.ref(fire.run_id)
             state = await app.state(ref)
             # guarantee: SC1
-            assert isinstance(state, horsies.Found), (fire, state)
-            assert await app.wait(ref, max_wait=STEP_BOUND) == horsies.Completed(Done(label='atomic'))
+            assert isinstance(state, perennial.Found), (fire, state)
+            assert await app.wait(ref, max_wait=STEP_BOUND) == perennial.Completed(Done(label='atomic'))
         not_completed = await app.ops.list_runs(
-            horsies.RunFilter.ended_task_runs(ends=horsies.NOT_COMPLETED_ENDS, task=prog.atomic_task),
+            perennial.RunFilter.ended_task_runs(ends=perennial.NOT_COMPLETED_ENDS, task=prog.atomic_task),
             page_size=inv.PAGE_SIZE,
         )
-        assert isinstance(not_completed, horsies.Found), not_completed
+        assert isinstance(not_completed, perennial.Found), not_completed
         # guarantee: SC1
         assert not_completed.value.items == (), not_completed.value.items
         with psycopg.connect(url, autocommit=True) as connection:
-            task_rows = connection.execute('SELECT count(*) FROM horsies.horsies_task_runs').fetchone()
+            task_rows = connection.execute('SELECT count(*) FROM perennial.perennial_task_runs').fetchone()
         # guarantee: SC1
         assert task_rows is not None and int(task_rows[0]) == len(fires), (task_rows, len(fires))
         assert next_fire_before_pause is not None
@@ -122,8 +122,8 @@ async def test_sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write(scen
 async def test_sch_02_the_scheduler_fires_due_slots_by_the_database_clock(scenario: Scenario) -> None:
     prog = program()
     url = scenario.url
-    created = await horsies.TestRuntime.create(prog.daily_definitions, url=url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(prog.daily_definitions, url=url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         app = rt.app
         worker = scenario.workers.start(DAILY_LOCATOR, name='w1')
@@ -131,7 +131,7 @@ async def test_sch_02_the_scheduler_fires_due_slots_by_the_database_clock(scenar
 
         async def next_fire_ready() -> datetime | None:
             state = await app.schedules.state('daily_tick')
-            if isinstance(state, horsies.Found) and state.value.next_fire_at is not None:
+            if isinstance(state, perennial.Found) and state.value.next_fire_at is not None:
                 return state.value.next_fire_at
             return None
 
@@ -141,9 +141,9 @@ async def test_sch_02_the_scheduler_fires_due_slots_by_the_database_clock(scenar
         assert client_before < due_at - timedelta(hours=12), (client_before, due_at)
 
         advanced = await rt.clock.advance(DAILY_EVERY + timedelta(minutes=1))
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
 
-        async def fired_due() -> horsies.FiredRun | None:
+        async def fired_due() -> perennial.FiredRun | None:
             for fire in await fires_of(app, 'daily_tick'):
                 if fire.fire_time == due_at:
                     return fire
@@ -153,8 +153,8 @@ async def test_sch_02_the_scheduler_fires_due_slots_by_the_database_clock(scenar
         assert (fire := await wait_until(fired_due, bound=timedelta(seconds=30), what='daily_tick fired on database clock'))
         client_after = datetime.now(timezone.utc)
         assert client_after < due_at - timedelta(hours=12), (client_after, due_at)
-        assert isinstance(fire.run_id, horsies.TaskRunId), fire
-        assert await app.wait(prog.daily_task.ref(fire.run_id), max_wait=STEP_BOUND) == horsies.Completed(
+        assert isinstance(fire.run_id, perennial.TaskRunId), fire
+        assert await app.wait(prog.daily_task.ref(fire.run_id), max_wait=STEP_BOUND) == perennial.Completed(
             Done(label='daily')
         )
         await inv.check_no_stuck_run(app)

@@ -3,23 +3,23 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, KeyedSignalOutcome, Origin, Reason, ReasonCode, ReplyNotComingCause,
     ReplyWaitAnswer, RunEndKind, RunningSteps, SignalOutcome, Signaled, WorkflowRunEvent,
     WorkflowRunState,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_for_workers, wait_until};
-use horsies_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::programs::quotes::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_for_workers, wait_until};
+use perennial_e2e::helpers::{child_run, wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::programs::quotes::{
     self as program, Label, Offer, Plan, QUOTE, Quote, STORED_VALUE_LIMIT_BYTES, SellerIn,
     SellerRef, Sold, offer_for,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CRASH: &str = "k1";
@@ -221,7 +221,7 @@ async fn scenario(mode: Mode) {
         KeyedSignalOutcome::NotSignaled(reason) => {
             // guarantee: P8-6
             assert!(
-                matches!(reason, horsies::sets::SignalReason::SignalBufferFull(_)),
+                matches!(reason, perennial::sets::SignalReason::SignalBufferFull(_)),
                 "{reason:?}"
             )
         }
@@ -241,7 +241,7 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             &refused_again,
-            KeyedSignalOutcome::NotSignaled(horsies::sets::SignalReason::SignalBufferFull(_))
+            KeyedSignalOutcome::NotSignaled(perennial::sets::SignalReason::SignalBufferFull(_))
         ),
         "a refused signal left its dedup key: {refused_again:?}"
     );
@@ -261,7 +261,7 @@ async fn scenario(mode: Mode) {
     match oversized {
         KeyedSignalOutcome::NotSignaled(reason) => {
             assert!(
-                matches!(reason, horsies::sets::SignalReason::DeployError(_)),
+                matches!(reason, perennial::sets::SignalReason::DeployError(_)),
                 "{reason:?}"
             );
             assert_eq!(reason.code(), ReasonCode::ValueOverRegisteredLimit);

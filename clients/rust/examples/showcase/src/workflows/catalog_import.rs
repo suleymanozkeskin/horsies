@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::CatalogChunk;
 use crate::tasks::analytics::{CatalogImportChunk, CatalogImportChunkInput};
@@ -17,7 +17,7 @@ pub const IMPORT_ID: &str = "CHECK-IMPORT";
 /// The catalog import workflow.
 pub struct CatalogImport;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for CatalogImport {
     const NAME: &'static str = "catalog_import";
     const VERSION: u16 = 1;

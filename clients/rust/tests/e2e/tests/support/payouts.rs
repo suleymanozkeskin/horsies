@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, HistoryRow, Origin, PauseReason, RunEndKind, RunId, RunningSteps,
     StateChangeCause, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
     WorkflowRunOpenCode, WorkflowRunState,
@@ -13,15 +13,15 @@ use horsies::{
         WorkflowRunEndFailure,
     },
 };
-use horsies_e2e::harness::{wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, completed_text, workflow_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::payouts::{
+use perennial_e2e::harness::{wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress, completed_text, workflow_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::payouts::{
     self as program, BatchRef, ChildDurableRef, ChildForm, ChildGraphRef, Done, Paid, PlanIn, ROLES,
 };
-use horsies_e2e::selection::Mode;
+use perennial_e2e::selection::Mode;
 
 pub const DEADLINE_OF_THE_DEADLINE_PARENTS: Duration = Duration::from_secs(20);
 
@@ -46,7 +46,7 @@ impl Batch {
 }
 
 impl Child {
-    pub fn id(&self) -> &horsies::WorkflowRunId {
+    pub fn id(&self) -> &perennial::WorkflowRunId {
         match self {
             Child::Durable(run) => run.id(),
             Child::Graph(run) => run.id(),
@@ -241,7 +241,7 @@ pub async fn start_batch(
     })
     .await;
     let root = match started {
-        horsies::StartOutcome::Started(started) => started.run,
+        perennial::StartOutcome::Started(started) => started.run,
         other => panic!("start payout batch {label}: {other:?}"),
     };
     let keys: BTreeSet<String> = ROLES
@@ -572,7 +572,7 @@ pub async fn check_cancelled_children(app: &Client, batch: &Batch) {
         other => panic!("{} keep: {other:?}", batch.label),
     }
     let events = invariants::history(app, &batch.root).await;
-    let release_events: Vec<(u32, horsies::WorkflowRunId)> = events
+    let release_events: Vec<(u32, perennial::WorkflowRunId)> = events
         .iter()
         .filter_map(|row| match &row.event {
             WorkflowRunEvent::ChildStepKeptRunning { step, child, .. } => {

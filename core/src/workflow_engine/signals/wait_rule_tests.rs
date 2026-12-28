@@ -49,8 +49,8 @@ const THIRD_APPROVAL: &[u8] = b"\"third\"";
 const PAST_THE_HOUR_SECONDS: i64 = 3_601;
 
 const REPLY_ITEMS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 6";
-const UNCONSUMED_SIGNALS: &str = "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+    "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 6";
+const UNCONSUMED_SIGNALS: &str = "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
      WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NULL";
 
 /// The answer of a wait, as the code of a wake-up leaves it for the test.
@@ -364,11 +364,11 @@ async fn first_step_end_arrives_again(h: &GraphTestHarness, run: Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let written = client
         .execute(
-            "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+            "INSERT INTO perennial.perennial_workflow_run_inbox ( \
                  workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
                  kind, outcome_kind, command, fact_kind, ending_task_policy \
              ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, $2, \
+                 $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, $2, \
                  1::smallint, 1::smallint, NULL, NULL, NULL \
              )",
             &[&run, &FIRST_STEP],

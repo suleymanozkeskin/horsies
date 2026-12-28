@@ -188,7 +188,7 @@ async fn send_payload(
 async fn a_signal_payload_over_the_registered_limit_is_refused() {
     let (h, run) = signal_fixture().await;
     h.db.client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .batch_execute("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .await
         .expect("lower the registered limit");
     let refused = send_payload(&h, run, vec![b'x'; 2048]).await;
@@ -215,7 +215,7 @@ async fn a_value_over_the_hard_cap_is_refused_value_too_large() {
     let (h, run) = signal_fixture().await;
     h.db.client()
         .batch_execute(&format!(
-            "UPDATE horsies.horsies_cluster_settings SET stored_value_limit = {STORED_VALUE_MAXIMUM}"
+            "UPDATE perennial.perennial_cluster_settings SET stored_value_limit = {STORED_VALUE_MAXIMUM}"
         ))
         .await
         .expect("raise the registered limit to the cap");

@@ -6,7 +6,7 @@ use super::{
     bullet, heading, load_catalog, prepare_database, register_runtime, say, start_workflow,
     ScenarioResult,
 };
-use horsies::Graph;
+use perennial::Graph;
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — bulk import");

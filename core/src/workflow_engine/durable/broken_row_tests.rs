@@ -48,21 +48,21 @@ async fn a_run_row_with_a_code_of_no_build_stops_the_wake_up_with_the_run() {
     let client = fx.db.client();
     lift_checks(
         client,
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         &[
-            "horsies_workflow_runs_origin_shape",
-            "horsies_workflow_runs_state_known",
+            "perennial_workflow_runs_origin_shape",
+            "perennial_workflow_runs_state_known",
         ],
     )
     .await;
     for (column, change) in [
         (
             "origin",
-            "UPDATE horsies.horsies_workflow_runs SET origin = 99 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET origin = 99 WHERE id = $1",
         ),
         (
             "state",
-            "UPDATE horsies.horsies_workflow_runs SET state = 99 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET state = 99 WHERE id = $1",
         ),
     ] {
         let run = fx.start_parent(b"{}").await;
@@ -83,14 +83,14 @@ async fn a_rerun_that_names_no_source_stops_its_wake_up_with_the_run() {
     let client = fx.db.client();
     lift_checks(
         client,
-        "horsies_workflow_runs",
-        &["horsies_workflow_runs_origin_shape"],
+        "perennial_workflow_runs",
+        &["perennial_workflow_runs_origin_shape"],
     )
     .await;
     let rerun = WorkflowOrigin::Rerun;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET origin = $2 WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET origin = $2 WHERE id = $1",
         &[&run, &rerun.to_db_code()],
     )
     .await;
@@ -125,7 +125,7 @@ async fn an_ended_step_with_a_broken_hook_list_stops_the_wake_up_with_the_step()
     let _task = fx.complete_one_queued_task(b"1").await;
     change_one_row(
         fx.db.client(),
-        "UPDATE horsies.horsies_workflow_run_steps SET hook_target_ids = ARRAY[0] \
+        "UPDATE perennial.perennial_workflow_run_steps SET hook_target_ids = ARRAY[0] \
          WHERE workflow_run_id = $1 AND step_seq = 1",
         &[&run],
     )
@@ -149,13 +149,13 @@ async fn a_child_version_with_a_broken_run_deadline_stops_the_wake_up_that_start
     let client = fx.db.client();
     lift_checks(
         client,
-        "horsies_workflow_versions",
-        &["horsies_workflow_versions_run_deadline_shape"],
+        "perennial_workflow_versions",
+        &["perennial_workflow_versions_run_deadline_shape"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_versions SET run_deadline_kind = 9 \
+        "UPDATE perennial.perennial_workflow_versions SET run_deadline_kind = 9 \
          WHERE workflow_version_id = $1",
         &[&version],
     )
@@ -190,13 +190,13 @@ async fn a_task_whose_queue_has_no_row_stops_the_wake_up_that_starts_its_step() 
     let client = fx.db.client();
     lift_checks(
         client,
-        "horsies_task_names",
-        &["horsies_task_names_queue_fkey"],
+        "perennial_task_names",
+        &["perennial_task_names_queue_fkey"],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_task_names SET queue_id = 99 WHERE name = $1",
+        "UPDATE perennial.perennial_task_names SET queue_id = 99 WHERE name = $1",
         &[&"work.echo"],
     )
     .await;
@@ -215,7 +215,7 @@ async fn a_task_whose_queue_has_no_row_stops_the_wake_up_that_starts_its_step() 
 
     assert_eq!(
         breach_text(&turn.expect_err("the queue has no row")),
-        "the queue 99 of the task \"work.echo\" has no row in horsies_queues"
+        "the queue 99 of the task \"work.echo\" has no row in perennial_queues"
     );
 }
 
@@ -242,12 +242,14 @@ async fn a_retried_database_step_with_no_step_row_stops_its_wake_up_with_the_ste
         if loses_its_row {
             change_one_row(
                 client,
-                "DELETE FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                "DELETE FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await;
             client
-                .batch_execute("SELECT horsies.horsies_test_clock_advance(interval '31 seconds')")
+                .batch_execute(
+                    "SELECT perennial.perennial_test_clock_advance(interval '31 seconds')",
+                )
                 .await
                 .expect("the retry is due");
         }

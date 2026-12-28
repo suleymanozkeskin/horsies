@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, HorsiesError, IsolatedProcesses,
+use perennial::{
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, IsolatedProcesses, PerennialError,
     Reason, ReasonCode, RunRef, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
     StartCall, StartOutcome, StepError, TaskRunFacts, TaskRunOpenCode, TaskRunQueue, TaskRunRef,
     TaskRunState, Worker, WorkerEntry, WorkerId, WorkerStateCode, WorkflowPolicy,
@@ -204,7 +204,7 @@ pub fn attempt_interval(attempt: &AttemptFacts) -> (DateTime<Utc>, DateTime<Utc>
 
 /// crash_traceable: the task run has exactly one attempt; it ended `ATTEMPT_LOST_WITH_WORKER`, ended by recovery, on
 /// the killed worker.
-pub fn check_lost_once(facts: &[AttemptFacts], worker: &horsies::WorkerId, subject: &str) {
+pub fn check_lost_once(facts: &[AttemptFacts], worker: &perennial::WorkerId, subject: &str) {
     assert_eq!(
         facts.len(),
         1,
@@ -214,10 +214,10 @@ pub fn check_lost_once(facts: &[AttemptFacts], worker: &horsies::WorkerId, subje
     let attempt = &facts[0];
     match attempt {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+            AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                 assert_eq!(
                     *code,
-                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
+                    perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                     "{subject}: {attempt}"
                 );
                 assert_eq!(*ended_by, EndedBy::Recovery, "{subject}: {attempt}");
@@ -265,15 +265,15 @@ pub async fn wait_body_starts(
 }
 
 /// A fresh producer app of the same definitions reads the same outcome text of a run.
-pub async fn check_fresh_read<W: horsies::RunRef>(
-    definitions: horsies::Definitions,
+pub async fn check_fresh_read<W: perennial::RunRef>(
+    definitions: perennial::Definitions,
     url: &str,
     run: &W,
     expected: &str,
 ) where
     W::Output: Serialize,
     W::StateCode: std::fmt::Debug,
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
 {
     let fresh = match producer(definitions, url) {
@@ -377,7 +377,7 @@ pub async fn wait_gate_through_outages(gate: &str) -> Option<ledger::GateTimedOu
 /// A control database beside the scenario database that refuses every connection of the subject database and ends
 /// its backends, then accepts connections again. Dropping the value drops the control database.
 pub struct DatabaseOutage {
-    control: horsies_program_test_support::database::ScratchDatabase,
+    control: perennial_program_test_support::database::ScratchDatabase,
     subject: String,
     control_url: String,
 }
@@ -386,7 +386,7 @@ impl DatabaseOutage {
     /// A control database beside the scenario database `subject_url`.
     pub async fn create(
         subject_url: &str,
-    ) -> Result<DatabaseOutage, horsies_program_test_support::error::SupportError> {
+    ) -> Result<DatabaseOutage, perennial_program_test_support::error::SupportError> {
         let subject = subject_url
             .rsplit('/')
             .next()
@@ -396,7 +396,7 @@ impl DatabaseOutage {
             .unwrap_or(subject_url)
             .to_owned();
         let control =
-            horsies_program_test_support::database::ScratchDatabase::create("flt03ctl").await?;
+            perennial_program_test_support::database::ScratchDatabase::create("flt03ctl").await?;
         let control_url = control.url().to_owned();
         Ok(DatabaseOutage {
             control,
@@ -479,9 +479,9 @@ impl DatabaseOutage {
 }
 
 /// Send a task run, retrying the `IdRangeNotOpen` of a fresh database; gives the outcome.
-pub async fn send_task<In: horsies::Value, T: horsies::Value, E: HorsiesError>(
+pub async fn send_task<In: perennial::Value, T: perennial::Value, E: PerennialError>(
     app: &Client,
-    make_call: impl Fn() -> horsies::TaskCall<In, T, E>,
-) -> horsies::SendOutcome<horsies::TaskRunRef<In, T, E>> {
+    make_call: impl Fn() -> perennial::TaskCall<In, T, E>,
+) -> perennial::SendOutcome<perennial::TaskRunRef<In, T, E>> {
     when_range_open(async || app.send(make_call()).await).await
 }

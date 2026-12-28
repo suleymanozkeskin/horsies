@@ -11,7 +11,7 @@ import {
   Retry,
   type Schema,
   type TaskResult,
-} from "horsies";
+} from "perennial-engine";
 
 import { mailer } from "./clients";
 import type { WelcomeEmailInput, WelcomeEmailOutput } from "./domain";

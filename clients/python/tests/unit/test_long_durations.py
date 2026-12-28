@@ -15,38 +15,38 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
+import perennial
 
-_QUEUE = horsies.Queue('long_q', priority=1)
-_PRICE = horsies.PublishedValue('long.price', int)
+_QUEUE = perennial.Queue('long_q', priority=1)
+_PRICE = perennial.PublishedValue('long.price', int)
 
 
-@horsies.task(
+@perennial.task(
     'long_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
     published=(_PRICE,),
 )
-async def _task(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'long_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     deadline=timedelta(hours=1),
-    retention=horsies.Retention.days(7),
+    retention=perennial.Retention.days(7),
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
 @dataclass(frozen=True)
@@ -57,16 +57,16 @@ class _TooLong:
     argument: str
 
 
-def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
+def _calls(app: perennial.Perennial) -> dict[str, _TooLong]:
     """Each call that takes a length of time, by name."""
     longest = timedelta.max
-    task_run = _task.ref(horsies.TaskRunId(uuid.uuid4()))
-    flow_run = _flow.ref(horsies.WorkflowRunId(uuid.uuid4()))
-    position = horsies.FeedPosition('EVENT', 1, 9)
+    task_run = _task.ref(perennial.TaskRunId(uuid.uuid4()))
+    flow_run = _flow.ref(perennial.WorkflowRunId(uuid.uuid4()))
+    position = perennial.FeedPosition('EVENT', 1, 9)
     return {
         'send delay': _TooLong(lambda: app.send(_task, 1, delay=longest), 'delay'),
-        'send start_by': _TooLong(lambda: app.send(_task, 1, start_by=horsies.EveryAttempt(longest)), 'start_by'),
-        'send key window': _TooLong(lambda: app.send_keyed(_task, 1, key=horsies.Once('k', keep=longest)), 'key.keep'),
+        'send start_by': _TooLong(lambda: app.send(_task, 1, start_by=perennial.EveryAttempt(longest)), 'start_by'),
+        'send key window': _TooLong(lambda: app.send_keyed(_task, 1, key=perennial.Once('k', keep=longest)), 'key.keep'),
         'start deadline': _TooLong(lambda: app.start(_flow, 1, deadline=longest), 'deadline'),
         'wait task': _TooLong(lambda: app.wait(task_run, max_wait=longest), 'max_wait'),
         'wait workflow': _TooLong(lambda: app.wait(flow_run, max_wait=longest), 'max_wait'),
@@ -74,14 +74,14 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
         'wait_published': _TooLong(lambda: app.wait_published(task_run, _PRICE, max_wait=longest), 'max_wait'),
         'wait_output': _TooLong(lambda: app.wait_output(task_run, max_wait=longest), 'max_wait'),
         'request_end': _TooLong(lambda: app.request_end(flow_run, window=longest, reason='r'), 'window'),
-        'feed.register': _TooLong(lambda: app.feed.register('r', start=horsies.FeedStart.NOW, max_lag=longest), 'max_lag'),
+        'feed.register': _TooLong(lambda: app.feed.register('r', start=perennial.FeedStart.NOW, max_lag=longest), 'max_lag'),
         'feed.acknowledge_and_read': _TooLong(lambda: app.feed.acknowledge_and_read('r', acknowledge_to=position, max_wait=longest), 'max_wait'),
         'schedules.create': _TooLong(
             lambda: app.schedules.create(
                 's',
                 _task,
                 1,
-                pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+                pattern=perennial.SchedulePattern.daily(hour=3, minute=0),
                 timezone=ZoneInfo('UTC'),
                 catch_up=1,
                 reason='r',
@@ -93,13 +93,13 @@ def _calls(app: horsies.Horsies) -> dict[str, _TooLong]:
 
 
 @pytest.fixture(name='app', scope='module')
-def open_app() -> Iterator[horsies.Horsies]:
-    created = horsies.Horsies.create(
-        horsies.Definitions(tasks=(_task,), workflows=(_flow,)),
-        database=horsies.Database(url='postgresql://postgres@127.0.0.1:1/never_answers'),
+def open_app() -> Iterator[perennial.Perennial]:
+    created = perennial.Perennial.create(
+        perennial.Definitions(tasks=(_task,), workflows=(_flow,)),
+        database=perennial.Database(url='postgresql://postgres@127.0.0.1:1/never_answers'),
         give_up_after=timedelta(seconds=1),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     with created.value as app:
         yield app
 
@@ -111,11 +111,11 @@ def open_app() -> Iterator[horsies.Horsies]:
         'wait_published', 'wait_output', 'request_end', 'feed.register', 'feed.acknowledge_and_read', 'schedules.create',
     ],
 )
-def test_a_length_above_the_wire_count_is_refused_with_its_argument(app: horsies.Horsies, name: str) -> None:
+def test_a_length_above_the_wire_count_is_refused_with_its_argument(app: perennial.Perennial, name: str) -> None:
     too_long = _calls(app)[name]
     # SAFETY: a refused call gives the `Not...` outcome of its verb, and each of them has `reason`
     refused = cast('Any', too_long.call()).reason
-    assert isinstance(refused, horsies.InvalidCall), refused
+    assert isinstance(refused, perennial.InvalidCall), refused
     # SAFETY: the class check above leaves only the code of the reason unknown, and the compare below takes any code
-    refused = cast('horsies.InvalidCall[horsies.InvalidCallCode]', refused)
-    assert (refused.code, refused.field) == (horsies.InvalidCallCode.DURATION_OUT_OF_RANGE, too_long.argument), refused
+    refused = cast('perennial.InvalidCall[perennial.InvalidCallCode]', refused)
+    assert (refused.code, refused.field) == (perennial.InvalidCallCode.DURATION_OUT_OF_RANGE, too_long.argument), refused

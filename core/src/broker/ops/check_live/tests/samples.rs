@@ -240,7 +240,7 @@ async fn a_codec_check_cut_by_its_time_bound_says_how_many_values_it_decoded() {
     let stored = crate::test_support::connect(fx.pool.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = E'\\\\x01aa'::bytea \
+            "UPDATE perennial.perennial_task_run_ends SET result = E'\\\\x01aa'::bytea \
              WHERE result IS NOT NULL",
             &[],
         )
@@ -349,7 +349,7 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
     let mut blocker = crate::test_support::connect(harness.db.url()).await;
     let lock = blocker.transaction().await.expect("open a transaction");
     lock.batch_execute(
-        "LOCK TABLE horsies.horsies_workflow_run_step_outcomes IN ACCESS EXCLUSIVE MODE",
+        "LOCK TABLE perennial.perennial_workflow_run_step_outcomes IN ACCESS EXCLUSIVE MODE",
     )
     .await
     .expect("lock the step outcomes");
@@ -400,14 +400,14 @@ async fn a_page_reads_its_rows_through_an_index() {
         .await
         .expect("plan for any values");
     for (table, rows) in [
-        (SampledTable::EveryTaskResult, "horsies_task_run_ends"),
-        (SampledTable::TaskResults, "horsies_task_run_ends"),
-        (SampledTable::WorkflowResults, "horsies_workflow_runs"),
+        (SampledTable::EveryTaskResult, "perennial_task_run_ends"),
+        (SampledTable::TaskResults, "perennial_task_run_ends"),
+        (SampledTable::WorkflowResults, "perennial_workflow_runs"),
         (
             SampledTable::StepOutcomes,
-            "horsies_workflow_run_step_outcomes",
+            "perennial_workflow_run_step_outcomes",
         ),
-        (SampledTable::PendingChildRuns, "horsies_workflow_runs"),
+        (SampledTable::PendingChildRuns, "perennial_workflow_runs"),
     ] {
         let statement = table.page();
         let types: Vec<&str> = statement

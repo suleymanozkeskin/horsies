@@ -467,7 +467,7 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "UPDATE horsies.horsies_queue_permit_stripes SET free = free - 1 \
+            "UPDATE perennial.perennial_queue_permit_stripes SET free = free - 1 \
              WHERE (pool_id = $1 AND stripe IN (1, 2)) OR (pool_id = $2 AND stripe IN (1, 2))",
             &[&queue_pool_id, &cluster_pool_id],
         )
@@ -479,16 +479,16 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "INSERT INTO horsies.horsies_attempt_queue ( \
+            "INSERT INTO perennial.perennial_attempt_queue ( \
                  task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
                  lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
                  begun_at, stop_requested_at, deadline, route_id, worker_id, task_name_id, \
                  run_limit_id, priority, state, attempt, claims, origin, suspect_count, \
                  stop_cause, retention_class_id, queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, NULL, horsies.horsies_now(), NULL, \
-                 horsies.horsies_now() + interval '60 seconds', horsies.horsies_now(), NULL, \
-                 nextval('horsies.horsies_claim_generation'), NULL, \
+                 $1, NULL, NULL, perennial.perennial_now(), NULL, \
+                 perennial.perennial_now() + interval '60 seconds', perennial.perennial_now(), NULL, \
+                 nextval('perennial.perennial_claim_generation'), NULL, \
                  NULL, NULL, NULL, $2, $3, $4, \
                  NULL, 50, 2, 1, 1, 1, 0, \
                  NULL, $5, 1, 1 \
@@ -506,14 +506,14 @@ async fn seed_claimed_entries_for_worker(
 
     client
         .execute(
-            "INSERT INTO horsies.horsies_wake_up_queue ( \
+            "INSERT INTO perennial.perennial_wake_up_queue ( \
                  workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
                  parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
                  worker_id, run_limit_id, priority, state, retention_class_id, \
                  queue_stripe, cluster_stripe \
              ) VALUES ( \
-                 $1, NULL, horsies.horsies_now(), NULL, horsies.horsies_now(), \
-                 NULL, nextval('horsies.horsies_claim_generation'), NULL, NULL, $2, \
+                 $1, NULL, perennial.perennial_now(), NULL, perennial.perennial_now(), \
+                 NULL, nextval('perennial.perennial_claim_generation'), NULL, NULL, $2, \
                  $3, NULL, 50, 2, $4, \
                  2, 2 \
              )",
@@ -571,7 +571,7 @@ async fn wait_for_db_beat_count(
     loop {
         let count: i64 = client
             .query_one(
-                "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+                "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
                 &[&worker_id],
             )
             .await
@@ -592,7 +592,7 @@ async fn wait_for_db_beat_count(
 /// gate, kill held child processes, and self-stop with exit code 5 inside
 /// `[T_self, T_self + 350ms]` and strictly before any peer reaper can declare
 /// it dead at `T_dead`, after which the peer reaps claimed entries, removes
-/// `horsies_worker_workflow_versions`, and marks `reaped_at`.
+/// `perennial_worker_workflow_versions`, and marks `reaped_at`.
 #[tokio::test]
 async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
     let db = TestDatabase::create().await;
@@ -815,7 +815,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -825,7 +825,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -835,7 +835,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let wv_remaining: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -845,7 +845,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -857,7 +857,7 @@ async fn fault_beat_blackhole_self_stops_before_reaper_death_span() {
     runtime.stop();
 }
 
-/// Holding `LOCK TABLE horsies_workers IN ACCESS EXCLUSIVE MODE` genuinely
+/// Holding `LOCK TABLE perennial_workers IN ACCESS EXCLUSIVE MODE` genuinely
 /// blocks worker beat writes in `pg_locks` (`granted = false`), causing the
 /// worker to self-stop, close its claim gate, and kill held children strictly
 /// before `T_dead` while the lock is still held; once unlocked, the peer
@@ -945,22 +945,22 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     .expect("initial peer observation");
     assert!(init.is_empty());
 
-    // Acquire ACCESS EXCLUSIVE lock on horsies_workers in a separate transaction.
+    // Acquire ACCESS EXCLUSIVE lock on perennial_workers in a separate transaction.
     let mut blocker = db.connect().await;
     let blocker_tx = blocker.transaction().await.expect("start lock transaction");
     blocker_tx
         .execute(
-            "LOCK TABLE horsies.horsies_workers IN ACCESS EXCLUSIVE MODE",
+            "LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE",
             &[],
         )
         .await
-        .expect("acquire ACCESS EXCLUSIVE lock on horsies_workers");
+        .expect("acquire ACCESS EXCLUSIVE lock on perennial_workers");
 
-    // Wake beat writer so its UPDATE blocks immediately on horsies_workers.
+    // Wake beat writer so its UPDATE blocks immediately on perennial_workers.
     runtime.trigger_beat_now();
 
     // Prove via pg_locks that the worker beat query is genuinely blocked waiting
-    // on horsies_workers (granted = false).
+    // on perennial_workers (granted = false).
     let observer = db.connect().await;
     let lock_wait_deadline = Instant::now() + Duration::from_secs(2);
     let mut saw_blocked_beat = false;
@@ -970,7 +970,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
                 "SELECT count(*) \
                  FROM pg_locks l \
                  JOIN pg_class c ON c.oid = l.relation \
-                 WHERE c.relname = 'horsies_workers' \
+                 WHERE c.relname = 'perennial_workers' \
                    AND l.granted = false",
                 &[],
             )
@@ -985,7 +985,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
     }
     assert!(
         saw_blocked_beat,
-        "expected worker beat query to appear waiting (granted = false) on horsies_workers in pg_locks"
+        "expected worker beat query to appear waiting (granted = false) on perennial_workers in pg_locks"
     );
 
     // Hold the table lock until watchdog self-stop fires.
@@ -1067,7 +1067,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -1077,7 +1077,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -1087,7 +1087,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let wv_after: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1097,7 +1097,7 @@ async fn fault_table_lock_on_workers_triggers_self_stop_before_reaper_death_span
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1337,7 +1337,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
     // DB-committed value as retries attempted and failed without reusing counters.
     let db_beat_after_stop: i64 = client
         .query_one(
-            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1395,7 +1395,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let attempt_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -1405,7 +1405,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let wake_state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&wf_run_id],
         )
         .await
@@ -1415,7 +1415,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let wv_after: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1425,7 +1425,7 @@ async fn fault_silent_peer_and_socket_reset_self_stops_and_reaps_cleanly() {
 
     let worker_row = client
         .query_one(
-            "SELECT dead_at, reaped_at FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT dead_at, reaped_at FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1590,7 +1590,7 @@ async fn fault_a_beat_that_commits_after_a_failed_one_notes_a_regain() {
     runtime.stop();
 }
 
-/// Jumping `horsies_now()` forward by +2 hours while a live worker keeps
+/// Jumping `perennial_now()` forward by +2 hours while a live worker keeps
 /// beating does not cause `OwnerDeathTracker` (which uses its local monotonic
 /// clock on `beat_count`) to declare the live worker dead.
 #[tokio::test]
@@ -1609,30 +1609,30 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     // Install controllable test clock matching the schema's test clock helpers.
     client
         .batch_execute(
-            "CREATE TABLE horsies.horsies_test_clock ( \
+            "CREATE TABLE perennial.perennial_test_clock ( \
                  only_row boolean NOT NULL, \
                  offset_by interval NOT NULL, \
-                 CONSTRAINT horsies_test_clock_pkey PRIMARY KEY (only_row), \
-                 CONSTRAINT horsies_test_clock_one_row CHECK (only_row), \
-                 CONSTRAINT horsies_test_clock_forward CHECK (offset_by >= interval '0') \
+                 CONSTRAINT perennial_test_clock_pkey PRIMARY KEY (only_row), \
+                 CONSTRAINT perennial_test_clock_one_row CHECK (only_row), \
+                 CONSTRAINT perennial_test_clock_forward CHECK (offset_by >= interval '0') \
              ); \
-             INSERT INTO horsies.horsies_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
-             CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
+             INSERT INTO perennial.perennial_test_clock (only_row, offset_by) VALUES (true, interval '0'); \
+             CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz \
              LANGUAGE sql STABLE PARALLEL SAFE \
-             AS 'SELECT now() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+             AS 'SELECT now() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+             CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz \
              LANGUAGE sql VOLATILE PARALLEL SAFE \
-             AS 'SELECT clock_timestamp() + (SELECT offset_by FROM horsies.horsies_test_clock)'; \
-             CREATE FUNCTION horsies.horsies_test_clock_advance(p_by interval) RETURNS timestamptz \
+             AS 'SELECT clock_timestamp() + (SELECT offset_by FROM perennial.perennial_test_clock)'; \
+             CREATE FUNCTION perennial.perennial_test_clock_advance(p_by interval) RETURNS timestamptz \
              LANGUAGE sql AS $$ \
-                 UPDATE horsies.horsies_test_clock \
+                 UPDATE perennial.perennial_test_clock \
                  SET offset_by = offset_by + p_by \
                  WHERE only_row \
                  RETURNING now() + offset_by \
              $$;",
         )
         .await
-        .expect("install controllable horsies_now test clock");
+        .expect("install controllable perennial_now test clock");
 
     let beat_pool = Arc::new(test_beat_pool(db.url()));
     let timing = WorkerLivenessTiming::new(
@@ -1691,16 +1691,16 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     .expect("initial reaper observation");
     assert!(init.is_empty());
 
-    // Jump horsies_now() forward by +2 hours while the worker keeps beating.
+    // Jump perennial_now() forward by +2 hours while the worker keeps beating.
     let jumped: bool = client
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '2 hours') > now() + interval '1 hour 55 minutes'",
+            "SELECT perennial.perennial_test_clock_advance(interval '2 hours') > now() + interval '1 hour 55 minutes'",
             &[],
         )
         .await
-        .expect("advance horsies_now() by +2 hours")
+        .expect("advance perennial_now() by +2 hours")
         .get(0);
-    assert!(jumped, "horsies_now() must jump forward by +2 hours");
+    assert!(jumped, "perennial_now() must jump forward by +2 hours");
 
     // The peer looks three times, each time nearly one death span later on its own clock. The
     // worker gave a beat before each look, so it lives, although more than one death span passed.
@@ -1725,7 +1725,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     let row = client
         .query_one(
             "SELECT dead_at, alive_at > now() + interval '1 hour' \
-             FROM horsies.horsies_workers WHERE worker_id = $1",
+             FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -1739,7 +1739,7 @@ async fn fault_db_clock_step_forward_does_not_kill_live_worker() {
     );
     assert!(
         alive_at_jumped,
-        "beat writes should record the stepped horsies_now() timestamp"
+        "beat writes should record the stepped perennial_now() timestamp"
     );
     assert_eq!(stop_calls.load(Ordering::Acquire), 0);
     wait_for("the claim gate is open", || gate.is_claim_allowed()).await;

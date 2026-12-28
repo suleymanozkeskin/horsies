@@ -33,7 +33,7 @@ const SETS_PER_SEAT: u64 = 200;
 const SEND_WAIT: Duration = Duration::from_secs(20);
 /// The variable that makes a process of the test binary the probe
 /// ([`frame_writer_probe`]).
-const PROBE_ENV: &str = "HORSIES_TEST_FRAME_WRITER_PROBE";
+const PROBE_ENV: &str = "PERENNIAL_TEST_FRAME_WRITER_PROBE";
 const PROBE_TEST: &str = "worker::executor::child_host::frame_writer_tests::frame_writer_probe";
 /// The longest life of the probe, and its exit code when its writer thread did
 /// not end it.

@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Definitions,
     Execution, Graph, GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError,
     NodeValue, Retry, Task, TaskRunRef, TaskSpec, Worker,
@@ -123,7 +123,7 @@ async_effect_task!(
 );
 
 pub struct TransformEntries;
-#[horsies::task]
+#[perennial::task]
 impl Task for TransformEntries {
     const NAME: &'static str = "mix02_transform_entries";
     type Input = TransformIn;
@@ -167,7 +167,7 @@ blocking_effect_task!(
 );
 
 pub struct ReconcileBooks;
-#[horsies::task]
+#[perennial::task]
 impl Task for ReconcileBooks {
     const NAME: &'static str = "mix02_reconcile_books";
     type Input = ReconcileIn;
@@ -192,7 +192,7 @@ impl Task for ReconcileBooks {
 }
 
 pub struct CloseBooks;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for CloseBooks {
     const NAME: &'static str = "mix02_close_books";
     const VERSION: u16 = 1;
@@ -270,22 +270,22 @@ pub type TransformRef = TaskRunRef<TransformIn, Transformed, NoError>;
 pub type LoadRef = TaskRunRef<LoadIn, Loaded, NoError>;
 pub type ReconcileRef = TaskRunRef<ReconcileIn, Closed, NoError>;
 
-pub fn close_books_ref(id: horsies::WorkflowRunId) -> CloseBooksRef {
+pub fn close_books_ref(id: perennial::WorkflowRunId) -> CloseBooksRef {
     CloseBooks::ref_of(id)
 }
 
-pub fn extract_ref(id: horsies::TaskRunId) -> ExtractRef {
+pub fn extract_ref(id: perennial::TaskRunId) -> ExtractRef {
     ExtractLedger::ref_of(id)
 }
 
-pub fn transform_ref(id: horsies::TaskRunId) -> TransformRef {
+pub fn transform_ref(id: perennial::TaskRunId) -> TransformRef {
     TransformEntries::ref_of(id)
 }
 
-pub fn load_ref(id: horsies::TaskRunId) -> LoadRef {
+pub fn load_ref(id: perennial::TaskRunId) -> LoadRef {
     LoadWarehouse::ref_of(id)
 }
 
-pub fn reconcile_ref(id: horsies::TaskRunId) -> ReconcileRef {
+pub fn reconcile_ref(id: perennial::TaskRunId) -> ReconcileRef {
     ReconcileBooks::ref_of(id)
 }

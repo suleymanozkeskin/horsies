@@ -16,9 +16,9 @@ import pydantic.dataclasses
 import pytest
 from pydantic_core import core_schema
 
-from horsies import _outcomes
-from horsies.core import codec
-from horsies.core.codec_failures import (
+from perennial import _outcomes
+from perennial.core import codec
+from perennial.core.codec_failures import (
     CoreRefusedValue,
     DatetimeNotTimezoneAware,
     MemberNotInType,
@@ -26,8 +26,8 @@ from horsies.core.codec_failures import (
     ObjectKeyNotText,
     TypeCannotCrossWire,
 )
-from horsies.core.exception_text import exception_message
-from horsies.core.pydantic_rules import RULES_THAT_SHOW_NO_INPUT, rule_text
+from perennial.core.exception_text import exception_message
+from perennial.core.pydantic_rules import RULES_THAT_SHOW_NO_INPUT, rule_text
 from tests.codec_support import CodecError, decode_bytes
 
 _MARKER = 'secretMARKER'

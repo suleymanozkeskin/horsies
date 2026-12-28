@@ -2,24 +2,24 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{
+use perennial::{
     ChildProcessExitKind, ChildProcessIncidentId, Client, CommandOutcome, ExecutionKind, FeedEvent,
     HistoryRow, IncidentSuspects, Quarantine, QuarantineId, QuarantineReason, Reason, ReasonCode,
     RunEndKind, StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent,
     WorkflowRunState,
 };
-use horsies_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, Waited, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{STEP_BOUND, WAKE_UP_CRASH_LIMIT};
-use horsies_e2e::obs_ver_helpers::{feed_since, watch_feed};
-use horsies_e2e::programs::poison_wake_up::{
+use perennial_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, Waited, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{STEP_BOUND, WAKE_UP_CRASH_LIMIT};
+use perennial_e2e::obs_ver_helpers::{feed_since, watch_feed};
+use perennial_e2e::programs::poison_wake_up::{
     self as program, Done, Label, NEIGHBOUR_GATE, NEIGHBOUR_LABEL, POISON_LABEL, RunRef,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SIGKILL_NUMBER: i32 = 9;
@@ -303,7 +303,7 @@ async fn scenario(mode: Mode) {
     match app
         .cancel(
             &poison,
-            horsies::RunningSteps::StopRunningSteps,
+            perennial::RunningSteps::StopRunningSteps,
             "flt06: cancel the poison run",
         )
         .await

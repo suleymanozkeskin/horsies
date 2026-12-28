@@ -92,12 +92,12 @@ async fn send(attempt: &StartedAttempt, prepared: &PreparedTaskSend) {
 
 /// The task runs and the commands of the database.
 async fn written_rows(attempt: &StartedAttempt) -> (i64, i64) {
-    let count = |table: &str| format!("SELECT count(*) FROM horsies.{table}");
-    let runs = sql::query_scalar(&count("horsies_task_runs"))
+    let count = |table: &str| format!("SELECT count(*) FROM perennial.{table}");
+    let runs = sql::query_scalar(&count("perennial_task_runs"))
         .fetch_one(&attempt.fixture.pool)
         .await
         .expect("count the task runs");
-    let commands = sql::query_scalar(&count("horsies_operator_commands"))
+    let commands = sql::query_scalar(&count("perennial_operator_commands"))
         .fetch_one(&attempt.fixture.pool)
         .await
         .expect("count the commands");

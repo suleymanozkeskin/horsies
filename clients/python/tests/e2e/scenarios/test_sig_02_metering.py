@@ -10,7 +10,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -24,15 +24,15 @@ MODE_PARAMS: Final = [pytest.param(Mode.SHARED_ASYNC, id='shared_async'), pytest
 CONCURRENT_CALLERS: Final = 8
 
 
-def key_of(customer: str) -> horsies.Once:
-    return horsies.Once(f'cust-{customer}', keep=KEEP)
+def key_of(customer: str) -> perennial.Once:
+    return perennial.Once(f'cust-{customer}', keep=KEEP)
 
 
-async def consumed_count(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> int:
-    return len(inv.events_of(await inv.history(app, run), horsies.SignalConsumedEvent))
+async def consumed_count(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> int:
+    return len(inv.events_of(await inv.history(app, run), perennial.SignalConsumedEvent))
 
 
-async def wait_consumed(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, count: int, *, what: str) -> None:
+async def wait_consumed(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, count: int, *, what: str) -> None:
     async def read() -> bool | None:
         return True if await consumed_count(app, run) >= count else None
 
@@ -40,30 +40,30 @@ async def wait_consumed(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRe
 
 
 async def check_signal_events(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, *, accepted: dict[str, int], consumed: dict[str, int], left: dict[str, int],
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, *, accepted: dict[str, int], consumed: dict[str, int], left: dict[str, int],
     subject: str
 ) -> None:
     """signals_once: each accepted signal has one accepted event, then one consumed or not-consumed-at-end event, per
     signal name, and no wait took two signals."""
     events = await inv.history(app, run)
     # guarantee: R05p
-    assert len(inv.events_of(events, horsies.WorkflowRunStartedEvent)) == 1, f'{subject}: more than one run start'
+    assert len(inv.events_of(events, perennial.WorkflowRunStartedEvent)) == 1, f'{subject}: more than one run start'
     accepted_seen: dict[str, int] = {}
     consumed_seen: dict[str, int] = {}
     left_seen: dict[str, int] = {}
-    taken: list[horsies.SignalConsumedEvent] = []
+    taken: list[perennial.SignalConsumedEvent] = []
     for _, event in events:
         match event:
-            case horsies.SignalAcceptedEvent():
+            case perennial.SignalAcceptedEvent():
                 accepted_seen[event.signal] = accepted_seen.get(event.signal, 0) + 1
-            case horsies.SignalConsumedEvent():
+            case perennial.SignalConsumedEvent():
                 # guarantee: R14p
                 assert accepted_seen.get(event.signal, 0) > consumed_seen.get(event.signal, 0) + left_seen.get(event.signal, 0), (
                     f'{subject}: consumed before accepted: {event}'
                 )
                 consumed_seen[event.signal] = consumed_seen.get(event.signal, 0) + 1
                 taken.append(event)
-            case horsies.SignalNotConsumedAtEndEvent():
+            case perennial.SignalNotConsumedAtEndEvent():
                 # guarantee: R03p
                 assert accepted_seen.get(event.signal, 0) > consumed_seen.get(event.signal, 0) + left_seen.get(event.signal, 0), (
                     f'{subject}: left at end before accepted: {event}'
@@ -94,12 +94,12 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
                 prog.meter_session, MeterIn(customer='c1'), Usage(units=5), key=key_of('c1'), dedup_key='c1-usage-1'
             )
         )
-        assert isinstance(first, horsies.StartedWithSignal), first
+        assert isinstance(first, perennial.StartedWithSignal), first
         c1 = first.run
         second = await app.signal_or_start(
             prog.meter_session, MeterIn(customer='c1'), Usage(units=7), key=key_of('c1'), dedup_key='c1-usage-2'
         )
-        assert isinstance(second, horsies.SignaledOpenRun) and second.run.id == c1.id, second
+        assert isinstance(second, perennial.SignaledOpenRun) and second.run.id == c1.id, second
 
         # 2. Eight concurrent callers, eight dedup keys: one run, eight accepted signals.
         calls = [
@@ -109,8 +109,8 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
             for n in range(CONCURRENT_CALLERS)
         ]
         answers = await asyncio.gather(*calls)
-        started = [a for a in answers if isinstance(a, horsies.StartedWithSignal)]
-        signaled = [a for a in answers if isinstance(a, horsies.SignaledOpenRun)]
+        started = [a for a in answers if isinstance(a, perennial.StartedWithSignal)]
+        signaled = [a for a in answers if isinstance(a, perennial.SignaledOpenRun)]
         assert len(started) == 1 and len(signaled) == CONCURRENT_CALLERS - 1, answers
         assert {a.run.id for a in (*started, *signaled)} == {started[0].run.id}, answers
         c2 = started[0].run
@@ -119,34 +119,34 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         g_first = await app.signal_or_start(
             prog.session_graph, MeterIn(customer='g1'), Usage(units=3), key=key_of('g1'), dedup_key='g1-usage-1'
         )
-        assert isinstance(g_first, horsies.StartedWithSignal), g_first
+        assert isinstance(g_first, perennial.StartedWithSignal), g_first
         g1 = g_first.run
         g_second = await app.signal_or_start(
             prog.session_graph, MeterIn(customer='g1'), Usage(units=4), key=key_of('g1'), dedup_key='g1-usage-2'
         )
-        assert isinstance(g_second, horsies.SignaledOpenRun) and g_second.run.id == g1.id, g_second
+        assert isinstance(g_second, perennial.SignaledOpenRun) and g_second.run.id == g1.id, g_second
 
         # 4. Close the two sessions after they took every usage; wait for the ends.
         await wait_consumed(app, c1, 2, what='c1 took both usages')
         await wait_consumed(app, c2, CONCURRENT_CALLERS, what='c2 took all usages')
         for run in (c1, c2):
             closed = await app.signal(run, Close(reason='month end'))
-            assert isinstance(closed, horsies.Signaled), closed
+            assert isinstance(closed, perennial.Signaled), closed
         end_c1 = await wait_end(app, c1)
         end_c2 = await wait_end(app, c2)
         end_g1 = await wait_end(app, g1)
-        assert end_c1 == horsies.Completed(Metered(customer='c1', total=12)), end_c1
-        assert end_c2 == horsies.Completed(Metered(customer='c2', total=CONCURRENT_CALLERS)), end_c2
-        assert end_g1 == horsies.Completed(Billed(customer='units-3')), end_g1
+        assert end_c1 == perennial.Completed(Metered(customer='c1', total=12)), end_c1
+        assert end_c2 == perennial.Completed(Metered(customer='c2', total=CONCURRENT_CALLERS)), end_c2
+        assert end_g1 == perennial.Completed(Billed(customer='units-3')), end_g1
 
         # 5. Inside the keep window the key of an ended run is refused; a plain signal to it is refused too.
         refused = await app.signal_or_start(
             prog.meter_session, MeterIn(customer='c1'), Usage(units=1), key=key_of('c1'), dedup_key='c1-usage-3'
         )
-        assert isinstance(refused, horsies.NotSignaledOrStarted), refused
-        assert isinstance(refused.reason, horsies.KeyRunEndedInsideWindow), refused
+        assert isinstance(refused, perennial.NotSignaledOrStarted), refused
+        assert isinstance(refused.reason, perennial.KeyRunEndedInsideWindow), refused
         late = await app.signal(c1, Usage(units=1))
-        assert isinstance(late, horsies.NotSignaled) and isinstance(late.reason, horsies.RunAlreadyEnded), late
+        assert isinstance(late, perennial.NotSignaled) and isinstance(late.reason, perennial.RunAlreadyEnded), late
 
         # signals_once, outcome_everywhere, lineage.
         await check_signal_events(
@@ -161,8 +161,8 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
             app, g1, accepted={'sig02_usage': 2}, consumed={'sig02_usage': 1}, left={'sig02_usage': 1}, subject='g1'
         )
         for run, end in ((c1, end_c1), (c2, end_c2), (g1, end_g1)):
-            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
-            await inv.check_origin(app, run, horsies.SentByCaller())
+            await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
+            await inv.check_origin(app, run, perennial.SentByCaller())
         sessions = await inv.every_workflow_run(app, prog.meter_session)
         assert {item.run_id for item in sessions} == {c1.id, c2.id}, sessions
         graphs = await inv.every_workflow_run(app, prog.session_graph)
@@ -172,22 +172,22 @@ async def test_sig_02_signal_or_start_keeps_one_run_per_customer_on_both_forms(s
         # Task-run end surfaces of the bill steps and the graph record node.
         task_refs: list[tuple[Any, object]] = []
         for label, run in (('c1', c1), ('c2', c2)):
-            steps = [s for s in await inv.steps(app, run) if isinstance(s, horsies.StepEnded) and s.kind is horsies.StepKind.TASK]
+            steps = [s for s in await inv.steps(app, run) if isinstance(s, perennial.StepEnded) and s.kind is perennial.StepKind.TASK]
             assert len(steps) == 1, (label, steps)
             made = await inv.step_run_id(app, run, steps[0].number, prog.bill)
             assert made is not None
-            task_refs.append((prog.bill.ref(made), horsies.Completed(Billed(customer=label))))
+            task_refs.append((prog.bill.ref(made), perennial.Completed(Billed(customer=label))))
         record_id = await inv.step_run_id(app, g1, 'record', prog.record)
         assert record_id is not None
-        task_refs.append((prog.record.ref(record_id), horsies.Completed(Billed(customer='units-3'))))
+        task_refs.append((prog.record.ref(record_id), perennial.Completed(Billed(customer='units-3'))))
         for task_ref, task_end in task_refs:
             assert await app.wait(task_ref, max_wait=timedelta(0)) == task_end, (task_ref, task_end)
             task_state = await app.state(task_ref)
-            assert isinstance(task_state, horsies.Found) and task_state.value.state == horsies.RunEnded(
-                end=horsies.RunEndKind.COMPLETED
+            assert isinstance(task_state, perennial.Found) and task_state.value.state == perennial.RunEnded(
+                end=perennial.RunEndKind.COMPLETED
             ), task_state
             task_attempts = await inv.attempts(app, task_ref)
-            assert len(task_attempts) == 1 and isinstance(task_attempts[0].end, horsies.AttemptCompleted), task_attempts
+            assert len(task_attempts) == 1 and isinstance(task_attempts[0].end, perennial.AttemptCompleted), task_attempts
         await check_fresh_app_reads(prog.definitions, url, task_refs)
 
         # effects_once, bodies_bounded, no_stuck_run.

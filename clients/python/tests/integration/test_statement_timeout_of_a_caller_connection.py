@@ -8,14 +8,14 @@ from typing import Final, final
 
 import pytest
 
-import horsies
+import perennial
 from tests.task_support import WEEK, shared_task
 
 
 @shared_task('statement_timeout_work', retention=WEEK)
-async def _work(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _work(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @final
@@ -32,15 +32,15 @@ class _DriverThatGivesUp:
         raise TimeoutError
 
 
-_DEFINITIONS: Final[horsies.Definitions] = horsies.Definitions(tasks=(_work,))
+_DEFINITIONS: Final[perennial.Definitions] = perennial.Definitions(tasks=(_work,))
 
 
 @pytest.mark.asyncio
 async def test_a_statement_that_the_driver_of_the_caller_gives_up_on_answers_a_failed_transaction(db_url: str) -> None:
-    created = await horsies.TestRuntime.create(_DEFINITIONS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(_DEFINITIONS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as runtime:
         sent = await runtime.app.transaction(_DriverThatGivesUp()).now.send(_work, 1)
-    assert isinstance(sent, horsies.NotSent), sent
-    assert isinstance(sent.reason, horsies.CallerTransactionFailed), sent.reason
-    assert sent.reason.cause is horsies.TransientCode.DATABASE_CONNECTION_LOST
+    assert isinstance(sent, perennial.NotSent), sent
+    assert isinstance(sent.reason, perennial.CallerTransactionFailed), sent.reason
+    assert sent.reason.cause is perennial.TransientCode.DATABASE_CONNECTION_LOST

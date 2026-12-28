@@ -8,50 +8,50 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
+import perennial
 from tests.task_support import WEEK
 
-_QUEUE = horsies.Queue('fs_flows', priority=10)
+_QUEUE = perennial.Queue('fs_flows', priority=10)
 
-_CAUSES: list[horsies.StatementFailureCause] = []
+_CAUSES: list[perennial.StatementFailureCause] = []
 """The cause of each failed statement, in order."""
 
 
-async def _run(tx: horsies.AsyncCallerTransaction, sql: str) -> None:
+async def _run(tx: perennial.AsyncCallerTransaction, sql: str) -> None:
     try:
         await tx.connection.execute(sql, ())
-    except horsies.DatabaseStatementFailed as failed:
+    except perennial.DatabaseStatementFailed as failed:
         _CAUSES.append(failed.cause)
 
 
-@horsies.database_step_task('fs_step', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _step(tx: horsies.AsyncCallerTransaction, statements: list[str]) -> horsies.DatabaseStepResult[str]:
+@perennial.database_step_task('fs_step', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _step(tx: perennial.AsyncCallerTransaction, statements: list[str]) -> perennial.DatabaseStepResult[str]:
     """Runs each statement. A body that already met a failure in an earlier run of the step does nothing."""
     if _CAUSES:
-        return horsies.Ok('ran again')
+        return perennial.Ok('ran again')
     for sql in statements:
         await _run(tx, sql)
-    return horsies.Ok('ran once')
+    return perennial.Ok('ran once')
 
 
-@horsies.database_step_task('fs_late', timeout=timedelta(seconds=1), retry=horsies.Retry.none())
-async def _late(tx: horsies.AsyncCallerTransaction, sql: str) -> horsies.DatabaseStepResult[str]:
+@perennial.database_step_task('fs_late', timeout=timedelta(seconds=1), retry=perennial.Retry.none())
+async def _late(tx: perennial.AsyncCallerTransaction, sql: str) -> perennial.DatabaseStepResult[str]:
     """Runs its statement after the timeout of the step."""
     await asyncio.sleep(1.5)
     await _run(tx, sql)
-    return horsies.Ok('ran late')
+    return perennial.Ok('ran late')
 
 
-@horsies.database_step_task('fs_notify', timeout=timedelta(seconds=10), retry=horsies.Retry.none())
-async def _notify(tx: horsies.AsyncCallerTransaction, channel: str) -> horsies.DatabaseStepResult[str]:
+@perennial.database_step_task('fs_notify', timeout=timedelta(seconds=10), retry=perennial.Retry.none())
+async def _notify(tx: perennial.AsyncCallerTransaction, channel: str) -> perennial.DatabaseStepResult[str]:
     answer = await tx.connection.execute("SELECT pg_notify($1, 'x')", (channel,))
-    return horsies.Ok(repr((answer.rows, answer.row_count)))
+    return perennial.Ok(repr((answer.rows, answer.row_count)))
 
 
-@horsies.durable_function(
-    'fs_flow', version=1, execution=horsies.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
+@perennial.durable_function(
+    'fs_flow', version=1, execution=perennial.Execution.SHARED, queue=_QUEUE, deadline=timedelta(hours=1), retention=WEEK
 )
-async def _flow(ctx: horsies.AsyncWorkflowContext, statements: list[str]) -> horsies.WorkflowResult[str]:
+async def _flow(ctx: perennial.AsyncWorkflowContext, statements: list[str]) -> perennial.WorkflowResult[str]:
     match statements:
         case []:
             end = await ctx.run_database_step(_notify, 'fs_channel')
@@ -60,26 +60,26 @@ async def _flow(ctx: horsies.AsyncWorkflowContext, statements: list[str]) -> hor
         case _:
             end = await ctx.run_database_step(_step, statements)
     match end:
-        case horsies.Completed(value):
-            return horsies.Ok(value)
-        case horsies.NotCompleted(reason):
-            return horsies.Ok(f'NOT_COMPLETED {reason.code.value}')
+        case perennial.Completed(value):
+            return perennial.Ok(value)
+        case perennial.NotCompleted(reason):
+            return perennial.Ok(f'NOT_COMPLETED {reason.code.value}')
 
 
-_DEFS = horsies.Definitions(tasks=(_step, _late, _notify), workflows=(_flow,))
+_DEFS = perennial.Definitions(tasks=(_step, _late, _notify), workflows=(_flow,))
 
 
 async def _step_end(db_url: str, statements: list[str]) -> str:
     _CAUSES.clear()
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         started = await rt.app.start(_flow, statements)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         idle = await rt.run_until_idle(max_items=200)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
         return ended.value
 
 
@@ -88,19 +88,19 @@ async def _step_end(db_url: str, statements: list[str]) -> str:
 async def test_a_statement_that_the_database_refuses_has_its_sqlstate_and_a_later_one_is_not_sent(db_url: str) -> None:
     end = await _step_end(db_url, ['SELECT 1 / 0', 'SELECT 1'])
     assert _CAUSES == [
-        horsies.StatementRefusedByDatabase('22012'),
-        horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.TRANSACTION_ABORTED),
+        perennial.StatementRefusedByDatabase('22012'),
+        perennial.StatementRefusedByEngine(perennial.StatementRefusalCode.TRANSACTION_ABORTED),
     ]
     assert end == 'NOT_COMPLETED STEP_TRANSACTION_ABORTED'
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_statement_that_horsies_refuses_has_the_code_of_the_rule(db_url: str) -> None:
+async def test_a_statement_that_perennial_refuses_has_the_code_of_the_rule(db_url: str) -> None:
     end = await _step_end(db_url, ['COMMIT', 'SELECT 1.5::numeric'])
     assert _CAUSES == [
-        horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.TRANSACTION_CONTROL),
-        horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.COLUMN_TYPE_NOT_SUPPORTED),
+        perennial.StatementRefusedByEngine(perennial.StatementRefusalCode.TRANSACTION_CONTROL),
+        perennial.StatementRefusedByEngine(perennial.StatementRefusalCode.COLUMN_TYPE_NOT_SUPPORTED),
     ]
     assert end == 'ran once'
 
@@ -109,7 +109,7 @@ async def test_a_statement_that_horsies_refuses_has_the_code_of_the_rule(db_url:
 @pytest.mark.asyncio
 async def test_a_statement_after_the_timeout_of_the_step_names_the_timeout(db_url: str) -> None:
     end = await _step_end(db_url, ['after the timeout', 'SELECT 1'])
-    assert _CAUSES == [horsies.StatementRefusedByHorsies(horsies.StatementRefusalCode.STEP_TIMEOUT_PASSED)]
+    assert _CAUSES == [perennial.StatementRefusedByEngine(perennial.StatementRefusalCode.STEP_TIMEOUT_PASSED)]
     assert end == 'NOT_COMPLETED TASK_TIMEOUT'
 
 
@@ -117,7 +117,7 @@ async def test_a_statement_after_the_timeout_of_the_step_names_the_timeout(db_ur
 @pytest.mark.asyncio
 async def test_a_lost_connection_commits_nothing_and_the_next_wake_up_runs_the_body_again(db_url: str) -> None:
     end = await _step_end(db_url, ['SELECT pg_terminate_backend(pg_backend_pid())'])
-    assert _CAUSES == [horsies.StatementConnectionLost()]
+    assert _CAUSES == [perennial.StatementConnectionLost()]
     assert end == 'ran again', 'the step has no retry policy, and its value is that of the second run'
 
 

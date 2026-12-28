@@ -51,9 +51,9 @@ pub(super) fn root_page_statement(
     };
     let period = sql_days!("$1");
     Ok(format!(
-        "SELECT id, ended_at FROM horsies.{workflow_runs} \
+        "SELECT id, ended_at FROM perennial.{workflow_runs} \
          WHERE depth = 0 AND ended_at IS NOT NULL \
-           AND ended_at <= horsies.horsies_now() - {period}{after} \
+           AND ended_at <= perennial.perennial_now() - {period}{after} \
          ORDER BY ended_at, id LIMIT $2::bigint"
     ))
 }
@@ -71,18 +71,18 @@ pub(super) fn members_statement(leaves: &RangeLeaves) -> Result<String, HistoryE
         "WITH cand AS (SELECT DISTINCT u.root_id FROM unnest($1::uuid[]) AS u(root_id)), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.depth \
-             FROM cand c JOIN horsies.{workflow_runs} w \
+             FROM cand c JOIN perennial.{workflow_runs} w \
                ON w.id = c.root_id AND w.retention_class_id = $2::smallint AND w.depth = 0 \
              UNION ALL \
              SELECT c.root_id, w.id, w.depth \
-             FROM cand c JOIN horsies.{workflow_runs} w \
+             FROM cand c JOIN perennial.{workflow_runs} w \
                ON w.root_workflow_run_id = c.root_id AND w.depth > 0 \
               AND w.retention_class_id = $2::smallint \
          ) \
          SELECT t.root_id, 1::smallint AS kind, t.wf_id AS id, t.depth, t.wf_id AS owner_id FROM tree t \
          UNION ALL \
          SELECT t.root_id, 2::smallint, tr.id, 0::smallint, t.wf_id \
-         FROM tree t JOIN horsies.{task_runs} tr \
+         FROM tree t JOIN perennial.{task_runs} tr \
            ON tr.workflow_run_id = t.wf_id AND tr.retention_class_id = $2::smallint \
          ORDER BY root_id, kind, id"
     ))
@@ -101,20 +101,20 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
     let period = sql_days!("$3");
     Ok(format!(
         "WITH cand AS (SELECT DISTINCT u.root_id FROM unnest($1::uuid[]) AS u(root_id)), \
-         cutoff AS (SELECT horsies.horsies_now() - {period} AS at), \
+         cutoff AS (SELECT perennial.perennial_now() - {period} AS at), \
          tree AS ( \
              SELECT c.root_id, w.id AS wf_id, w.ended_at, w.key_digest \
-             FROM cand c JOIN horsies.{workflow_runs} w \
+             FROM cand c JOIN perennial.{workflow_runs} w \
                ON w.id = c.root_id AND w.retention_class_id = $2::smallint AND w.depth = 0 \
              UNION ALL \
              SELECT c.root_id, w.id, w.ended_at, w.key_digest \
-             FROM cand c JOIN horsies.{workflow_runs} w \
+             FROM cand c JOIN perennial.{workflow_runs} w \
                ON w.root_workflow_run_id = c.root_id AND w.depth > 0 \
               AND w.retention_class_id = $2::smallint \
          ), \
          task AS ( \
              SELECT t.root_id, tr.id AS task_id \
-             FROM tree t JOIN horsies.{task_runs} tr \
+             FROM tree t JOIN perennial.{task_runs} tr \
                ON tr.workflow_run_id = t.wf_id AND tr.retention_class_id = $2::smallint \
          ), \
          subject AS ( \
@@ -124,35 +124,35 @@ pub(super) fn eligible_roots_statement(leaves: &RangeLeaves) -> Result<String, H
          bad AS ( \
              SELECT t.root_id FROM tree t, cutoff WHERE t.ended_at IS NULL OR t.ended_at > cutoff.at \
              UNION SELECT t.root_id FROM task t \
-                   LEFT JOIN horsies.{ends} e \
+                   LEFT JOIN perennial.{ends} e \
                      ON e.task_run_id = t.task_id AND e.retention_class_id = $2::smallint, cutoff \
                    WHERE e.task_run_id IS NULL OR e.ended_at > cutoff.at \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = t.wf_id \
              UNION SELECT t.root_id FROM task t \
-                   JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.task_id \
+                   JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.task_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_workflow_run_inbox x ON x.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_workflow_run_inbox x ON x.workflow_run_id = t.wf_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_workflow_run_open_waits x ON x.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_workflow_run_open_waits x ON x.workflow_run_id = t.wf_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_workflow_run_ready_steps x ON x.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_workflow_run_ready_steps x ON x.workflow_run_id = t.wf_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_workflow_run_wait_answers x ON x.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_workflow_run_wait_answers x ON x.workflow_run_id = t.wf_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_workflow_run_quarantines x ON x.workflow_run_id = t.wf_id \
+                   JOIN perennial.perennial_workflow_run_quarantines x ON x.workflow_run_id = t.wf_id \
              UNION SELECT s.root_id FROM subject s \
-                   JOIN horsies.horsies_run_limit_places x ON x.holder_id = s.subject_id \
+                   JOIN perennial.perennial_run_limit_places x ON x.holder_id = s.subject_id \
              UNION SELECT s.root_id FROM subject s \
-                   JOIN horsies.horsies_run_limit_waiters x ON x.subject_id = s.subject_id \
+                   JOIN perennial.perennial_run_limit_waiters x ON x.subject_id = s.subject_id \
              UNION SELECT s.root_id FROM subject s \
-                   JOIN horsies.horsies_run_change_waiters x ON x.target_id = s.subject_id \
+                   JOIN perennial.perennial_run_change_waiters x ON x.target_id = s.subject_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_run_change_waiters x ON x.waiter_run_id = t.wf_id \
+                   JOIN perennial.perennial_run_change_waiters x ON x.waiter_run_id = t.wf_id \
              UNION SELECT s.root_id FROM subject s \
-                   JOIN horsies.horsies_run_change_notices x ON x.target_id = s.subject_id \
+                   JOIN perennial.perennial_run_change_notices x ON x.target_id = s.subject_id \
              UNION SELECT t.root_id FROM tree t \
-                   JOIN horsies.horsies_idempotency_keys k \
+                   JOIN perennial.perennial_idempotency_keys k \
                      ON k.key_digest = t.key_digest AND k.subject_id = t.wf_id AND k.state = 1 \
          ) \
          SELECT c.root_id FROM cand c \

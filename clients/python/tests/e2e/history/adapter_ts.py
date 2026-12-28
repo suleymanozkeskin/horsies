@@ -2,7 +2,7 @@
 
 Usage: python -m tests.e2e.history.adapter_ts <capture.jsonl> <history.jsonl>
 
-The TypeScript harness writes one JSON object per scenario when HORSIES_HISTORY_CAPTURE is set. This adapter maps its
+The TypeScript harness writes one JSON object per scenario when PERENNIAL_HISTORY_CAPTURE is set. This adapter maps its
 camelCase ledger rows, SCREAMING_SNAKE event kinds and native step and attempt fields to the shared capture form and
 then uses the common scenario adapter.
 """
@@ -207,9 +207,9 @@ def _attempt(raw: RawRecord) -> RawRecord:
                 'number': number, 'worker': worker, 'state': 'ended', 'end_kind': 'failed',
                 'end_code': _cause_text(end.get('error')), 'ended_by': None,
             }
-        case 'ATTEMPT_ENDED_BY_HORSIES':
+        case 'ATTEMPT_ENDED_BY_ENGINE':
             return {
-                'number': number, 'worker': worker, 'state': 'ended', 'end_kind': 'ended_by_horsies',
+                'number': number, 'worker': worker, 'state': 'ended', 'end_kind': 'ended_by_engine',
                 'end_code': _cause_text(end.get('code')),
                 'ended_by': _text(end.get('endedBy'), 'attempt.end.endedBy'),
             }

@@ -1,5 +1,5 @@
 [package]
-name = "horsies-xlang"
+name = "perennial-xlang"
 version = "0.9.0"
 edition = "2024"
 rust-version = "1.95"
@@ -7,11 +7,11 @@ description = "The Rust side of the cross-language boundary tests"
 publish = false
 
 [[bin]]
-name = "horsies-xlang"
+name = "perennial-xlang"
 path = "src/main.rs"
 
 [dependencies]
-horsies = { path = "../../../clients/rust/horsies" }
+perennial-engine = { path = "../../../clients/rust/perennial" }
 chrono-tz = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
 

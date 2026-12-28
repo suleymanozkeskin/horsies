@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-from horsies import Database, Definitions, Err, Found, Horsies, Ok
+from perennial import Database, Definitions, Err, Found, Perennial, Ok
 
 from crossclient.perf.worker_drain import (
     CHECKOUT_ROOT,
@@ -71,7 +71,7 @@ def apply_schema(dsn: str) -> Ok[None] | Err[SchemaInstallFailed]:
         case StartedWorker() as worker:
             pass
 
-    created = Horsies.create(Definitions(), database=Database(url=dsn))
+    created = Perennial.create(Definitions(), database=Database(url=dsn))
     match created:
         case Err(error=invalid):
             _ = stop_worker(worker.process, PREPARE_STOP_TIMEOUT)

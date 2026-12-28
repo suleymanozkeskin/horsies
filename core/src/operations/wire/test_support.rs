@@ -122,7 +122,7 @@ const UNREACHABLE_GIVE_UP_MICROS: u64 = 100_000;
 pub(crate) fn unreachable_client() -> ClientCore {
     ClientCore::create_with(
         checked_giving_up_after(
-            small_config("postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests"),
+            small_config("postgresql://postgres@127.0.0.1:1/perennial_unreachable_for_tests"),
             SendsAndStarts::Allowed,
             CheckedWorker::NoWorker,
             empty_definitions(),

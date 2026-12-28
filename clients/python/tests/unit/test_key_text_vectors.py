@@ -11,15 +11,15 @@ from typing import Final
 import pytest
 from pydantic import BaseModel
 
-import horsies
-from horsies import EncodedValue
-from horsies._outcomes import Err, Ok
-from horsies.core.codec_failures import KeyKindNotCanonical, LimitKeyFieldMissing
-from horsies.core.run_limit_key import limit_key_json
+import perennial
+from perennial import EncodedValue
+from perennial._outcomes import Err, Ok
+from perennial.core.codec_failures import KeyKindNotCanonical, LimitKeyFieldMissing
+from perennial.core.run_limit_key import limit_key_json
 
 _FIXTURE: Final[Path] = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures' / 'key_text' / 'vectors.json'
 _VECTORS: Final[list[dict[str, object]]] = json.loads(_FIXTURE.read_text(encoding='utf-8'))['vectors']  # SAFETY: a vector of the fixture is a JSON object: text keys, values of any JSON type that the tests read by key
-_KEYED: Final = horsies.RunLimit('keyed', initial_max_open=1, when_full=horsies.WhenFull.WAIT).per_key(field='key')
+_KEYED: Final = perennial.RunLimit('keyed', initial_max_open=1, when_full=perennial.WhenFull.WAIT).per_key(field='key')
 
 
 @pytest.mark.parametrize('vector', [v for v in _VECTORS if not v.get('refused')], ids=lambda v: str(v['name']))

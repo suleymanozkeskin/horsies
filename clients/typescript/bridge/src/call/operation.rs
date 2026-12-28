@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use horsies_core::operations::wire::{AppCall, WireCall};
+use perennial_core::operations::wire::{AppCall, WireCall};
 
 use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
@@ -240,7 +240,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// count of slots is per process and other tests reserve slots too, so
     /// the tests that count it from a known start run alone in a child.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_OPERATION_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_OPERATION_CHILD_TEST";
 
     fn in_child(test: &str) -> bool {
         std::env::var(CHILD_TEST_ENV).is_ok_and(|name| name == test)

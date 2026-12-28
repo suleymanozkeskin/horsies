@@ -84,22 +84,22 @@ impl WaitingRuns {
 static READ_WAITING_WORK: TypedStatement = TypedStatement::new(
     "waiting_runs_read_waiting_work",
     "SELECT \
-         EXISTS (SELECT 1 FROM horsies.horsies_run_change_notices) AS change_is_told, \
-         EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q \
+         EXISTS (SELECT 1 FROM perennial.perennial_run_change_notices) AS change_is_told, \
+         EXISTS (SELECT 1 FROM perennial.perennial_attempt_queue q \
                  WHERE q.arrives_at >= '-infinity'::timestamptz \
-                   AND q.arrives_at <= horsies.horsies_now()) AS task_run_arrives, \
-         EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                   AND q.arrives_at <= perennial.perennial_now()) AS task_run_arrives, \
+         EXISTS (SELECT 1 FROM perennial.perennial_wake_up_queue q \
                  WHERE q.arrives_at >= '-infinity'::timestamptz \
-                   AND q.arrives_at <= horsies.horsies_now()) AS workflow_run_arrives, \
+                   AND q.arrives_at <= perennial.perennial_now()) AS workflow_run_arrives, \
          extract(epoch FROM \
              least( \
-                 (SELECT q.arrives_at FROM horsies.horsies_attempt_queue q \
-                  WHERE q.arrives_at > horsies.horsies_now() \
+                 (SELECT q.arrives_at FROM perennial.perennial_attempt_queue q \
+                  WHERE q.arrives_at > perennial.perennial_now() \
                   ORDER BY q.arrives_at LIMIT 1), \
-                 (SELECT q.arrives_at FROM horsies.horsies_wake_up_queue q \
-                  WHERE q.arrives_at > horsies.horsies_now() \
+                 (SELECT q.arrives_at FROM perennial.perennial_wake_up_queue q \
+                  WHERE q.arrives_at > perennial.perennial_now() \
                   ORDER BY q.arrives_at LIMIT 1) \
-             ) - horsies.horsies_clock_timestamp() \
+             ) - perennial.perennial_clock_timestamp() \
          )::float8 AS next_arrival_seconds",
     &[],
 );
@@ -409,7 +409,7 @@ mod tests {
         crate::test_support::connect(fx.pool.url())
             .await
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE state = 7",
+                "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE state = 7",
                 &[],
             )
             .await
@@ -521,9 +521,9 @@ mod tests {
         let client = crate::test_support::connect(fx.pool.url()).await;
         let _told = client
             .execute(
-                "INSERT INTO horsies.horsies_run_change_notices ( \
+                "INSERT INTO perennial.perennial_run_change_notices ( \
                      target_id, target_kind, fact_kind, value_name_id, noticed_at) \
-                 VALUES (gen_random_uuid(), 1, 1, 0, horsies.horsies_now())",
+                 VALUES (gen_random_uuid(), 1, 1, 0, perennial.perennial_now())",
                 &[],
             )
             .await
@@ -531,7 +531,7 @@ mod tests {
         let _end = passes_of(&fx, &pools).run_round(WaitingRuns::All).await;
         let left: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_run_change_notices",
+                "SELECT count(*) FROM perennial.perennial_run_change_notices",
                 &[],
             )
             .await

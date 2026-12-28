@@ -1,6 +1,6 @@
 """Live workers and bounded waits for the end-to-end scenarios.
 
-A worker is a real `horsies.core.cli worker <locator>` process in a process group of its own. Its output goes to a
+A worker is a real `perennial.core.cli worker <locator>` process in a process group of its own. Its output goes to a
 log file, never to a pipe: nothing reads a worker's pipe while a scenario runs, so a worker that logs enough would
 block on a full pipe and wedge the scenario. Faults are signals to the worker's process tree.
 """
@@ -25,7 +25,7 @@ from typing import Final, Literal, Protocol, cast
 
 import psutil
 
-import horsies
+import perennial
 
 PYTHON_ROOT: Final = pathlib.Path(__file__).resolve().parents[3]
 """`clients/python`: the working folder and the import root of every worker process."""
@@ -38,16 +38,16 @@ class Entry(Enum):
     """How a worker starts (catalog dimension `entry`)."""
 
     CLI = 'cli'
-    """The command `horsies worker <module:app>`; the locator names an AsyncHorsies app."""
+    """The command `perennial worker <module:app>`; the locator names an AsyncPerennial app."""
     SERVE_ASYNC = 'serve_async'
-    """A user program that awaits app.serve(); the locator names an AsyncHorsies app."""
+    """A user program that awaits app.serve(); the locator names an AsyncPerennial app."""
     SERVE_BLOCKING = 'serve_blocking'
-    """A user program that calls Horsies.serve(); the locator names a blocking Horsies app."""
+    """A user program that calls Perennial.serve(); the locator names a blocking Perennial app."""
 
     def command(self, locator: str, interpreter_options: tuple[str, ...]) -> list[str]:
         match self:
             case Entry.CLI:
-                return [sys.executable, *interpreter_options, '-m', 'horsies.core.cli', 'worker', locator]
+                return [sys.executable, *interpreter_options, '-m', 'perennial.core.cli', 'worker', locator]
             case Entry.SERVE_ASYNC:
                 return [sys.executable, *interpreter_options, str(SERVE_ENTRY), 'async', locator]
             case Entry.SERVE_BLOCKING:
@@ -76,7 +76,7 @@ CHILD_EXIT_BOUND: Final = timedelta(seconds=10)
 """How long the child processes of a killed or stopped worker may take to exit (the parent-death watch of a child
 reacts within one beat; 10 s covers a loaded machine)."""
 
-WORKER_MARK_VARIABLE: Final = 'HORSIES_E2E_WORKER_MARK'
+WORKER_MARK_VARIABLE: Final = 'PERENNIAL_E2E_WORKER_MARK'
 """The environment variable that marks a worker process; its value is different for each worker. Every child process of
 the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
 core calls setsid before the exec)."""
@@ -214,9 +214,9 @@ class Workers:
         environment = dict(os.environ)
         environment['DATABASE_URL'] = self.database_url
         if entry is Entry.CLI:
-            environment['HORSIES_APP_LOCATOR'] = locator
+            environment['PERENNIAL_APP_LOCATOR'] = locator
         else:
-            environment.pop('HORSIES_APP_LOCATOR', None)
+            environment.pop('PERENNIAL_APP_LOCATOR', None)
         environment['PYTHONPATH'] = str(PYTHON_ROOT)
         environment['PYTHONDONTWRITEBYTECODE'] = '1'
         environment.update(self.extra_env)
@@ -274,39 +274,39 @@ async def wait_until[T](
         await asyncio.sleep(POLL.total_seconds())
 
 
-async def wait_for_workers(app: horsies.AsyncHorsies, count: int) -> None:
+async def wait_for_workers(app: perennial.AsyncPerennial, count: int) -> None:
     """Wait until `ops.health()` lists at least `count` live workers."""
 
     async def read() -> bool | None:
         health = await app.ops.health()
-        if isinstance(health, horsies.Found):
-            live = [w for w in health.value.workers if getattr(w, 'state', None) is horsies.WorkerStateCode.LIVE]
+        if isinstance(health, perennial.Found):
+            live = [w for w in health.value.workers if getattr(w, 'state', None) is perennial.WorkerStateCode.LIVE]
             return True if len(live) >= count else None
         return None
 
     await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'{count} live workers in ops.health()')
 
 
-def producer(definitions: horsies.Definitions, database_url: str) -> horsies.AsyncHorsies:
+def producer(definitions: perennial.Definitions, database_url: str) -> perennial.AsyncPerennial:
     """The caller app of a scenario: the same definitions, no worker."""
-    created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=database_url))
-    assert isinstance(created, horsies.Ok), created
+    created = perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=database_url))
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
 def _id_range_not_open(
     outcome: object,  # SAFETY: the outcome of any call of the app; the function narrows with `isinstance`
 ) -> bool:
-    if not isinstance(outcome, (horsies.NotSent, horsies.NotStarted)):
+    if not isinstance(outcome, (perennial.NotSent, perennial.NotStarted)):
         return False
     # SAFETY: the narrowed refusal outcome carries a reason of its call
-    refusal = cast('horsies.NotSent[horsies.Reason] | horsies.NotStarted[horsies.Reason]', outcome)
+    refusal = cast('perennial.NotSent[perennial.Reason] | perennial.NotStarted[perennial.Reason]', outcome)
     reason = refusal.reason
-    if not isinstance(reason, horsies.TransientError):
+    if not isinstance(reason, perennial.TransientError):
         return False
     # SAFETY: the transient error carries a transient code
-    transient = cast('horsies.TransientError[horsies.TransientCode]', reason)
-    return transient.code is horsies.TransientCode.ID_RANGE_NOT_OPEN
+    transient = cast('perennial.TransientError[perennial.TransientCode]', reason)
+    return transient.code is perennial.TransientCode.ID_RANGE_NOT_OPEN
 
 
 async def when_range_open[T](call: Callable[[], Awaitable[T]]) -> T:
@@ -320,26 +320,26 @@ async def when_range_open[T](call: Callable[[], Awaitable[T]]) -> T:
 
 
 @contextlib.asynccontextmanager
-async def open_app(definitions: horsies.Definitions, database_url: str) -> AsyncGenerator[horsies.AsyncHorsies]:
+async def open_app(definitions: perennial.Definitions, database_url: str) -> AsyncGenerator[perennial.AsyncPerennial]:
     app = producer(definitions, database_url)
     async with app:
         yield app
 
 
-async def serving_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
+async def serving_worker_id(app: perennial.AsyncPerennial, pid: int) -> perennial.WorkerId:
     """The id of the live worker process `pid`, once its snapshot reports child processes. The first snapshot of a
     worker follows its first coverage pass and declares no child process; a snapshot with child processes means that
     the worker has started its children and is claiming, so a start-by time that follows is not spent on the boot."""
 
-    async def read() -> horsies.WorkerId | None:
+    async def read() -> perennial.WorkerId | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
             if (
-                isinstance(facts, horsies.WorkerFacts)
+                isinstance(facts, perennial.WorkerFacts)
                 and facts.pid == pid
-                and facts.state is horsies.WorkerStateCode.LIVE
+                and facts.state is perennial.WorkerStateCode.LIVE
                 and facts.child_process_count > 0
             ):
                 return facts.id
@@ -348,16 +348,16 @@ async def serving_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.Work
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live with child processes in ops.health()')
 
 
-async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
+async def live_worker_id(app: perennial.AsyncPerennial, pid: int) -> perennial.WorkerId:
     """The id that `ops.health()` gives the live worker process `pid`, once it is visible (new beside the copy in
     test_composition, so that every scenario file can use it)."""
 
-    async def read() -> horsies.WorkerId | None:
+    async def read() -> perennial.WorkerId | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.state is horsies.WorkerStateCode.LIVE:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == pid and facts.state is perennial.WorkerStateCode.LIVE:
                 return facts.id
         return None
 

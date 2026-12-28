@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import build_app_config
@@ -25,42 +25,42 @@ L19_SCHEDULE_CHECK_INTERVAL_S: Final = 1
 L19_SCHEDULE_MAX_CATCHUP_RUNS: Final = 20
 
 
-def build_l19_definitions() -> horsies.Definitions:
+def build_l19_definitions() -> perennial.Definitions:
     """Definitions with the two echo tasks and their two code schedules."""
     task_latest = instance.fault_l9_echo_9a
     task_catchup = instance.fault_l9_echo_9b
     schedules = (
-        horsies.Schedule(
+        perennial.Schedule(
             L19_SCHEDULE_LATEST_NAME,
             task_latest,
             {'label': L19_SCHEDULE_LATEST_NAME},
-            pattern=horsies.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
+            pattern=perennial.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
             timezone=ZoneInfo('UTC'),
             catch_up=1,
         ),
-        horsies.Schedule(
+        perennial.Schedule(
             L19_SCHEDULE_CATCHUP_NAME,
             task_catchup,
             {'label': L19_SCHEDULE_CATCHUP_NAME},
-            pattern=horsies.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
+            pattern=perennial.SchedulePattern.interval(timedelta(seconds=L19_SCHEDULE_INTERVAL_S)),
             timezone=ZoneInfo('UTC'),
             catch_up=L19_SCHEDULE_MAX_CATCHUP_RUNS,
         ),
     )
-    return horsies.Definitions(tasks=(task_latest, task_catchup), schedules=horsies.ScheduleSet('test', schedules))
+    return perennial.Definitions(tasks=(task_latest, task_catchup), schedules=perennial.ScheduleSet('test', schedules))
 
 
-def build_l19_scheduler_app() -> horsies.AsyncHorsies:
+def build_l19_scheduler_app() -> perennial.AsyncPerennial:
     """Build the redesigned worker app that carries the two L19 recurring schedules."""
     cfg = build_app_config()
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         build_l19_definitions(),
         database=cfg.database,
         worker=cfg.worker,
         telemetry=cfg.telemetry,
-        scheduler=horsies.Scheduler(check_interval=timedelta(seconds=L19_SCHEDULE_CHECK_INTERVAL_S)),
+        scheduler=perennial.Scheduler(check_interval=timedelta(seconds=L19_SCHEDULE_CHECK_INTERVAL_S)),
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'l19 scheduler app create refused: {created.error}')
     return created.value
 

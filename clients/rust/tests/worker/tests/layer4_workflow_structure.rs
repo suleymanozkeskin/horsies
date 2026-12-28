@@ -3,17 +3,19 @@
 
 use std::time::Duration;
 
-use horsies::{Graph, StepStateCode};
-use horsies_test_worker::harness::{Must, Suite, end_join_not_met, failed, node_states, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::subworkflow::LeafChildGraph;
-use horsies_test_worker::tasks::workflow::{
+use perennial::{Graph, StepStateCode};
+use perennial_test_worker::harness::{
+    Must, Suite, end_join_not_met, failed, node_states, succeeded,
+};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::subworkflow::LeafChildGraph;
+use perennial_test_worker::tasks::workflow::{
     AnyOfGraph, DiamondGraph, FanOutAllGraph, FanOutInput, FanOutQuorumGraph, LinearGraph,
     MaybeFailInput,
 };
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]

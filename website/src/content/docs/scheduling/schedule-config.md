@@ -8,7 +8,7 @@ tags: [scheduling, configuration, Schedule, Scheduler, schedules]
 
 # Schedule Config
 
-A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire.
+A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/perennial/scheduling/scheduler-overview/) for the rules of a fire.
 
 ## A Program with Two Code Schedules
 
@@ -20,8 +20,8 @@ The target of a schedule is a task, a durable function or a graph. This program 
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Execution, GraphBuilder, GraphEnd, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -34,17 +34,17 @@ class RollupInput:
     day_offset: int
 
 
-@horsies.task("send_digest", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("send_digest", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def send_digest(attempt: AsyncAttempt, input: DigestInput) -> TaskResult[str]:
     return Ok(f"digest for {input.audience}")
 
 
-@horsies.task("rollup_step", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("rollup_step", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[int]:
     return Ok(input.day_offset)
 
 
-@horsies.graph(
+@perennial.graph(
     "nightly_rollup",
     version=1,
     execution=Execution.SHARED,
@@ -53,7 +53,7 @@ async def rollup_step(attempt: AsyncAttempt, input: RollupInput) -> TaskResult[i
 )
 def nightly_rollup(g: GraphBuilder, input: RollupInput) -> GraphEnd[int]:
     step = g.task("step", rollup_step, input)
-    return g.end(output=step, completes_when=horsies.AllOf(step))
+    return g.end(output=step, completes_when=perennial.AllOf(step))
 
 
 TASKS = (send_digest, rollup_step)
@@ -67,8 +67,8 @@ import os
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Definitions,
     Err,
@@ -119,8 +119,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -129,7 +129,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -138,9 +138,9 @@ app = build_app()
 Run it:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies check app:app
-horsies worker app:app
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial check app:app
+perennial worker app:app
 ```
 
 ```text
@@ -174,9 +174,9 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | `name` | The name of the schedule. It is unique across code and data schedules. 1 to 255 bytes. |
 | `target` | A task, a durable function or a graph of the same `Definitions`. A target that `Definitions` does not list gives the check problem `DEFINITION_REFERENCED_NOT_LISTED`. |
 | `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
-| `pattern` | A [`SchedulePattern`](/horsies/scheduling/schedule-patterns/). |
+| `pattern` | A [`SchedulePattern`](/perennial/scheduling/schedule-patterns/). |
 | `timezone` | A `ZoneInfo`. The pattern is read in this zone. |
-| `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
+| `catch_up` | The number of the newest missed fire times that fire after downtime or a pause. At least 1. See [`catch_up`](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
 | `start_within` | The length after the fire time in which every attempt, retries too, must begin. A task target only. The default is no bound. |
@@ -192,7 +192,7 @@ ScheduleSet(name, schedules)
 
 `Definitions(schedules=ScheduleSet("billing", (a, b)))` gives the code schedules of an app. `name` is 1 to 255 bytes. It names the service that owns the schedules. `schedules` is a tuple of up to 10,000 schedules.
 
-Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 
 ## `Scheduler`
 
@@ -201,9 +201,9 @@ Two services on one database have two set names. A worker that starts deletes on
 Scheduler(*, check_interval=timedelta(seconds=1))
 ```
 
-`check_interval` is 1 to 60 seconds. `AsyncHorsies.create(..., scheduler=Scheduler())` with a `Worker` is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
+`check_interval` is 1 to 60 seconds. `AsyncPerennial.create(..., scheduler=Scheduler())` with a `Worker` is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `perennial worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
 
-A worker with no `Scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
+A worker with no `Scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
 
 An app with no `Worker` fires nothing, but it can still read and change schedules.
 
@@ -215,17 +215,17 @@ An app with no `Worker` fires nothing, but it can still read and change schedule
 import asyncio
 import os
 
-from horsies import AsyncHorsies, Database, Err, FiredRun, Found, Ok
+from perennial import AsyncPerennial, Database, Err, FiredRun, Found, Ok
 
 from app import DEFINITIONS
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.schedules.state("digest_every_2s"):
@@ -253,7 +253,7 @@ fires that made a run: True
 | Call | Returns |
 |------|---------|
 | `app.schedules.state(name)` | `Found(ScheduleState)` with `state` (`FIRING` or `PAUSED`), `owner` (`CODE` or `DATA`), `target` and `next_fire_at`. `NotRead` when no schedule has the name or the schedule was removed. |
-| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run_id, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. The `code` is a `FireRefusalCode`, a closed list of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
+| `app.schedules.fires(name, page_size=..., after=None, from_at=None, to_at=None)` | `Found(Page[Fire])`. A `Fire` is `FiredRun(fire_time, run_id, skipped_before)` or `FireRefused(fire_time, code, skipped_before)`. The `code` is a `FireRefusalCode`, a closed list of [eight causes](/perennial/scheduling/scheduler-overview/#refused-fire-times). `page_size` is 1 to 1,000. `from_at` and `to_at` bound the list in UTC. |
 
 ## Data Schedules
 
@@ -267,11 +267,11 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from horsies import (
+from perennial import (
     AlreadyFired,
     AlreadyInTargetState,
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     Database,
     Err,
     Fired,
@@ -290,11 +290,11 @@ UTC = ZoneInfo("UTC")
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.schedules.create(
@@ -378,7 +378,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -398,14 +398,14 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 
 | Where | Code | Cause |
 |-------|------|-------|
-| `horsies check`, `AsyncHorsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
-| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
-| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
-| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the schedule input lacks the key field, holds a key text that is not in its canonical form, is not valid UTF-8, or is not strict JSON. |
-| `horsies check`, `AsyncHorsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
-| `horsies check`, `AsyncHorsies.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
-| `horsies check`, `AsyncHorsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
-| `horsies check`, `AsyncHorsies.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron minute, hour or day of the month outside its range. |
+| `perennial check`, `AsyncPerennial.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
+| `perennial check`, `AsyncPerennial.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the schedule input lacks the key field, holds a key text that is not in its canonical form, is not valid UTF-8, or is not strict JSON. |
+| `perennial check`, `AsyncPerennial.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
+| `perennial check`, `AsyncPerennial.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
+| `perennial check`, `AsyncPerennial.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
+| `perennial check`, `AsyncPerennial.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron minute, hour or day of the month outside its range. |
 | `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
@@ -416,4 +416,4 @@ Each call takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is r
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the stored schedule input lacks the key field or holds a key text that is not in its canonical form. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
-| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | Retention deletes the day of the fire time, or deleted it. See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |

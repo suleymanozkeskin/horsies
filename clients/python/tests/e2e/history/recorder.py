@@ -1,6 +1,6 @@
 """The pytest recorder for one real scenario run of the Python e2e suite.
 
-Load the plugin with `-p tests.e2e.history.recorder` and set `HORSIES_HISTORY_CAPTURE` to the capture file. The plugin
+Load the plugin with `-p tests.e2e.history.recorder` and set `PERENNIAL_HISTORY_CAPTURE` to the capture file. The plugin
 records every client call and answer of a scenario test, then reads the scenario ledger and the engine's own reads
 (history, steps, attempts, wait, state) of every run in the scenario database before the scenario fixture drops it.
 One output line holds one scenario. The adapter turns the capture into the history form.
@@ -25,8 +25,8 @@ import pluggy
 import psycopg
 import pytest
 
-import horsies
-from horsies import _app_calls
+import perennial
+from perennial import _app_calls
 from tests import environment
 from tests.e2e.history.form import RawRecord, RawValue, is_raw_record
 
@@ -36,7 +36,7 @@ NO_WAIT: Final = timedelta(0)
 
 WRAPPED_CLASSES: Final = (
     _app_calls.AsyncNoWaitApp,
-    _app_calls.AsyncHorsies,
+    _app_calls.AsyncPerennial,
     _app_calls.AsyncCallerTransaction,
     _app_calls.AsyncOutboxTransaction,
     _app_calls.AsyncSchedules,
@@ -81,7 +81,7 @@ def _run_id_of(value: RawValue, depth: int = 0) -> str | None:
     identifier = getattr(value, 'id', None)
     if identifier is not None and callable(getattr(identifier, 'to_text', None)):
         return str(identifier.to_text())
-    if isinstance(value, (horsies.TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
+    if isinstance(value, (perennial.TaskRunRef, perennial.DurableRunRef, perennial.GraphRunRef)):
         return str(value.id.to_text())
     members: tuple[RawValue, RawValue, RawValue] = (
         getattr(value, 'run', None),
@@ -145,8 +145,8 @@ class Recorder:
         self.calls: list[RawRecord] = []
         self.sequence: int = 0
         self.next_call_id: int = 1
-        self.definitions: horsies.Definitions | None = None
-        self.value_codec: horsies.ValueCodec | None = None
+        self.definitions: perennial.Definitions | None = None
+        self.value_codec: perennial.ValueCodec | None = None
 
     @contextmanager
     def wrap(self) -> Generator[None]:
@@ -155,7 +155,7 @@ class Recorder:
 
         def make_wrapper(method_name: str, original: Callable[..., Awaitable[RawValue]]) -> Callable[..., Awaitable[RawValue]]:
             async def wrapped(self_app: RawValue, *args: RawValue, **kwargs: RawValue) -> RawValue:
-                if isinstance(self_app, _app_calls.AsyncHorsies):
+                if isinstance(self_app, _app_calls.AsyncPerennial):
                     recorder.definitions = getattr(self_app, '_definitions', None)
                     recorder.value_codec = getattr(self_app, '_value_codec', None)
                 call_id = recorder.next_call_id
@@ -207,47 +207,47 @@ class Recorder:
 
 def _event_raw(event: RawValue) -> RawRecord:
     match event:
-        case horsies.WorkflowRunStartedEvent(run_id=run, workflow_name=name, workflow_version=version):
+        case perennial.WorkflowRunStartedEvent(run_id=run, workflow_name=name, workflow_version=version):
             return {'event': 'WorkflowRunStartedEvent', 'run': _to_text(run), 'workflow_name': name, 'workflow_version': version}
-        case horsies.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
+        case perennial.WorkflowRunEndedEvent(run_id=run, end=end, cause=cause):
             return {'event': 'WorkflowRunEndedEvent', 'run': _to_text(run), 'end': end.value, 'cause': _cause_text(cause)}
-        case horsies.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
+        case perennial.SignalAcceptedEvent(run_id=run, signal=signal, delivery=delivery):
             return {'event': 'SignalAcceptedEvent', 'run': _to_text(run), 'signal': signal, 'delivery': delivery.value}
-        case horsies.SignalConsumedEvent(run_id=run, signal=signal, step=step):
+        case perennial.SignalConsumedEvent(run_id=run, signal=signal, step=step):
             return {'event': 'SignalConsumedEvent', 'run': _to_text(run), 'signal': signal, 'step': step}
-        case horsies.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
+        case perennial.SignalNotConsumedAtEndEvent(run_id=run, signal=signal):
             return {'event': 'SignalNotConsumedAtEndEvent', 'run': _to_text(run), 'signal': signal}
-        case horsies.WakeUpEndedEvent(
+        case perennial.WakeUpEndedEvent(
             run_id=run, worker=worker, generation=generation, steps_recorded=steps_recorded, ended_how=ended_how
         ):
             return {
                 'event': 'WakeUpEndedEvent', 'run': _to_text(run), 'generation': generation,
                 'worker': _to_text(worker), 'steps_recorded': steps_recorded, 'ended_how': ended_how.value,
             }
-        case horsies.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
+        case perennial.WorkflowRunStateChangedEvent(run_id=run, state=state, cause=cause):
             return {'event': 'WorkflowRunStateChangedEvent', 'run': _to_text(run), 'state': state.value, 'cause': cause.value}
-        case horsies.WorkflowRunQuarantinedEvent(run_id=run, reason=reason):
+        case perennial.WorkflowRunQuarantinedEvent(run_id=run, reason=reason):
             return {'event': 'WorkflowRunQuarantinedEvent', 'run': _to_text(run), 'reason': _cause_text(reason)}
-        case horsies.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
+        case perennial.CommandAppliedEvent(run_id=run, command=command, reason=reason, issued_by=issued_by):
             return {
                 'event': 'CommandAppliedEvent', 'run': _to_text(run), 'command': command.value,
                 'reason': reason, 'issued_by': None if issued_by is None else _to_text(issued_by),
             }
-        case horsies.EndRequestedEvent(run_id=run, reason=horsies.EndRequestReasonErased()):
+        case perennial.EndRequestedEvent(run_id=run, reason=perennial.EndRequestReasonErased()):
             return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': {'kind': 'END_REQUEST_REASON_ERASED'}}
-        case horsies.EndRequestedEvent(run_id=run, reason=reason):
+        case perennial.EndRequestedEvent(run_id=run, reason=reason):
             return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': reason}
-        case horsies.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
+        case perennial.EndHookNotStartedEvent(run_id=run, step=step, hook=hook, code=code):
             return {'event': 'EndHookNotStartedEvent', 'run': _to_text(run), 'step': step, 'hook': hook, 'code': code}
-        case horsies.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
+        case perennial.StepRecordedEvent(run_id=run, step=step, kind=kind, state=state):
             return {'event': 'StepRecordedEvent', 'run': _to_text(run), 'step': step, 'kind': kind.value, 'state': state.value}
-        case horsies.ChildStepKeptRunningEvent(run_id=run, step=step, child=child):
+        case perennial.ChildStepKeptRunningEvent(run_id=run, step=step, child=child):
             return {'event': 'ChildStepKeptRunningEvent', 'run': _to_text(run), 'step': step, 'child': _to_text(child)}
-        case horsies.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
+        case perennial.DuplicateInboxItemDroppedEvent(run_id=run, item_kind=item_kind):
             return {'event': 'DuplicateInboxItemDroppedEvent', 'run': _to_text(run), 'item_kind': item_kind}
-        case horsies.VersionMovedEvent(run_id=run, version=version):
+        case perennial.VersionMovedEvent(run_id=run, version=version):
             return {'event': 'VersionMovedEvent', 'run': _to_text(run), 'version': version}
-        case horsies.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
+        case perennial.VersionMoveRefusedEvent(run_id=run, version=version, detail=detail):
             return {'event': 'VersionMoveRefusedEvent', 'run': _to_text(run), 'version': version, 'detail': detail}
         case _:
             raise TypeError(f'not a workflow history event: {type(event).__name__}')
@@ -255,12 +255,12 @@ def _event_raw(event: RawValue) -> RawRecord:
 
 def _linked_run(step: RawValue) -> str | None:
     run_facts = getattr(step, 'run', None)
-    if isinstance(run_facts, horsies.StepHasRun):
+    if isinstance(run_facts, perennial.StepHasRun):
         return _to_text(run_facts.run_id)
     return None
 
 
-def _step_raw(step: horsies.StepFacts) -> RawRecord:
+def _step_raw(step: perennial.StepFacts) -> RawRecord:
     variant = type(step).__name__
     raw: RawRecord = {
         'variant': variant,
@@ -276,14 +276,14 @@ def _step_raw(step: horsies.StepFacts) -> RawRecord:
     return raw
 
 
-def _attempt_raw(attempt: horsies.AttemptFacts) -> RawRecord:
+def _attempt_raw(attempt: perennial.AttemptFacts) -> RawRecord:
     worker = _to_text(attempt.worker)
-    if isinstance(attempt, horsies.AttemptOpen):
+    if isinstance(attempt, perennial.AttemptOpen):
         return {
             'number': attempt.number, 'worker': worker, 'state': 'open',
             'end_kind': None, 'end_code': None, 'ended_by': None,
         }
-    if isinstance(attempt, horsies.AttemptReleasedAtDrain):
+    if isinstance(attempt, perennial.AttemptReleasedAtDrain):
         return {
             'number': attempt.number, 'worker': worker, 'state': 'released_at_drain',
             'end_kind': None, 'end_code': None, 'ended_by': None,
@@ -292,13 +292,13 @@ def _attempt_raw(attempt: horsies.AttemptFacts) -> RawRecord:
     end_code: str | None
     ended_by: str | None
     match attempt.end:
-        case horsies.AttemptCompleted():
+        case perennial.AttemptCompleted():
             end_kind, end_code, ended_by = 'completed', None, None
-        case horsies.AttemptFailed(error=error):
+        case perennial.AttemptFailed(error=error):
             end_kind, end_code, ended_by = 'failed', _cause_text(error), None
-        case horsies.AttemptEndedByHorsies(code=code, ended_by=writer):
-            end_kind, end_code, ended_by = 'ended_by_horsies', _cause_text(code), writer.value
-        case horsies.AttemptCancelled(cause=cause):
+        case perennial.AttemptEndedByEngine(code=code, ended_by=writer):
+            end_kind, end_code, ended_by = 'ended_by_engine', _cause_text(code), writer.value
+        case perennial.AttemptCancelled(cause=cause):
             end_kind, end_code, ended_by = 'cancelled', _cause_text(cause), None
     return {
         'number': attempt.number, 'worker': worker, 'state': 'ended',
@@ -308,28 +308,28 @@ def _attempt_raw(attempt: horsies.AttemptFacts) -> RawRecord:
 
 def _end_word(outcome: RawValue) -> str:
     reason: RawValue = getattr(outcome, 'reason', None)
-    if isinstance(outcome, horsies.Completed):
+    if isinstance(outcome, perennial.Completed):
         return 'COMPLETED'
-    if isinstance(outcome, horsies.NotCompleted):
-        if isinstance(reason, horsies.Cancelled):
+    if isinstance(outcome, perennial.NotCompleted):
+        if isinstance(reason, perennial.Cancelled):
             return 'CANCELLED'
-        if isinstance(reason, horsies.DeadlinePassed):
+        if isinstance(reason, perennial.DeadlinePassed):
             return 'DEADLINE_PASSED'
     return 'FAILED'
 
 
 def _wait_raw(outcome: RawValue) -> RawRecord:
     outcome_class, reason_code = type(outcome).__name__, _reason_code(outcome)
-    if isinstance(outcome, (horsies.StillOpen, horsies.NotRead)):
+    if isinstance(outcome, (perennial.StillOpen, perennial.NotRead)):
         return {'ended': False, 'end': None, 'outcome_class': outcome_class, 'reason_code': reason_code}
     return {'ended': True, 'end': _end_word(outcome), 'outcome_class': outcome_class, 'reason_code': reason_code}
 
 
 def _state_raw(outcome: RawValue) -> RawRecord | None:
     state: RawValue = getattr(getattr(outcome, 'value', None), 'state', None)
-    if not isinstance(outcome, horsies.Found):
+    if not isinstance(outcome, perennial.Found):
         return None
-    if isinstance(state, horsies.RunEnded):
+    if isinstance(state, perennial.RunEnded):
         return {'ended': True, 'end': state.end.value, 'state': 'ENDED'}
     code = getattr(state, 'code', None)
     return {
@@ -339,12 +339,12 @@ def _state_raw(outcome: RawValue) -> RawRecord | None:
     }
 
 
-async def _history_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[RawRecord]:
+async def _history_of(app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef) -> list[RawRecord]:
     events: list[RawRecord] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.history(ref, page_size=PAGE_SIZE, after=after)
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             raise RuntimeError(f'history read of {ref.id}: {found}')
         events.extend(_event_raw(event) for _, event in found.value.items)
         after = found.value.next_page
@@ -353,14 +353,14 @@ async def _history_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef)
     raise RuntimeError(f'history read of {ref.id}: more than {PAGE_BOUND} pages')
 
 
-async def _steps_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[RawRecord]:
+async def _steps_of(app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef) -> list[RawRecord]:
     steps: list[RawRecord] = []
-    after: horsies.PageCursor | None = None
+    after: perennial.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.steps(ref, page_size=PAGE_SIZE, after=after)
-        if isinstance(found, horsies.NotRead) and isinstance(found.reason, horsies.GraphNotBuiltYet):
+        if isinstance(found, perennial.NotRead) and isinstance(found.reason, perennial.GraphNotBuiltYet):
             return steps
-        if not isinstance(found, horsies.Found):
+        if not isinstance(found, perennial.Found):
             raise RuntimeError(f'steps read of {ref.id}: {found}')
         steps.extend(_step_raw(step) for step in found.value.items)
         after = found.value.next_page
@@ -410,35 +410,35 @@ def _read_ledger(url: str) -> RawRecord:
 
 
 async def _capture_async(
-    scenario_url: str, definitions: horsies.Definitions | None, value_codec: horsies.ValueCodec | None, calls: list[RawRecord],
+    scenario_url: str, definitions: perennial.Definitions | None, value_codec: perennial.ValueCodec | None, calls: list[RawRecord],
 ) -> RawRecord:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions() if definitions is None else definitions,
-        database=horsies.Database(url=scenario_url),
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions() if definitions is None else definitions,
+        database=perennial.Database(url=scenario_url),
         value_codec=value_codec,
     )
-    if not isinstance(created, horsies.Ok):
+    if not isinstance(created, perennial.Ok):
         raise RuntimeError(f'capture app: {created}')
     app = created.value
     try:
         with psycopg.connect(scenario_url, autocommit=True) as connection:
-            deployed = connection.execute("SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL").fetchone()
-            # A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+            deployed = connection.execute("SELECT to_regclass('perennial.perennial_workflow_runs') IS NOT NULL").fetchone()
+            # A test that deploys nothing leaves a database with no Perennial tables, so there are no runs to read.
             if deployed is not None and deployed[0]:
                 workflow_rows = connection.execute(
-                    'SELECT id, form FROM horsies.horsies_workflow_runs ORDER BY id',
+                    'SELECT id, form FROM perennial.perennial_workflow_runs ORDER BY id',
                 ).fetchall()
-                task_rows = connection.execute('SELECT id FROM horsies.horsies_task_runs ORDER BY id').fetchall()
+                task_rows = connection.execute('SELECT id FROM perennial.perennial_task_runs ORDER BY id').fetchall()
             else:
                 workflow_rows, task_rows = [], []
         workflow_runs: RawRecord = {}
         for row in workflow_rows:
-            run_id = horsies.WorkflowRunId(uuid.UUID(str(row[0])))
+            run_id = perennial.WorkflowRunId(uuid.UUID(str(row[0])))
             found_ref = await app.workflow_run(run_id)
-            if not isinstance(found_ref, horsies.Found):
+            if not isinstance(found_ref, perennial.Found):
                 raise RuntimeError(f'workflow_run read of {run_id.to_text()}: {found_ref}')
             ref = found_ref.value
-            form = 'graph' if isinstance(ref, horsies.GraphRunRef) else 'durable'
+            form = 'graph' if isinstance(ref, perennial.GraphRunRef) else 'durable'
             history = await _history_of(app, ref)
             steps = await _steps_of(app, ref)
             waited = await app.wait(ref, max_wait=NO_WAIT)
@@ -452,10 +452,10 @@ async def _capture_async(
             }
         task_runs: RawRecord = {}
         for row in task_rows:
-            task_id = horsies.TaskRunId(uuid.UUID(str(row[0])))
-            ref_task = horsies.TaskRunRef.of_id(task_id)
+            task_id = perennial.TaskRunId(uuid.UUID(str(row[0])))
+            ref_task = perennial.TaskRunRef.of_id(task_id)
             attempts_read = await app.attempts(ref_task)
-            if not isinstance(attempts_read, horsies.Found):
+            if not isinstance(attempts_read, perennial.Found):
                 raise RuntimeError(f'attempts read of {task_id.to_text()}: {attempts_read}')
             waited = await app.wait(ref_task, max_wait=NO_WAIT)
             state = await app.state(ref_task)

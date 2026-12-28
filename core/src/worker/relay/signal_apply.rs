@@ -674,7 +674,7 @@ fn signal_or_start_failure(
             let run = format!(
                 "workflow run {workflow_run_id}, which the key of command {command_id} names,"
             );
-            database_failure(ContractBreach::row_missing(run, "horsies_workflow_runs").into())
+            database_failure(ContractBreach::row_missing(run, "perennial_workflow_runs").into())
         }
         defect @ (SignalOrStartError::Refused(_)
         | SignalOrStartError::KeyRequired

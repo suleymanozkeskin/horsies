@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
-const STORAGE_KEY = 'horsies-theme';
+const STORAGE_KEY = 'perennial-theme';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
 const isPreference = (value: string | null): value is ThemePreference =>

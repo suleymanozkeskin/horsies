@@ -88,7 +88,7 @@ fn wait_for_first_exit(first_code: i32) -> ! {
     exit_at_once(first_code)
 }
 
-const EXIT_DRAIN_THREAD_NAME: &str = "horsies-exit-drain";
+const EXIT_DRAIN_THREAD_NAME: &str = "perennial-exit-drain";
 
 /// How the core ends the process from one of its own threads.
 #[derive(Clone, Default)]
@@ -316,7 +316,7 @@ mod tests {
 
     /// Set only in the process that the exit tests start; names the exit of
     /// the probe.
-    const EXIT_PROBE_ENV: &str = "HORSIES_TEST_PROCESS_EXIT_PROBE";
+    const EXIT_PROBE_ENV: &str = "PERENNIAL_TEST_PROCESS_EXIT_PROBE";
     const EXIT_PROBE_TEST: &str = "process_exit::tests::exit_probe";
     /// The code that the probe exits with.
     const PROBE_CODE: i32 = 71;
@@ -452,7 +452,7 @@ mod tests {
     }
 
     /// Set only in the process that the blocked first exit test starts.
-    const BLOCKED_PROBE_ENV: &str = "HORSIES_TEST_PROCESS_EXIT_BLOCKED_PROBE";
+    const BLOCKED_PROBE_ENV: &str = "PERENNIAL_TEST_PROCESS_EXIT_BLOCKED_PROBE";
     const BLOCKED_PROBE_TEST: &str = "process_exit::tests::blocked_first_exit_probe";
     /// The code of the first exit and of the later one in the blocked
     /// probe.
@@ -513,7 +513,7 @@ mod tests {
     }
 
     /// Set only in the process that the racing exit test starts.
-    const RACE_PROBE_ENV: &str = "HORSIES_TEST_PROCESS_EXIT_RACE_PROBE";
+    const RACE_PROBE_ENV: &str = "PERENNIAL_TEST_PROCESS_EXIT_RACE_PROBE";
     const RACE_PROBE_TEST: &str = "process_exit::tests::racing_exit_probe";
     /// The codes of the two racing exits.
     const RACE_CODES: [i32; 2] = [72, 73];

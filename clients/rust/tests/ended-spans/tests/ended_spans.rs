@@ -8,16 +8,16 @@ use std::error::Error;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use horsies::{
+use perennial::{
     Client, Config, Database, DurableFunction, Graph, SendOutcome, StartOutcome, Task, TaskRunRef,
     WaitAnswer, WaitError,
 };
-use horsies_ended_spans_tests::otlp::{Collector, SpanFacts};
-use horsies_ended_spans_tests::{
+use perennial_ended_spans_tests::otlp::{Collector, SpanFacts};
+use perennial_ended_spans_tests::{
     CHAIN_NODE_TASKS, GraphUnderDurable, HoldUntilTimeout, IsolatedRejects, IsolatedValue,
     SharedHolds, SharedValue, SpanChain, definitions,
 };
-use horsies_program_test_support::live::LiveApp;
+use perennial_program_test_support::live::LiveApp;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -53,7 +53,7 @@ async fn spans_of_each(
             .filter(|name| {
                 !spans
                     .iter()
-                    .any(|span| span.text("horsies.task.name") == Some(*name))
+                    .any(|span| span.text("perennial.task.name") == Some(*name))
             })
             .collect();
         if missing.is_empty() {
@@ -75,7 +75,7 @@ async fn spans_of_each(
         .map(|name| {
             let named = spans
                 .iter()
-                .filter(|span| span.text("horsies.task.name") == Some(*name))
+                .filter(|span| span.text("perennial.task.name") == Some(*name))
                 .cloned()
                 .collect();
             ((*name).to_owned(), named)
@@ -129,10 +129,10 @@ async fn a_worker_with_an_endpoint_sends_a_span_for_an_attempt_it_ended() -> Tes
     let span = only_span(&spans, HoldUntilTimeout::NAME)?;
     assert_eq!(
         span.name,
-        format!("horsies.task.{}", HoldUntilTimeout::NAME)
+        format!("perennial.task.{}", HoldUntilTimeout::NAME)
     );
     assert_eq!(span.text("error.type"), Some("TASK_TIMEOUT"));
-    assert_eq!(span.text("horsies.execution"), Some("ISOLATED"));
+    assert_eq!(span.text("perennial.execution"), Some("ISOLATED"));
     assert_eq!(span.status_code, 2);
     live.stop().await?;
     Ok(())
@@ -181,41 +181,41 @@ async fn each_attempt_that_its_child_ended_has_one_span_with_how_it_ended() -> T
 
     let completed_isolated = only_span(&spans, IsolatedValue::NAME)?;
     assert_eq!(
-        completed_isolated.text("horsies.execution"),
+        completed_isolated.text("perennial.execution"),
         Some("ISOLATED")
     );
     assert_eq!(
-        completed_isolated.text("horsies.attempt.end"),
+        completed_isolated.text("perennial.attempt.end"),
         Some("returned")
     );
-    assert_eq!(completed_isolated.number("horsies.attempt"), Some(1));
+    assert_eq!(completed_isolated.number("perennial.attempt"), Some(1));
     assert_eq!(completed_isolated.text("error.type"), None);
     assert_eq!(completed_isolated.status_code, 0);
 
     let completed_shared = only_span(&spans, SharedValue::NAME)?;
     assert_eq!(
-        completed_shared.text("horsies.execution"),
+        completed_shared.text("perennial.execution"),
         Some("SHARED_ASYNC")
     );
     assert_eq!(
-        completed_shared.text("horsies.attempt.end"),
+        completed_shared.text("perennial.attempt.end"),
         Some("returned")
     );
     assert_eq!(completed_shared.text("error.type"), None);
     assert_eq!(completed_shared.status_code, 0);
 
     let failed = only_span(&spans, IsolatedRejects::NAME)?;
-    assert_eq!(failed.text("horsies.attempt.end"), Some("failed"));
+    assert_eq!(failed.text("perennial.attempt.end"), Some("failed"));
     assert_eq!(failed.text("error.type"), Some("SPAN_REJECTED"));
     assert_eq!(failed.status_code, 2);
 
     let timed_out = only_span(&spans, SharedHolds::NAME)?;
-    assert_eq!(timed_out.text("horsies.execution"), Some("SHARED_ASYNC"));
-    assert_eq!(timed_out.text("horsies.attempt.end"), Some("timed_out"));
+    assert_eq!(timed_out.text("perennial.execution"), Some("SHARED_ASYNC"));
+    assert_eq!(timed_out.text("perennial.attempt.end"), Some("timed_out"));
     assert_eq!(timed_out.text("error.type"), Some("TASK_TIMEOUT"));
     assert_eq!(timed_out.status_code, 2);
     for span in spans.values().flatten() {
-        assert_eq!(span.text("horsies.workflow.id"), None, "{span:?}");
+        assert_eq!(span.text("perennial.workflow.id"), None, "{span:?}");
     }
     live.stop().await?;
     Ok(())
@@ -230,16 +230,16 @@ fn assert_chain_spans_name_their_nodes(
 ) -> TestResult<String> {
     let mut nodes: Vec<&SpanFacts> = spans.values().flatten().collect();
     assert_eq!(nodes.len(), CHAIN_NODE_TASKS.len(), "{nodes:?}");
-    nodes.sort_by_key(|span| span.number("horsies.step.seq"));
+    nodes.sort_by_key(|span| span.number("perennial.step.seq"));
     let indexes: Vec<Option<u64>> = nodes
         .iter()
-        .map(|span| span.number("horsies.step.seq"))
+        .map(|span| span.number("perennial.step.seq"))
         .collect();
     assert!(indexes.iter().all(Option::is_some), "{indexes:?}");
     assert!(
         nodes
             .iter()
-            .all(|span| span.number("horsies.workflow.node_index").is_none()),
+            .all(|span| span.number("perennial.workflow.node_index").is_none()),
         "{nodes:?}"
     );
     assert!(
@@ -248,7 +248,7 @@ fn assert_chain_spans_name_their_nodes(
     );
     let task_names: Vec<Option<&str>> = nodes
         .iter()
-        .map(|span| span.text("horsies.task.name"))
+        .map(|span| span.text("perennial.task.name"))
         .collect();
     assert_eq!(
         task_names,
@@ -259,13 +259,13 @@ fn assert_chain_spans_name_their_nodes(
             .collect::<Vec<_>>()
     );
     let graph = nodes[0]
-        .text("horsies.workflow.id")
+        .text("perennial.workflow.id")
         .ok_or("a node span names no graph run")?
         .to_owned();
     for span in &nodes {
-        assert_eq!(span.text("horsies.workflow.id"), Some(graph.as_str()));
-        assert_eq!(span.text("horsies.workflow.root_id"), Some(expected_root));
-        assert_eq!(span.text("horsies.attempt.end"), Some("returned"));
+        assert_eq!(span.text("perennial.workflow.id"), Some(graph.as_str()));
+        assert_eq!(span.text("perennial.workflow.root_id"), Some(expected_root));
+        assert_eq!(span.text("perennial.attempt.end"), Some("returned"));
     }
     if let Some(expected) = expected_graph {
         assert_eq!(graph, expected);

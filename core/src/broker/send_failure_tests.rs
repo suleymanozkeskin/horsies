@@ -68,7 +68,7 @@ async fn send_item_on(
 }
 
 async fn task_run_count(fx: &TaskSendFixture) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .expect("count the task runs")
@@ -81,7 +81,7 @@ async fn cancel_the_statement_that_waits_for_the_table(fx: &TaskSendFixture) -> 
         let waiting: Option<i32> = sql::query_scalar(
             "SELECT pid FROM pg_locks \
              WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-               AND relation = 'horsies.horsies_task_runs'::regclass \
+               AND relation = 'perennial.perennial_task_runs'::regclass \
                AND NOT granted \
              LIMIT 1",
         )
@@ -107,7 +107,7 @@ async fn a_failed_send_names_its_cause_and_holds_no_input_value() {
     let fx = TaskSendFixture::new().await;
     let item = item_with_input(&fx, &format!("{{\"secret\":\"{INPUT_MARKER}\"}}"));
     let mut lock_holder = fx.pool.begin().await.expect("open the lock holder");
-    sql::query("LOCK TABLE horsies.horsies_task_runs IN ACCESS EXCLUSIVE MODE")
+    sql::query("LOCK TABLE perennial.perennial_task_runs IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *lock_holder)
         .await
         .expect("lock the task run table");
@@ -180,7 +180,7 @@ async fn a_send_on_a_closed_pooled_connection_is_retryable_and_the_next_send_wri
 async fn isolated_route(fx: &TaskSendFixture) -> ClaimRouteInput {
     let queue_id = fx.ids.queues["default"];
     let route_id: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     )
     .bind(queue_id)

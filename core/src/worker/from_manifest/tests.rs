@@ -198,9 +198,9 @@ pub(super) async fn registered_class(database: &TestDatabase) -> i16 {
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+                    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
                      WHERE family = 1 AND kind = 1 AND period_days = 14 \
-                       AND EXISTS (SELECT 1 FROM horsies.horsies_workers)",
+                       AND EXISTS (SELECT 1 FROM perennial.perennial_workers)",
                     &[],
                 )
                 .await;
@@ -471,7 +471,7 @@ async fn assert_the_worker_serves_beside_an_unreachable_app_database(
             let stored: Vec<Vec<String>> = database
                 .client()
                 .query(
-                    "SELECT app_databases_without_listen FROM horsies.horsies_worker_states \
+                    "SELECT app_databases_without_listen FROM perennial.perennial_worker_states \
                  ORDER BY snapshot_at DESC LIMIT 1",
                     &[],
                 )
@@ -510,7 +510,7 @@ async fn assert_the_worker_serves_beside_an_unreachable_app_database(
 #[tokio::test]
 async fn a_database_that_refuses_the_connect_is_tried_again_and_the_start_is_refused() {
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
-    let manifest = worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+    let manifest = worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
     let self_stopped = Arc::new(AtomicBool::new(false));
     let schedule = StartRetrySchedule::of_values(
         Duration::from_millis(10),
@@ -562,7 +562,8 @@ mod span_sink_tests {
         let _captured = crate::telemetry::hierarchy::capture_into();
         assert_eq!(crate::telemetry::hierarchy::installed_endpoint(), None);
         let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
-        let mut manifest = worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command);
+        let mut manifest =
+            worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command);
         let endpoint =
             crate::client::OtlpEndpointText::new("http://127.0.0.1:1/v1/traces".to_owned())
                 .expect("an endpoint");
@@ -891,7 +892,7 @@ fn a_stored_carrier_that_is_not_an_object_of_texts_gives_no_parent_and_logs_the_
 fn the_capabilities_name_the_modes_of_the_children() {
     let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
     let plan = plan_of(
-        &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
+        &worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command),
         &definitions(),
         &ServedApp::NoClient,
     )
@@ -909,7 +910,7 @@ fn the_end_writes_of_the_worker_carry_the_declared_stored_value_limit() {
     let mut registered = definitions();
     registered.cluster_settings.stored_value_limit = REGISTERED_LIMIT;
     let plan = plan_of(
-        &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
+        &worker_manifest_on("postgresql://perennial@127.0.0.1:1/perennial", &command),
         &registered,
         &ServedApp::NoClient,
     )
@@ -1015,7 +1016,7 @@ async fn a_worker_start_records_the_client_family_of_its_caller() {
         let _class = registered_class(&database).await;
         let recorded: String = database
             .client()
-            .query_one("SELECT family FROM horsies.horsies_client_family", &[])
+            .query_one("SELECT family FROM perennial.perennial_client_family", &[])
             .await
             .expect("read client family")
             .get(0);
@@ -1062,7 +1063,7 @@ async fn a_worker_start_uses_the_self_stop_hook_of_its_caller() {
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now()",
+            "UPDATE perennial.perennial_workers SET dead_at = perennial.perennial_now()",
             &[],
         )
         .await
@@ -1108,7 +1109,7 @@ async fn first_task_leaf_of_the_registered_class(database: &TestDatabase) -> Str
     let today_text: String = database
         .client()
         .query_one(
-            "SELECT to_char((horsies.horsies_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
+            "SELECT to_char((perennial.perennial_now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')",
             &[],
         )
         .await
@@ -1169,7 +1170,7 @@ async fn wait_for_worker_held_at_coverage(database: &TestDatabase) {
         BOOT_WAIT,
         || async move {
             db.client()
-                .query_one("SELECT beat_count FROM horsies.horsies_workers", &[])
+                .query_one("SELECT beat_count FROM perennial.perennial_workers", &[])
                 .await
                 .map(|row| row.get::<_, i64>(0) >= 1)
                 .unwrap_or(false)
@@ -1261,7 +1262,7 @@ async fn a_worker_reports_its_first_state_only_after_its_coverage_pass() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_retention_classes \
+            "INSERT INTO perennial.perennial_retention_classes \
                  (retention_class_id, family, kind, period_days, leaf_days) \
              VALUES (1, 1, 1, 14, 1)",
             &[],

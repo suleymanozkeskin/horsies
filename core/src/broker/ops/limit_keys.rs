@@ -36,10 +36,10 @@ static LIST_BUSIEST_KEYS: TypedStatement = TypedStatement::new(
     "WITH used AS MATERIALIZED ( \
          SELECT k.run_limit_id, k.key_digest, k.holders, k.waiters, l.max_open, l.key_field, \
                 l.scope \
-           FROM horsies.horsies_run_limits l \
-           JOIN horsies.horsies_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
+           FROM perennial.perennial_run_limits l \
+           JOIN perennial.perennial_run_limit_keys k ON k.run_limit_id = l.run_limit_id \
           WHERE l.name = $1 \
-            AND (k.idle_from IS NULL OR k.idle_from > horsies.horsies_now()) \
+            AND (k.idle_from IS NULL OR k.idle_from > perennial.perennial_now()) \
           LIMIT $2 \
      ), \
      ranked AS ( \
@@ -48,27 +48,27 @@ static LIST_BUSIEST_KEYS: TypedStatement = TypedStatement::new(
            LEFT JOIN LATERAL ( \
                SELECT f.subject_id, f.subject_kind, coalesce(q.parked_at, x.parked_at) AS parked_at \
                  FROM (SELECT r.subject_id, r.subject_kind \
-                         FROM horsies.horsies_run_limit_waiters r \
+                         FROM perennial.perennial_run_limit_waiters r \
                         WHERE r.run_limit_id = u.run_limit_id AND r.key_digest = u.key_digest \
                         ORDER BY r.arrival_seq LIMIT 1) f \
-                 LEFT JOIN horsies.horsies_attempt_queue q \
+                 LEFT JOIN perennial.perennial_attempt_queue q \
                    ON f.subject_kind = 1 AND q.task_run_id = f.subject_id \
-                 LEFT JOIN horsies.horsies_wake_up_queue x \
+                 LEFT JOIN perennial.perennial_wake_up_queue x \
                    ON f.subject_kind = 2 AND x.workflow_run_id = f.subject_id) w ON true \
           ORDER BY w.parked_at NULLS LAST, u.waiters DESC, u.holders DESC, u.key_digest \
           LIMIT $3 \
      ) \
      SELECT r.key_digest, r.key_field, r.scope, r.max_open, r.waiters, r.parked_at, r.keys_read, \
-            horsies.horsies_now() AS as_of, p.held, p.cooling, \
+            perennial.perennial_now() AS as_of, p.held, p.cooling, \
             coalesce(p.holder_id, r.subject_id) AS member_id \
        FROM ranked r \
        CROSS JOIN LATERAL ( \
-           SELECT count(*) FILTER (WHERE c.taken_from <= horsies.horsies_now())::int4 AS held, \
+           SELECT count(*) FILTER (WHERE c.taken_from <= perennial.perennial_now())::int4 AS held, \
                   count(*) FILTER (WHERE coalesce(c.taken_from, c.reuse_from) \
-                                         > horsies.horsies_now())::int4 AS cooling, \
+                                         > perennial.perennial_now())::int4 AS cooling, \
                   (array_agg(c.holder_id ORDER BY c.place) \
                       FILTER (WHERE c.holder_id IS NOT NULL))[1] AS holder_id \
-             FROM horsies.horsies_run_limit_places c \
+             FROM perennial.perennial_run_limit_places c \
             WHERE c.run_limit_id = r.run_limit_id AND c.key_digest = r.key_digest) p \
       ORDER BY r.parked_at NULLS LAST, r.waiters DESC, r.holders DESC, r.key_digest",
     &[ParameterType::Text, ParameterType::Int8, ParameterType::Int8],
@@ -79,18 +79,18 @@ static LIST_BUSIEST_KEYS: TypedStatement = TypedStatement::new(
 static READ_MEMBER_INPUTS: TypedStatement = TypedStatement::new(
     "limit_keys_read_member_inputs",
     "SELECT m.id, t.rerun_root_task_run_id, \
-            (SELECT o.root_workflow_run_id FROM horsies.horsies_workflow_runs o \
+            (SELECT o.root_workflow_run_id FROM perennial.perennial_workflow_runs o \
               WHERE o.id = t.workflow_run_id LIMIT 1) AS root_workflow_run_id, \
             CASE WHEN octet_length(t.input) <= $2 THEN t.input END AS input \
        FROM unnest($1::uuid[]) AS m(id) \
        JOIN LATERAL (SELECT r.rerun_root_task_run_id, r.workflow_run_id, r.input \
-                       FROM horsies.horsies_task_runs r WHERE r.id = m.id LIMIT 1) t ON true \
+                       FROM perennial.perennial_task_runs r WHERE r.id = m.id LIMIT 1) t ON true \
      UNION ALL \
      SELECT m.id, NULL, w.root_workflow_run_id, \
             CASE WHEN octet_length(w.input) <= $2 THEN w.input END \
        FROM unnest($1::uuid[]) AS m(id) \
        JOIN LATERAL (SELECT r.root_workflow_run_id, r.input \
-                       FROM horsies.horsies_workflow_runs r WHERE r.id = m.id LIMIT 1) w ON true",
+                       FROM perennial.perennial_workflow_runs r WHERE r.id = m.id LIMIT 1) w ON true",
     &[ParameterType::UuidArray, ParameterType::Int4],
 );
 

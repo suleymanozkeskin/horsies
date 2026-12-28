@@ -26,19 +26,19 @@ static WAITING_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
          ( \
              SELECT r.route_id \
              FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
-             JOIN horsies.horsies_route_priorities rp ON rp.route_id = r.route_id \
+             JOIN perennial.perennial_route_priorities rp ON rp.route_id = r.route_id \
              WHERE NOT EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_queue_pauses qp WHERE qp.queue_id = r.queue_id \
+                 SELECT 1 FROM perennial.perennial_queue_pauses qp WHERE qp.queue_id = r.queue_id \
              ) \
              AND EXISTS ( \
                  SELECT 1 \
-                 FROM horsies.horsies_attempt_queue e \
+                 FROM perennial.perennial_attempt_queue e \
                  WHERE e.route_id = r.route_id \
                    AND e.priority = rp.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
-                   AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                   AND e.due_at <= perennial.perennial_now() \
+                   AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                    AND e.task_name_id = ANY($3::int4[]) \
              ) \
              LIMIT 1 \
@@ -47,18 +47,18 @@ static WAITING_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
          ( \
              SELECT r.route_id \
              FROM unnest($4::int4[], $5::int2[]) AS r(route_id, queue_id) \
-             JOIN horsies.horsies_route_priorities rp ON rp.route_id = r.route_id \
+             JOIN perennial.perennial_route_priorities rp ON rp.route_id = r.route_id \
              WHERE NOT EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_queue_pauses qp WHERE qp.queue_id = r.queue_id \
+                 SELECT 1 FROM perennial.perennial_queue_pauses qp WHERE qp.queue_id = r.queue_id \
              ) \
              AND EXISTS ( \
                  SELECT 1 \
-                 FROM horsies.horsies_wake_up_queue e \
+                 FROM perennial.perennial_wake_up_queue e \
                  WHERE e.route_id = r.route_id \
                    AND e.priority = rp.priority \
                    AND e.claimed_at IS NULL \
                    AND e.parked_at IS NULL \
-                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.due_at <= perennial.perennial_now() \
              ) \
              LIMIT 1 \
          ) \

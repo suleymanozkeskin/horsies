@@ -6,8 +6,8 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, ignore, implement, ok } from "horsies";
-import type { WorkerId } from "horsies";
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, ignore, implement, ok } from "perennial-engine";
+import type { WorkerId } from "perennial-engine";
 
 import { assertOk, stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -26,7 +26,7 @@ const TEST_TIMEOUT_MS = 120_000;
  * child gives one.
  */
 
-const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
+const PERENNIAL_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../perennial/src/index.ts")).href;
 
 /** How long a run end may take on a loaded machine. */
 const END_WAIT_MS = 15_000;
@@ -96,12 +96,12 @@ const defs = Definitions({
 
 const WORKER_SOURCE = `
 import { existsSync } from "node:fs";
-import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 ${DEFINITIONS_SOURCE}
 
-const created = Horsies.create(defs, {
-  database: { url: process.env["HORSIES_E2E_DB_URL"] ?? "" },
+const created = Perennial.create(defs, {
+  database: { url: process.env["PERENNIAL_E2E_DB_URL"] ?? "" },
   worker: {
     name: "closing-shared-async",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(90) },
@@ -179,7 +179,7 @@ async function untilWritten<O extends { readonly kind: string }>(call: () => Pro
   return call();
 }
 
-async function untilLiveWorker(client: Horsies): Promise<WorkerId> {
+async function untilLiveWorker(client: Perennial): Promise<WorkerId> {
   const deadline = Date.now() + WORKER_LIVE_WAIT_MS;
 
   while (Date.now() < deadline) {
@@ -229,13 +229,13 @@ async function untilRunning(read: () => Promise<string>): Promise<void> {
 describe("a closed shared async child (live worker)", () => {
   test("a child closed by a second cancel leaves seats for the wake-ups of other runs", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withTempDatabase("e2e_closing_child", async (dbUrl) => {
-      const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-closing-"));
+      const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-e2e-closing-"));
       const workerScript = path.join(tmpDir, "closing_worker.ts");
       const releaseFile = path.join(tmpDir, "release_the_neighbour");
       writeFileSync(workerScript, WORKER_SOURCE, "utf8");
 
       const worker = spawn(process.execPath, [workerScript], {
-        env: { ...process.env, HORSIES_E2E_DB_URL: dbUrl },
+        env: { ...process.env, PERENNIAL_E2E_DB_URL: dbUrl },
         stdio: ["ignore", "ignore", "pipe"],
       });
 
@@ -243,7 +243,7 @@ describe("a closed shared async child (live worker)", () => {
       worker.stderr?.on("data", (chunk: Buffer) => {
         stderr += chunk.toString("utf8");
       });
-      const client = assertOk(Horsies.create(callerDefinitions, { database: { url: dbUrl } }));
+      const client = assertOk(Perennial.create(callerDefinitions, { database: { url: dbUrl } }));
 
       try {
         const workerId = await untilLiveWorker(client);

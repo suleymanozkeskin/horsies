@@ -3,8 +3,8 @@
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Definitions,
     Err,
@@ -33,11 +33,11 @@ WORKER = Worker(
 )
 
 
-def build_caller_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+def build_caller_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     """The sender-only app: no worker."""
-    return AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]))
+    return AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]))
 
 
-def build_worker_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+def build_worker_app() -> Ok[AsyncPerennial] | Err[InvalidConfig]:
     """The app of the worker process."""
-    return AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER)
+    return AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER)

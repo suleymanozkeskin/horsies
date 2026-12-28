@@ -1,4 +1,4 @@
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEndCode, AttemptEnded, AttemptFacts, BuiltInCode, CheckProblemCode, Client,
     CommandApplied, CommandOutcome, EndedBy, HealthCheckName, HealthCheckStatus, LiveCheckAnswer,
     Reason, TaskRunId, TaskRunRef, WorkerEntry, WorkerId, WorkerStateCode,
@@ -142,7 +142,7 @@ fn classify_attempt_end(ended: Option<AttemptEnded>) -> (CrashCauseCategory, Str
             format!("declared error: {}", error.code),
             false,
         ),
-        AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+        AttemptEnd::EndedByEngine { code, ended_by, .. } => {
             let (category, label) = match code {
                 AttemptEndCode::BuiltIn(code) => classify_builtin_code(code),
                 AttemptEndCode::DeadlinePassed(_) => (

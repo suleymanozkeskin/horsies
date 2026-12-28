@@ -14,22 +14,22 @@ from typing import Literal, cast, get_args, get_origin, get_type_hints
 
 import pytest
 
-import horsies
-import horsies._core as _core
-from horsies import sets
-from horsies._catalog import catalog as cat
-from horsies._catalog import defaults as cat_defaults
-from horsies._catalog import events as cat_events
-from horsies._catalog import producer_metrics as cat_pm
-from horsies._catalog import wire_ops as wo
-from horsies.core import compile as compile_mod
-from horsies.core import refusals as refusal_mod
+import perennial
+import perennial._core as _core
+from perennial import sets
+from perennial._catalog import catalog as cat
+from perennial._catalog import defaults as cat_defaults
+from perennial._catalog import events as cat_events
+from perennial._catalog import producer_metrics as cat_pm
+from perennial._catalog import wire_ops as wo
+from perennial.core import compile as compile_mod
+from perennial.core import refusals as refusal_mod
 # SAFETY: the test pins the behaviour of this private helper of the conftest: no public name exposes it
 from tests.conftest import _admin_url_and_prefix  # pyright: ignore[reportPrivateUsage]
 from tests.spec_paths import SPEC_ROOT
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
-_SPEC_STUB_DIR = SPEC_ROOT / 'python' / 'horsies'
+_SPEC_STUB_DIR = SPEC_ROOT / 'python' / 'perennial'
 
 
 def _extract_spec_exported_names() -> set[str]:
@@ -97,25 +97,25 @@ _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
 
 
 def test_public_surface_exact_match() -> None:
-    """Every public name of the v10 stubs is exported by `horsies` or by `horsies.sets`, with zero missing and zero extra
+    """Every public name of the v10 stubs is exported by `perennial` or by `perennial.sets`, with zero missing and zero extra
     names in the root."""
     expected = _extract_spec_exported_names() - set(sets.__all__)
     assert len(expected) > 540
     # `sets` is the module of the exact sets, which the root exports beside its names.
-    actual = set(horsies.__all__) - {'__version__', 'sets'}
+    actual = set(perennial.__all__) - {'__version__', 'sets'}
     assert expected - actual == set(), f'missing names: {sorted(expected - actual)}'
     assert actual - expected == set(), f'extra names: {sorted(actual - expected)}'
     for name in sorted(expected):
         # kein-slop: ignore[no-dynamic-getattr] -- the names come from the v10 stubs: the test checks that each one exists on the module
-        assert hasattr(horsies, name), f'horsies missing runtime attribute {name}'
+        assert hasattr(perennial, name), f'Perennial missing runtime attribute {name}'
 
 
 def test_py_typed_marker_and_packaging_extras() -> None:
     """Package includes PEP 561 `py.typed` marker and declares psycopg optional extras in pyproject.toml."""
-    assert (_PY_CLIENT_DIR / 'horsies' / 'py.typed').is_file()
+    assert (_PY_CLIENT_DIR / 'perennial' / 'py.typed').is_file()
     pyproject = tomllib.loads((_PY_CLIENT_DIR / 'pyproject.toml').read_text(encoding='utf-8'))
     project = pyproject['project']
-    assert project['name'] == 'horsies'
+    assert project['name'] == 'perennial-engine'
     deps = list(project.get('dependencies', []))
     opt = dict(project.get('optional-dependencies', {}))
     all_deps = deps + [d for group in opt.values() for d in group]
@@ -133,9 +133,9 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
         assert isinstance(member.value, str) and member.value
         assert member.value in repr(member)
     # kein-slop: ignore[no-dynamic-getattr] -- the catalog enum name is looked up on the public module: some catalog enums have no public twin
-    if hasattr(horsies, enum_cls.__name__):
+    if hasattr(perennial, enum_cls.__name__):
         # kein-slop: ignore[no-dynamic-getattr] -- the catalog enum name is looked up on the public module
-        pub_cls = getattr(horsies, enum_cls.__name__)
+        pub_cls = getattr(perennial, enum_cls.__name__)
         # The public enum of the v10 client is its own class; the catalog enum is the internal form of the wire.
         public = {m.name: m.value for m in pub_cls}
         wire = {m.name: m.value for m in enum_cls}
@@ -145,8 +145,8 @@ def test_catalog_enum_has_no_aliases_and_prints_code_value(enum_cls: type[enum.E
 
 
 def test_core_stub_names_match_built_extension() -> None:
-    """`horsies/_core.pyi` declares the same top-level symbols as the compiled `_core` extension module."""
-    stub_path = _PY_CLIENT_DIR / 'horsies' / '_core.pyi'
+    """`perennial/_core.pyi` declares the same top-level symbols as the compiled `_core` extension module."""
+    stub_path = _PY_CLIENT_DIR / 'perennial' / '_core.pyi'
     tree = ast.parse(stub_path.read_text(encoding='utf-8'))
     stub_names: set[str] = set()
     for node in tree.body:
@@ -177,36 +177,36 @@ def test_wire_operations_catalog_refusals_valid() -> None:
 @pytest.mark.parametrize(
     'checker',
     [
-        pytest.param(lambda: horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db'), id='database_defaults'),
-        pytest.param(horsies.Cluster, id='cluster_defaults'),
-        pytest.param(lambda: horsies.WorkflowPolicy(wake_up_crash_limit=cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT), id='workflow_policy_defaults'),
+        pytest.param(lambda: perennial.Database(url='postgresql://user:pass@127.0.0.1:55433/db'), id='database_defaults'),
+        pytest.param(perennial.Cluster, id='cluster_defaults'),
+        pytest.param(lambda: perennial.WorkflowPolicy(wake_up_crash_limit=cat_defaults.DEFAULT_WAKE_UP_CRASH_LIMIT), id='workflow_policy_defaults'),
         pytest.param(
-            lambda: horsies.Worker(
+            lambda: perennial.Worker(
                 'w1',
-                shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
+                shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=5)),
             ),
             id='worker_defaults',
         ),
-        pytest.param(horsies.Scheduler, id='scheduler_defaults'),
+        pytest.param(perennial.Scheduler, id='scheduler_defaults'),
     ],
 )
 def test_config_defaults_pinned_to_catalog(
-    checker: Callable[[], horsies.Database | horsies.Cluster | horsies.WorkflowPolicy | horsies.Worker | horsies.Scheduler],
+    checker: Callable[[], perennial.Database | perennial.Cluster | perennial.WorkflowPolicy | perennial.Worker | perennial.Scheduler],
 ) -> None:
     """Every v9 config dataclass takes its defaults from generated `_catalog/defaults.py`."""
     obj = checker()
-    database = horsies.Database(url='postgresql://user:pass@127.0.0.1:55433/db')
+    database = perennial.Database(url='postgresql://user:pass@127.0.0.1:55433/db')
     micros = timedelta(microseconds=1)
     days = timedelta(days=1)
     match obj:
-        case horsies.Database():
+        case perennial.Database():
             compiled = compile_mod.compile_database_config(obj)
             assert compiled['pool_size'] == cat_defaults.DATABASE_POOL_SIZE
             assert compiled['acquire_timeout_us'] == cat_defaults.DATABASE_ACQUIRE_TIMEOUT // micros
             assert compiled['recycle_after_us'] == cat_defaults.DATABASE_RECYCLE_AFTER // micros
             assert compiled['tcp_user_timeout_us'] == cat_defaults.DATABASE_TCP_USER_TIMEOUT // micros
-        case horsies.Cluster():
-            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(cluster=obj))
+        case perennial.Cluster():
+            app_defs = compile_mod.compile_app_definitions(perennial.Definitions(cluster=obj))
             # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
             settings = cast('dict[str, object]', app_defs['cluster_settings'])
             assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
@@ -215,13 +215,13 @@ def test_config_defaults_pinned_to_catalog(
             assert settings['incident_record_days'] == cat_defaults.CLUSTER_INCIDENT_RECORDS // days
             assert settings['batches_at_once'] == cat_defaults.CLUSTER_BATCHES_AT_ONCE
             assert settings['lock_entries_for_other_apps'] == cat_defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS
-        case horsies.WorkflowPolicy():
+        case perennial.WorkflowPolicy():
             config = compile_mod.compile_client_config(
                 database=database,
-                worker=horsies.Worker('w1', workflows=obj),
+                worker=perennial.Worker('w1', workflows=obj),
                 scheduler=None,
                 app_databases=(),
-                telemetry=horsies.Telemetry(),
+                telemetry=perennial.Telemetry(),
                 refuse_sends_and_starts=False,
             )
             # SAFETY: `compile_client_config` gives the worker as a bridge mapping that the core reads by key.
@@ -232,13 +232,13 @@ def test_config_defaults_pinned_to_catalog(
             assert workflows['wake_up_time_limit_us'] == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT // micros
             assert workflows['wake_up_time_slice_us'] == cat_defaults.WORKFLOW_POLICY_WAKE_UP_TIME_SLICE // micros
             assert workflows['linger_us'] == cat_defaults.WORKFLOW_POLICY_LINGER // micros
-        case horsies.Worker():
+        case perennial.Worker():
             config = compile_mod.compile_client_config(
                 database=database,
                 worker=obj,
                 scheduler=None,
                 app_databases=(),
-                telemetry=horsies.Telemetry(),
+                telemetry=perennial.Telemetry(),
                 refuse_sends_and_starts=False,
             )
             # SAFETY: `compile_client_config` gives the worker as a bridge mapping that the core reads by key.
@@ -248,13 +248,13 @@ def test_config_defaults_pinned_to_catalog(
             assert worker['self_stop_after_us'] == cat_defaults.WORKER_SELF_STOP_AFTER // micros
             assert worker['liveness_margin_us'] == cat_defaults.WORKER_LIVENESS_MARGIN // micros
             assert worker['shutdown_wait_limit_us'] == cat_defaults.WORKER_SHUTDOWN_WAIT_LIMIT // micros
-        case horsies.Scheduler():
+        case perennial.Scheduler():
             config = compile_mod.compile_client_config(
                 database=database,
                 worker=None,
                 scheduler=obj,
                 app_databases=(),
-                telemetry=horsies.Telemetry(),
+                telemetry=perennial.Telemetry(),
                 refuse_sends_and_starts=False,
             )
             # SAFETY: `compile_client_config` gives the scheduler as a bridge mapping that the core reads by key.
@@ -266,23 +266,23 @@ def test_core_public_constants_and_process_loss_codes() -> None:
     """Core catalog constants, `PROCESS_LOSS_CODES`, `CallName`, and `SUPPORTED_EXECUTION_KINDS` match."""
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
     assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 6
-    assert isinstance(horsies.PROCESS_LOSS_CODES, tuple)
-    assert len(horsies.PROCESS_LOSS_CODES) == 10
-    assert all(isinstance(code, horsies.BuiltInCode) for code in horsies.PROCESS_LOSS_CODES)
-    assert horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in horsies.PROCESS_LOSS_CODES
-    assert horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in horsies.PROCESS_LOSS_CODES
-    assert horsies.BuiltInCode.NEIGHBOUR_STUCK in horsies.PROCESS_LOSS_CODES
-    assert len(list(horsies.CallName)) == 65
-    assert len(horsies.SUPPORTED_EXECUTION_KINDS) == 3
-    assert horsies.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
+    assert isinstance(perennial.PROCESS_LOSS_CODES, tuple)
+    assert len(perennial.PROCESS_LOSS_CODES) == 10
+    assert all(isinstance(code, perennial.BuiltInCode) for code in perennial.PROCESS_LOSS_CODES)
+    assert perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER in perennial.PROCESS_LOSS_CODES
+    assert perennial.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP in perennial.PROCESS_LOSS_CODES
+    assert perennial.BuiltInCode.NEIGHBOUR_STUCK in perennial.PROCESS_LOSS_CODES
+    assert len(list(perennial.CallName)) == 65
+    assert len(perennial.SUPPORTED_EXECUTION_KINDS) == 3
+    assert perennial.StateChangeCause.REFUSED_BY_RUN_LIMIT.value == 'REFUSED_BY_RUN_LIMIT'
 
-    retry = horsies.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=horsies.PROCESS_LOSS_CODES)
+    retry = perennial.Retry.fixed(max_attempts=3, delay=timedelta(seconds=2), on=perennial.PROCESS_LOSS_CODES)
     # SAFETY: `_max_attempts` is the stored form of the `max_attempts` argument; no public reader exists
     assert retry._max_attempts == 3  # pyright: ignore[reportPrivateUsage]
 
 
 def test_fire_refusal_code_has_the_codes_of_the_list_of_the_fires_and_of_the_feed() -> None:
-    codes = {code.value for code in horsies.FireRefusalCode}
+    codes = {code.value for code in perennial.FireRefusalCode}
     assert codes == set(get_args(get_type_hints(wo.ListScheduleFiresAnsEntriesItemKindRefused)['cause']))
     assert codes == set(get_args(cat_events.FireRefusalNotice.__value__))
 
@@ -298,22 +298,22 @@ def _texts_of(hint: object) -> set[str]:
 @pytest.mark.parametrize(
     ('public', 'answer', 'member'),
     [
-        (horsies.CancelScope, wo.CancelTaskRunReq, 'scope'),
-        (horsies.CodecRole, wo.ReadTaskStateAnsRunIdempotencyKeyErasedErased, 'role'),
-        (horsies.EndedBy, wo.ReadTaskStateAnsStateEndedEnd, 'ended_by'),
-        (horsies.HealthCheckName, wo.ReadHealthAnsChecksItem, 'name'),
-        (horsies.HealthCheckStatus, wo.ReadHealthAnsChecksItem, 'status'),
-        (horsies.NoSourceCause, wo.CheckLiveAnsProblemsProblemsItemLocationNoSource, 'cause'),
-        (horsies.PauseReason, wo.ReadWorkflowStateAnsRun, 'pause_reason'),
-        (horsies.QuarantineReason, wo.ReadWorkflowStateAnsRunQuarantine, 'reason'),
-        (horsies.ReplayCouldNotTestReason, wo.ReplayTestAnsCouldNotTestItem, 'reason'),
-        (horsies.ReplyNotComingCause, wo.WaitReplyAnsNotComing, 'cause'),
-        (horsies.RunForm, wo.ListLimitRunsAnsRunsItemSummary, 'form'),
-        (horsies.RunningSteps, wo.CancelWorkflowRunReq, 'running_steps'),
-        (horsies.ScheduleOwner, wo.ReadScheduleStateAns, 'owner'),
-        (horsies.ScheduleStateCode, wo.ReadScheduleStateAns, 'state'),
-        (horsies.StepKind, wo.ReadStepsAnsItemsItem, 'kind'),
-        (horsies.StepStateCode, wo.ReadStepsAnsItemsItem, 'state'),
+        (perennial.CancelScope, wo.CancelTaskRunReq, 'scope'),
+        (perennial.CodecRole, wo.ReadTaskStateAnsRunIdempotencyKeyErasedErased, 'role'),
+        (perennial.EndedBy, wo.ReadTaskStateAnsStateEndedEnd, 'ended_by'),
+        (perennial.HealthCheckName, wo.ReadHealthAnsChecksItem, 'name'),
+        (perennial.HealthCheckStatus, wo.ReadHealthAnsChecksItem, 'status'),
+        (perennial.NoSourceCause, wo.CheckLiveAnsProblemsProblemsItemLocationNoSource, 'cause'),
+        (perennial.PauseReason, wo.ReadWorkflowStateAnsRun, 'pause_reason'),
+        (perennial.QuarantineReason, wo.ReadWorkflowStateAnsRunQuarantine, 'reason'),
+        (perennial.ReplayCouldNotTestReason, wo.ReplayTestAnsCouldNotTestItem, 'reason'),
+        (perennial.ReplyNotComingCause, wo.WaitReplyAnsNotComing, 'cause'),
+        (perennial.RunForm, wo.ListLimitRunsAnsRunsItemSummary, 'form'),
+        (perennial.RunningSteps, wo.CancelWorkflowRunReq, 'running_steps'),
+        (perennial.ScheduleOwner, wo.ReadScheduleStateAns, 'owner'),
+        (perennial.ScheduleStateCode, wo.ReadScheduleStateAns, 'state'),
+        (perennial.StepKind, wo.ReadStepsAnsItemsItem, 'kind'),
+        (perennial.StepStateCode, wo.ReadStepsAnsItemsItem, 'state'),
     ],
     ids=lambda value: value.__name__ if isinstance(value, type) else str(value),
 )
@@ -324,18 +324,18 @@ def test_a_public_enum_has_the_texts_of_the_core_and_no_other(public: type[enum.
 
 def test_the_timeout_codes_are_the_two_ends_of_an_attempt_over_its_timeout() -> None:
     """`TIMEOUT_CODES` holds exactly the two codes, and a retry policy takes them."""
-    assert horsies.TIMEOUT_CODES == (horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK)
-    assert not set(horsies.TIMEOUT_CODES) & set(horsies.PROCESS_LOSS_CODES)
+    assert perennial.TIMEOUT_CODES == (perennial.BuiltInCode.TASK_TIMEOUT, perennial.BuiltInCode.TASK_STUCK)
+    assert not set(perennial.TIMEOUT_CODES) & set(perennial.PROCESS_LOSS_CODES)
 
-    @horsies.task(
-        'retried_after_every_timeout', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=1),
-        retry=horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(*horsies.TIMEOUT_CODES,)),
+    @perennial.task(
+        'retried_after_every_timeout', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=1),
+        retry=perennial.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(*perennial.TIMEOUT_CODES,)),
     )
-    async def retried_after_every_timeout(attempt: horsies.AsyncAttempt, input: str) -> horsies.TaskResult[str]:
-        return horsies.Ok(input)
+    async def retried_after_every_timeout(attempt: perennial.AsyncAttempt, input: str) -> perennial.TaskResult[str]:
+        return perennial.Ok(input)
 
-    checked = horsies.check(horsies.Definitions(tasks=(retried_after_every_timeout,)))
-    assert isinstance(checked, horsies.Ok), checked
+    checked = perennial.check(perennial.Definitions(tasks=(retried_after_every_timeout,)))
+    assert isinstance(checked, perennial.Ok), checked
 
 
 def test_producer_metrics_and_protocol_catalog_pins() -> None:
@@ -368,9 +368,9 @@ def test_producer_metrics_and_protocol_catalog_pins() -> None:
 
 
 def test_import_footprint_starts_no_core_and_loads_no_optional_drivers() -> None:
-    """Importing `horsies` in a fresh interpreter starts no Tokio runtime and imports no optional DB drivers."""
+    """Importing `perennial` in a fresh interpreter starts no Tokio runtime and imports no optional DB drivers."""
     code = (
-        'import sys, horsies, horsies._core as c; '
+        'import sys, perennial, perennial._core as c; '
         'assert c.core_state() == "not_started", c.core_state(); '
         'assert "sqlalchemy" not in sys.modules; '
         'assert "asyncpg" not in sys.modules; '
@@ -391,12 +391,12 @@ def test_import_footprint_starts_no_core_and_loads_no_optional_drivers() -> None
 @pytest.mark.parametrize(
     ('env_url', 'env_prefix', 'expect_error', 'expected_prefix'),
     [
-        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', None, None, 'horsies_py_', id='default_prefix_when_unset'),
+        pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', None, None, 'perennial_py_', id='default_prefix_when_unset'),
         pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', 'custom_1_', None, 'custom_1_', id='valid_custom_prefix'),
         pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', '', RuntimeError, None, id='empty_prefix_rejected'),
         pytest.param('postgresql://postgres@127.0.0.1:55433/postgres', 'bad-prefix!', RuntimeError, None, id='invalid_char_prefix_rejected'),
-        pytest.param('postgresql://postgres@127.0.0.1:5432/postgres', 'horsies_py_', RuntimeError, None, id='port_5432_refused'),
-        pytest.param('postgresql://postgres@localhost/postgres', 'horsies_py_', RuntimeError, None, id='default_localhost_port_refused'),
+        pytest.param('postgresql://postgres@127.0.0.1:5432/postgres', 'perennial_py_', RuntimeError, None, id='port_5432_refused'),
+        pytest.param('postgresql://postgres@localhost/postgres', 'perennial_py_', RuntimeError, None, id='default_localhost_port_refused'),
     ],
 )
 def test_session_database_fixture_url_and_prefix_guards(
@@ -406,12 +406,12 @@ def test_session_database_fixture_url_and_prefix_guards(
     expect_error: type[Exception] | None,
     expected_prefix: str | None,
 ) -> None:
-    """Test DB helper refuses port 5432 / bad prefixes and defaults prefix to `horsies_py_`."""
-    monkeypatch.setenv('HORSIES_TEST_DATABASE_URL', env_url)
+    """Test DB helper refuses port 5432 / bad prefixes and defaults prefix to `perennial_py_`."""
+    monkeypatch.setenv('PERENNIAL_TEST_DATABASE_URL', env_url)
     if env_prefix is None:
-        monkeypatch.delenv('HORSIES_TEST_DATABASE_PREFIX', raising=False)
+        monkeypatch.delenv('PERENNIAL_TEST_DATABASE_PREFIX', raising=False)
     else:
-        monkeypatch.setenv('HORSIES_TEST_DATABASE_PREFIX', env_prefix)
+        monkeypatch.setenv('PERENNIAL_TEST_DATABASE_PREFIX', env_prefix)
     if expect_error is not None:
         with pytest.raises(expect_error):
             _admin_url_and_prefix()
@@ -424,13 +424,13 @@ def test_session_database_fixture_url_and_prefix_guards(
 def test_signal_refusal_alias_names_resolve() -> None:
     """Every member of the signal target alias in `_outcomes` is bound; an unbound name raises `NameError`, and an ended
     run is answered by `RunAlreadyEnded`."""
-    import horsies._outcomes as outcomes_module
+    import perennial._outcomes as outcomes_module
 
     # SAFETY: `_SignalTarget` is a private `type` alias; `__value__` is its aliased union, `__args__` the union members
     members = outcomes_module._SignalTarget.__value__  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
     # SAFETY: `members` is the union read above, so `__args__` exists
     assert 'RunAlreadyEnded' in repr(members.__args__)  # pyright: ignore[reportUnknownMemberType]
-    assert horsies.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'
+    assert perennial.RunAlreadyEnded.__name__ == 'RunAlreadyEnded'
 
 
 def test_python_tests_have_no_absolute_spec_paths() -> None:

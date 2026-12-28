@@ -4,7 +4,7 @@
 //! and cancel-override settlements — enter [`FinalizeBatcher::submit`] and
 //! flush in batches of up to [`END_BATCH_MAX_ROWS`] (64) items through a single
 //! synchronous `READ COMMITTED` transaction via
-//! [`crate::broker::terminalization::end_task_run_batch`] (`horsies_end_task_run`).
+//! [`crate::broker::terminalization::end_task_run_batch`] (`perennial_end_task_run`).
 //!
 //! Flush policy (timer-free):
 //! - Up to `FINALIZE_BATCH_FLUSHERS` steady flushers take queued items up to
@@ -261,7 +261,7 @@ pub enum EndBatchWriteError {
 }
 
 impl EndBatchWriteError {
-    /// Whether retrying the exact same items (idempotently via `horsies_end_task_run`)
+    /// Whether retrying the exact same items (idempotently via `perennial_end_task_run`)
     /// is safe and worthwhile.
     pub const fn is_retryable(&self) -> bool {
         match self {

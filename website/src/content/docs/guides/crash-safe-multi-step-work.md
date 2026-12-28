@@ -15,7 +15,7 @@ A job with several effects (a reservation, a charge, a message) must survive the
 
 The first fact is the job of the engine. The second fact is the job of the task body.
 
-A write to your own tables in the horsies database needs no key. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) commits it together with the record of the step.
+A write to your own tables in the Perennial database needs no key. A [database step](/perennial/concepts/workflows/durable-functions/#database-steps) commits it together with the record of the step.
 
 ## Why One Task Is Not Enough
 
@@ -31,8 +31,8 @@ import os
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     AsyncWorkflowContext,
@@ -69,7 +69,7 @@ def write_effect(attempt: AsyncAttempt, input: StepInput) -> None:
         effects.write(f"{input.step} {input.order_id} key={attempt.operation_key} attempt={attempt.number}\n")
 
 
-@horsies.task("do_step", execution=Execution.SHARED, timeout=timedelta(seconds=60), retry=RETRY_AFTER_LOSS)
+@perennial.task("do_step", execution=Execution.SHARED, timeout=timedelta(seconds=60), retry=RETRY_AFTER_LOSS)
 async def do_step(attempt: AsyncAttempt, input: StepInput) -> TaskResult[str]:
     write_effect(attempt, input)
     if input.step == "charge":
@@ -77,7 +77,7 @@ async def do_step(attempt: AsyncAttempt, input: StepInput) -> TaskResult[str]:
     return Ok(f"{input.step} done")
 
 
-@horsies.durable_function("checkout_flow", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
+@perennial.durable_function("checkout_flow", version=1, execution=Execution.SHARED, deadline=timedelta(hours=1))
 async def checkout_flow(ctx: AsyncWorkflowContext, input: OrderInput) -> WorkflowResult[list[str]]:
     done: list[str] = []
     for step in ("reserve", "charge", "notify"):
@@ -98,7 +98,7 @@ The worker sets short timing values, so that the replacement worker takes over i
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from steps import DEFINITIONS
 
@@ -113,8 +113,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -122,7 +122,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -135,17 +135,17 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotCompleted, Ok, Started
+from perennial import AsyncPerennial, Completed, Database, Err, NotCompleted, Ok, Started
 
 from steps import DEFINITIONS, OrderInput, checkout_flow
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.start(checkout_flow, OrderInput(order_id="o-1")):
@@ -169,14 +169,14 @@ Run the worker and the producer. When `effects.log` shows the line of `charge`, 
 
 ```bash
 export EFFECTS_FILE=$PWD/effects.log
-horsies worker app:app &          # worker A
+perennial worker app:app &          # worker A
 python producer.py &              # starts the run
 kill -9 <pid of worker A>         # while the step charge runs
-horsies worker app:app            # worker B takes over
+perennial worker app:app            # worker B takes over
 ```
 
 ```text
-started wr_AQIBool7k4ZwAIdo2tdB6mnGhL_dHg
+started wr_AQIBool7k4ZwAIdo2tdB6mnGzTRvfA
 completed: ['reserve done', 'charge done', 'notify done']
 ```
 
@@ -199,9 +199,9 @@ The keys differ between steps and are equal between the attempts of one step.
 
 - Run each effect as its own step: `ctx.run_step(task, input)` in a durable function, or one node per effect in a graph.
 - Give the outside system `attempt.operation_key` as its equality key. Never make your own key from the time or from a counter.
-- Give a step that must survive a lost process a retry policy that lists `PROCESS_LOSS_CODES`. A policy that does not list these codes ends the step as failed. See [Retry Policy](/horsies/tasks/retry-policy/).
-- Pass `attempt.fencing_token` to a store that refuses a write with a lower token, when a slow attempt that lost its claim could write after the new attempt. See [Fencing Token](/horsies/concepts/fencing-token/).
-- Keep the decisions of the run in the body, and the effects in the tasks. The body reads no clock and no outside state ([Durable Functions](/horsies/concepts/workflows/durable-functions/#the-rules-of-the-body)).
+- Give a step that must survive a lost process a retry policy that lists `PROCESS_LOSS_CODES`. A policy that does not list these codes ends the step as failed. See [Retry Policy](/perennial/tasks/retry-policy/).
+- Pass `attempt.fencing_token` to a store that refuses a write with a lower token, when a slow attempt that lost its claim could write after the new attempt. See [Fencing Token](/perennial/concepts/fencing-token/).
+- Keep the decisions of the run in the body, and the effects in the tasks. The body reads no clock and no outside state ([Durable Functions](/perennial/concepts/workflows/durable-functions/#the-rules-of-the-body)).
 
 ## What a Crash Does to the Run
 
@@ -210,7 +210,7 @@ The keys differ between steps and are equal between the attempts of one step.
 | A step that had ended | Nothing. The record holds its outcome. |
 | A step in flight | The attempt ends with a process-loss code. The retry policy decides: with `PROCESS_LOSS_CODES` in `on`, a new attempt runs on a live worker with the same operation key. |
 | The wake-up of the workflow | The next wake-up replays the record and goes on. |
-| A run whose own code ends its wake-ups `wake_up_crash_limit` times, with no wake-up between them that ran well | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear do not count. See [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
+| A run whose own code ends its wake-ups `wake_up_crash_limit` times, with no wake-up between them that ran well | It is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`. An operator decides. A refused statement and a stored row that breaks its contract count too. A stop, a lost worker and a database failure that can clear do not count. See [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit). |
 
 A graph behaves the same way: each node is a recorded step. The retry policy of its task decides whether a node that was in flight runs again.
 
@@ -225,10 +225,10 @@ These settings of `Worker` set how fast a lost worker is noticed.
 | `self_stop_after` | 120 s | 2 s to 1 h | The time after which a worker that cannot beat stops itself. |
 | `liveness_margin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `self_stop_after`. |
 
-The example uses 5 s, 1 s, 4 s and 2 s. The defaults are slower and safer for a loaded database. See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
+The example uses 5 s, 1 s, 4 s and 2 s. The defaults are slower and safer for a loaded database. See [Heartbeats and Recovery](/perennial/workers/heartbeats-recovery/).
 
 ## Next Steps
 
-- [Retry Policy](/horsies/tasks/retry-policy/)
-- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
-- [Start a Workflow Once](/horsies/guides/start-workflow-once/)
+- [Retry Policy](/perennial/tasks/retry-policy/)
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Start a Workflow Once](/perennial/guides/start-workflow-once/)

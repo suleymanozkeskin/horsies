@@ -8,14 +8,14 @@
  * snapshot differ, so the page follows the catalog through the snapshot.
  * One block per metric:
  *
- *     horsies.task.attempts
- *       prometheus: horsies_task_attempts_total
+ *     perennial.task.attempts
+ *       prometheus: perennial_task_attempts_total
  *       kind: counter
  *       unit: 1
  *       recorder: worker
  *       help: ...
  *       buckets: 0.005 0.01 ...                      (histograms only)
- *       label task (horsies.task.name): <values>     (zero or more)
+ *       label task (perennial.task.name): <values>     (zero or more)
  *
  * A label's values are a quoted list (a closed set), `declared <names>,
  * fallback "<text>"`, a quoted list then ` then declared <names>, fallback
@@ -328,7 +328,7 @@ function recorderText(recorder) {
 		case 'worker':
 			return 'The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them.';
 		case 'producer':
-			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.';
+			return 'The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of Perennial serves them. Their attributes have keys such as `perennial.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.';
 		case 'fleet collector':
 			return 'The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL.';
 	}
@@ -454,7 +454,7 @@ export function renderPage(metrics, sourcePath) {
 		'---',
 		'title: Metric Reference',
 		'section: shared',
-		'summary: Every metric of horsies, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.',
+		'summary: Every metric of Perennial, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.',
 		'related: [overview, metrics, fleet-collector, ../tasks/errors]',
 		'tags: [observability, metrics, prometheus, opentelemetry, reference]',
 		'---',
@@ -465,10 +465,10 @@ export function renderPage(metrics, sourcePath) {
 		'',
 		'## Names',
 		'',
-		'- Each metric has an OpenTelemetry name, for example `horsies.task.attempts`, and a Prometheus name, for example `horsies_task_attempts_total`.',
+		'- Each metric has an OpenTelemetry name, for example `perennial.task.attempts`, and a Prometheus name, for example `perennial_task_attempts_total`.',
 		'- The Prometheus name is the OpenTelemetry name with each `.` replaced by `_`, then the unit suffix (`_seconds` for `s`, `_bytes` for `By`), then `_total` for a counter.',
-		'- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.',
-		'- A producer metric has attributes only. Its attribute keys are `horsies.task.name`, `horsies.queue`, `horsies.result` and `horsies.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `horsies_task_name`. A query on a producer series uses that name, not `task`.',
+		'- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `perennial.task.name`.',
+		'- A producer metric has attributes only. Its attribute keys are `perennial.task.name`, `perennial.queue`, `perennial.result` and `perennial.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `perennial_task_name`. A query on a producer series uses that name, not `task`.',
 		'- A label value that is not in the set of its label is written as the fallback value of the label. A label with no fallback value has a closed set.',
 		'',
 		'## Recorders',

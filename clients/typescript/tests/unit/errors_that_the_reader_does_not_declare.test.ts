@@ -1,17 +1,17 @@
 // A run or a step failed with an error code that the definition of the reader does not declare: a newer worker added the
 // error, or a newer reader removed it. The value is in the database and is right; the reader needs another deployment to
 // read it. So the reason is `DEPLOY_ERROR` with `RUN_ERROR_CODE_UNKNOWN` and the code in its detail, never a failure of
-// horsies with a code that no catalog lists.
+// Perennial with a code that no catalog lists.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { decodeDeclaredOrSystemErrorOutcome } from "../../horsies/src/engine/app.ts";
-import { defineError, defineTask } from "../../horsies/src/engine/definitions.ts";
-import { makeValueUnreadable } from "../../horsies/src/engine/results.ts";
-import { decodeSchemaBytes, h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { decodeDeclaredOrSystemErrorOutcome } from "../../perennial/src/engine/app.ts";
+import { defineError, defineTask } from "../../perennial/src/engine/definitions.ts";
+import { makeValueUnreadable } from "../../perennial/src/engine/results.ts";
+import { decodeSchemaBytes, h, reviveFailedStep } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const NEW_CODE = "CARD_EXPIRED";
 const DETAIL = "the stored error code 'CARD_EXPIRED' is not declared by the definition of this reader";

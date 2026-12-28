@@ -1,5 +1,5 @@
 {
-  "name": "horsies-typescript-workspace",
+  "name": "perennial-typescript-workspace",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -7,11 +7,11 @@
     "eslint-plugin",
     "examples",
     "examples/showcase",
-    "horsies",
+    "perennial",
     "tests"
   ],
   "scripts": {
-    "lint": "oxlint --deny-warnings eslint-plugin examples horsies tests"
+    "lint": "oxlint --deny-warnings eslint-plugin examples perennial tests"
   },
   "devDependencies": {
     "@oxlint/plugins": "1.93.0",

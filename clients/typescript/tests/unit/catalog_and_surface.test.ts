@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import * as catalog from "../../horsies/src/_catalog/catalog.ts";
+import * as catalog from "../../perennial/src/_catalog/catalog.ts";
 import {
   CLIENT_DEFAULTS,
   CLUSTER_BATCHES_AT_ONCE,
@@ -30,20 +30,20 @@ import {
   WORKFLOW_POLICY_LINGER_SECONDS,
   WORKFLOW_POLICY_WAKE_UP_TIME_LIMIT_SECONDS,
   WORKFLOW_POLICY_WAKE_UP_TIME_SLICE_SECONDS,
-} from "../../horsies/src/_catalog/defaults.ts";
-import type { FireRefusalNotice } from "../../horsies/src/_catalog/events.ts";
-import { PACKAGE_VERSION } from "../../horsies/src/_catalog/package_version.ts";
-import type { ListScheduleFiresAnsEntriesItemKindRefused } from "../../horsies/src/_catalog/wire_ops.ts";
-import type { FireRefusalCode } from "../../horsies/src/index.ts";
-import * as horsies from "../../horsies/src/index.ts";
+} from "../../perennial/src/_catalog/defaults.ts";
+import type { FireRefusalNotice } from "../../perennial/src/_catalog/events.ts";
+import { PACKAGE_VERSION } from "../../perennial/src/_catalog/package_version.ts";
+import type { ListScheduleFiresAnsEntriesItemKindRefused } from "../../perennial/src/_catalog/wire_ops.ts";
+import type { FireRefusalCode } from "../../perennial/src/index.ts";
+import * as perennial from "../../perennial/src/index.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
-const HORSIES_ROOT = path.join(TS_ROOT, "horsies");
+const PERENNIAL_ROOT = path.join(TS_ROOT, "perennial");
 
 const FROZEN_DTS_PATH = path.resolve(
   TS_ROOT,
-  "../../spec/typescript/horsies.d.ts",
+  "../../spec/typescript/perennial.d.ts",
 );
 
 function parseFrozenRuntimeExports(source: string): string[] {
@@ -97,7 +97,7 @@ function parseIndexTypeExports(source: string): string[] {
     }
   }
 
-  // Value exports that also re-export a same-named type (e.g. `Duration`, `Queue`, `Horsies`).
+  // Value exports that also re-export a same-named type (e.g. `Duration`, `Queue`, `Perennial`).
   const valueBlockRe = /export \{([\s\S]*?)\} from /gm;
 
   for (const match of source.matchAll(valueBlockRe)) {
@@ -137,11 +137,11 @@ const LEAD_DECISION_EXTRA_NAMES: readonly RegExp[] = [];
 
 /** Runs tsc on a probe file that imports every name from the client file `entry`; returns the exit code and the output. */
 function typeCheckImportOfNames(names: readonly string[], entry: string): { readonly status: number | null; readonly output: string } {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "horsies-surface-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "perennial-surface-"));
 
   try {
     const probe = path.join(dir, "probe.ts");
-    const indexPath = path.join(HORSIES_ROOT, entry);
+    const indexPath = path.join(PERENNIAL_ROOT, entry);
 
     writeFileSync(probe, `import type {\n  ${names.join(",\n  ")},\n} from ${JSON.stringify(indexPath)};\n`, "utf8");
 
@@ -178,13 +178,13 @@ function typeCheckImportOfNames(names: readonly string[], entry: string): { read
   }
 }
 
-describe("v10 public surface parity with frozen horsies.d.ts", () => {
+describe("v10 public surface parity with frozen perennial.d.ts", () => {
   const frozenDts = readFileSync(FROZEN_DTS_PATH, "utf8");
-  const indexSource = readFileSync(path.join(HORSIES_ROOT, "src/index.ts"), "utf8");
+  const indexSource = readFileSync(path.join(PERENNIAL_ROOT, "src/index.ts"), "utf8");
 
   it("exports every runtime value of the frozen d.ts, and no other runtime value", () => {
     const expected = parseFrozenRuntimeExports(frozenDts);
-    const actual = Object.keys(horsies).sort();
+    const actual = Object.keys(perennial).sort();
 
     assert.deepEqual(
       expected.filter((name) => !actual.includes(name)),
@@ -217,13 +217,13 @@ describe("v10 public surface parity with frozen horsies.d.ts", () => {
   });
 });
 
-describe("the entry horsies/sets", () => {
+describe("the entry perennial-engine/sets", () => {
   const specSets = parseFrozenTypeExports(readFileSync(path.resolve(TS_ROOT, "../../spec/typescript/sets.d.ts"), "utf8"));
-  const rootExports = parseIndexTypeExports(readFileSync(path.join(HORSIES_ROOT, "src/index.ts"), "utf8"));
+  const rootExports = parseIndexTypeExports(readFileSync(path.join(PERENNIAL_ROOT, "src/index.ts"), "utf8"));
 
   it("exports each name of the spec, and no other name", () => {
     assert.ok(specSets.length > 100, `only ${specSets.length} names in sets.d.ts`);
-    assert.deepEqual(parseIndexTypeExports(readFileSync(path.join(HORSIES_ROOT, "src/sets.ts"), "utf8")), specSets);
+    assert.deepEqual(parseIndexTypeExports(readFileSync(path.join(PERENNIAL_ROOT, "src/sets.ts"), "utf8")), specSets);
   });
 
   it("exports names that the compiler resolves", () => {
@@ -286,12 +286,12 @@ describe("generated catalog, defaults, and package metadata", () => {
     assert.deepEqual(values, [...catalog.CALL_FIELDS]);
   });
 
-  it("exports PROCESS_LOSS_CODES matching BuiltInCode members and public horsies export", () => {
+  it("exports PROCESS_LOSS_CODES matching BuiltInCode members and public Perennial export", () => {
     const builtInValues = new Set<string>(Object.values(catalog.BuiltInCode));
 
     assert.ok(Object.isFrozen(catalog.PROCESS_LOSS_CODES));
     assert.equal(catalog.PROCESS_LOSS_CODES.length, 10);
-    assert.deepEqual(horsies.PROCESS_LOSS_CODES, catalog.PROCESS_LOSS_CODES);
+    assert.deepEqual(perennial.PROCESS_LOSS_CODES, catalog.PROCESS_LOSS_CODES);
 
     for (const code of catalog.PROCESS_LOSS_CODES) {
       assert.ok(builtInValues.has(code), `${code} must belong to BuiltInCode`);
@@ -299,17 +299,17 @@ describe("generated catalog, defaults, and package metadata", () => {
   });
 
   it("exports TIMEOUT_CODES as the two ends of an attempt over its timeout, and a retry policy takes them", () => {
-    assert.ok(Object.isFrozen(horsies.TIMEOUT_CODES));
-    assert.deepEqual(horsies.TIMEOUT_CODES, ["TASK_TIMEOUT", "TASK_STUCK"]);
-    assert.deepEqual(horsies.TIMEOUT_CODES, catalog.TIMEOUT_CODES);
+    assert.ok(Object.isFrozen(perennial.TIMEOUT_CODES));
+    assert.deepEqual(perennial.TIMEOUT_CODES, ["TASK_TIMEOUT", "TASK_STUCK"]);
+    assert.deepEqual(perennial.TIMEOUT_CODES, catalog.TIMEOUT_CODES);
     assert.doesNotThrow(() =>
-      horsies.Retry.fixed({ maxAttempts: 2, delay: horsies.Duration.seconds(1), on: [...horsies.TIMEOUT_CODES] }),
+      perennial.Retry.fixed({ maxAttempts: 2, delay: perennial.Duration.seconds(1), on: [...perennial.TIMEOUT_CODES] }),
     );
   });
 
   it("exports SUPPORTED_EXECUTION_KINDS as frozen ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD']", () => {
-    assert.ok(Object.isFrozen(horsies.SUPPORTED_EXECUTION_KINDS));
-    assert.deepEqual(horsies.SUPPORTED_EXECUTION_KINDS, ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]);
+    assert.ok(Object.isFrozen(perennial.SUPPORTED_EXECUTION_KINDS));
+    assert.deepEqual(perennial.SUPPORTED_EXECUTION_KINDS, ["ISOLATED", "SHARED_ASYNC", "SHARED_THREAD"]);
   });
 
   it("matches CLIENT_DEFAULTS against individual generated default constants", () => {
@@ -351,10 +351,10 @@ describe("generated catalog, defaults, and package metadata", () => {
     assert.equal(CLIENT_DEFAULTS.workflow.maxStepsPerSegment, WORKFLOW_MAX_STEPS_PER_SEGMENT);
   });
 
-  it("matches PACKAGE_VERSION to horsies/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 6", () => {
-    // SAFETY: horsies/package.json is a valid JSON object containing a string `version` field.
+  it("matches PACKAGE_VERSION to perennial/package.json and pins GRAPH_BLUEPRINT_DATA_VERSION === 6", () => {
+    // SAFETY: perennial/package.json is a valid JSON object containing a string `version` field.
     const pkgJson = JSON.parse(
-      readFileSync(path.join(HORSIES_ROOT, "package.json"), "utf8"),
+      readFileSync(path.join(PERENNIAL_ROOT, "package.json"), "utf8"),
     ) as { readonly version: string };
 
     assert.equal(PACKAGE_VERSION, pkgJson.version);
@@ -370,7 +370,7 @@ describe("zero stub markers in TypeScript client, bridge, and codegen sources", 
   ];
 
   const roots = [
-    { label: "horsies/src", dir: path.join(TS_ROOT, "horsies/src"), exts: [".ts"] },
+    { label: "perennial/src", dir: path.join(TS_ROOT, "perennial/src"), exts: [".ts"] },
     { label: "bridge/src", dir: path.join(TS_ROOT, "bridge/src"), exts: [".rs"] },
     { label: "codegen/src", dir: path.join(TS_ROOT, "codegen/src"), exts: [".rs"] },
   ] as const;

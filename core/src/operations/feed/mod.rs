@@ -44,7 +44,7 @@ use crate::operations::{
     StatementAccess,
 };
 use crate::refusal::{
-    CallField, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalCode, RefusalOf,
+    CallField, DefectCause, DefectSubject, Failure, PerennialDefect, RefusalCode, RefusalOf,
     SubjectTarget,
 };
 
@@ -291,7 +291,7 @@ impl ReadFeed {
 
 /// The defect of a client that closed while a read waited.
 fn closed_during_call() -> Failure {
-    Failure::Defect(HorsiesDefect {
+    Failure::Defect(PerennialDefect {
         subject: DefectSubject::Call(CallName::ReadFeed),
         cause: DefectCause::ClientClosedDuringCall,
     })

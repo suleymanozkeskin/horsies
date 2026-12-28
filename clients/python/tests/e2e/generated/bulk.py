@@ -6,7 +6,7 @@ generator input) twice. For each run it prints the checker's verdict (`checks.ju
 finding. The repeat check compares what the model decides, not the bytes of the observation: two runs of one seed agree
 when they break the same invariants and the model took the same picks, except the start order of siblings (that order
 is a pick, and both orders conform). It also prints the harness failures and the time per case. It needs
-`HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`.
+`PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`.
 """
 
 from __future__ import annotations

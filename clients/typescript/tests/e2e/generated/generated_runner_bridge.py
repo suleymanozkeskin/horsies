@@ -72,13 +72,13 @@ class GitSnapshotFinder(importlib.abc.MetaPathFinder):
 
 
 def install_python_snapshot() -> None:
-    """When HORSIES_GEN_PYTHON_COMMIT is set, import the generated layer from that git commit of HORSIES_GEN_GIT_ROOT."""
-    commit = os.environ.get('HORSIES_GEN_PYTHON_COMMIT', '').strip()
+    """When PERENNIAL_GEN_PYTHON_COMMIT is set, import the generated layer from that git commit of PERENNIAL_GEN_GIT_ROOT."""
+    commit = os.environ.get('PERENNIAL_GEN_PYTHON_COMMIT', '').strip()
     if commit == '':
         return
-    git_root = os.environ.get('HORSIES_GEN_GIT_ROOT', '').strip()
+    git_root = os.environ.get('PERENNIAL_GEN_GIT_ROOT', '').strip()
     if git_root == '':
-        raise RuntimeError('HORSIES_GEN_PYTHON_COMMIT needs HORSIES_GEN_GIT_ROOT')
+        raise RuntimeError('PERENNIAL_GEN_PYTHON_COMMIT needs PERENNIAL_GEN_GIT_ROOT')
     verified = subprocess.run(
         ['git', '-C', git_root, 'rev-parse', '--verify', f'{commit}^{{commit}}'],
         capture_output=True,
@@ -139,10 +139,10 @@ def git_output(git_root: str, args: list[str]) -> str:
 
 def load_python_corpus(python_corpus: pathlib.Path) -> tuple[CorpusEntry, ...]:
     """The Python corpus from the snapshot commit when one is named, else from the worktree folder."""
-    commit = os.environ.get('HORSIES_GEN_PYTHON_COMMIT', '').strip()
+    commit = os.environ.get('PERENNIAL_GEN_PYTHON_COMMIT', '').strip()
     if commit == '':
         return load_corpus(python_corpus)
-    git_root = os.environ.get('HORSIES_GEN_GIT_ROOT', '').strip()
+    git_root = os.environ.get('PERENNIAL_GEN_GIT_ROOT', '').strip()
     names_text = git_output(git_root, ['ls-tree', '-r', '--name-only', commit, '--', PYTHON_CORPUS_REPO_PATH])
     names = sorted(name for name in names_text.splitlines() if name.endswith('.json'))
     entries = []
@@ -154,10 +154,10 @@ def load_python_corpus(python_corpus: pathlib.Path) -> tuple[CorpusEntry, ...]:
 
 def load_python_sets() -> dict[str, Any]:
     """The sets file from the snapshot commit when one is named, else from the working tree."""
-    commit = os.environ.get('HORSIES_GEN_PYTHON_COMMIT', '').strip()
+    commit = os.environ.get('PERENNIAL_GEN_PYTHON_COMMIT', '').strip()
     if commit == '':
         return load_sets()
-    git_root = os.environ.get('HORSIES_GEN_GIT_ROOT', '').strip()
+    git_root = os.environ.get('PERENNIAL_GEN_GIT_ROOT', '').strip()
     source = git_output(git_root, ['show', f'{commit}:{PYTHON_SETS_REPO_PATH}'])
     path = SnapshotEntryPath('sets.toml', source)
     return load_sets(cast('pathlib.Path', path))

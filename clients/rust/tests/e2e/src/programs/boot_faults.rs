@@ -16,7 +16,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     ChildProcessStart, ChildStartFailure, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, RunStop,
     SharedAsyncProcesses, StepError, Task, TaskCall, TaskRunRef, TaskSpec, Worker, WorkflowContext,
@@ -161,7 +161,7 @@ macro_rules! async_program {
 
             pub struct BootTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for BootTask {
                 const NAME: &'static str = "mod06_boot_task";
                 type Input = Job;
@@ -173,9 +173,9 @@ macro_rules! async_program {
                 }
 
                 async fn run(
-                    attempt: horsies::Attempt,
+                    attempt: perennial::Attempt,
                     value: Job,
-                ) -> Result<Done, horsies::AttemptStop<NoError>> {
+                ) -> Result<Done, perennial::AttemptStop<NoError>> {
                     start_only("boot", &value.key, &attempt).await;
                     apply("boot", &value.key, &attempt).await;
                     Ok(Done { key: value.key })
@@ -184,7 +184,7 @@ macro_rules! async_program {
 
             pub struct BootDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for BootDurable {
                 const NAME: &'static str = "mod06_boot_durable";
                 const VERSION: u16 = 1;
@@ -282,10 +282,10 @@ pub fn boot_durable_call(mode: Mode, input: Job) -> DurableFunctionCall<Job, Don
 pub type BootTaskRef = TaskRunRef<Job, Done, NoError>;
 pub type BootDurableRef = DurableRunRef<Job, Done, NoError>;
 
-pub fn boot_task_ref(id: horsies::TaskRunId) -> BootTaskRef {
+pub fn boot_task_ref(id: perennial::TaskRunId) -> BootTaskRef {
     isolated::BootTask::ref_of(id)
 }
 
-pub fn boot_durable_ref(id: horsies::WorkflowRunId) -> BootDurableRef {
+pub fn boot_durable_ref(id: perennial::WorkflowRunId) -> BootDurableRef {
     isolated::BootDurable::ref_of(id)
 }

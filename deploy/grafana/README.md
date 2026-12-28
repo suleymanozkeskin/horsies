@@ -1,10 +1,10 @@
 # Grafana dashboard
 
-`horsies-dashboard.json` (uid `horsies-overview`) shows the fleet, the tasks, the workers and the telemetry of horsies.
+`perennial-dashboard.json` (uid `perennial-overview`) shows the fleet, the tasks, the workers and the telemetry of Perennial.
 
 - Grafana 12.2 or later: the file has `schemaVersion` 42.
 - Data source: a Prometheus that scrapes the worker endpoints and the `/metrics` route of the web handler (see `deploy/prometheus/README.md`). Select it in the `Data source` variable.
-- Variables `queue` and `task`: the queues of `horsies_task_queue_duration_seconds_count` and the tasks of `horsies_task_attempts_total`. "All" also matches the queues that have none yet. The attempt and run time panels have no `queue` label: the task names one queue.
+- Variables `queue` and `task`: the queues of `perennial_task_queue_duration_seconds_count` and the tasks of `perennial_task_attempts_total`. "All" also matches the queues that have none yet. The attempt and run time panels have no `queue` label: the task names one queue.
 
 | Row | Source | Panels |
 |---|---|---|

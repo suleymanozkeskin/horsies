@@ -1,5 +1,5 @@
 //! Outside file processor client. The test double answers from its argument alone: a file name that contains `bad` is corrupt;
-//! every other file has 128 bytes. No horsies name.
+//! every other file has 128 bytes. No Perennial name.
 
 #[derive(Debug, Clone)]
 pub struct FileReadOutcome {

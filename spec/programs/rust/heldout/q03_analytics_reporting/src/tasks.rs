@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
-    Attempt, AttemptStop, Execution, HorsiesError, Origin, PROCESS_LOSS_CODES, Queue, Retention,
+use perennial::{
+    Attempt, AttemptStop, Execution, Origin, PROCESS_LOSS_CODES, PerennialError, Queue, Retention,
     Retry, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -13,15 +13,15 @@ use super::zones::parse_zone;
 
 pub const REPORTING_QUEUE: Queue = Queue::new("analytics.reporting", 50);
 
-#[derive(Debug, Clone, Serialize, Deserialize, HorsiesError)]
+#[derive(Debug, Clone, Serialize, Deserialize, PerennialError)]
 pub enum SalesReportError {
-    #[horsies(code = "INVALID_TIMEZONE")]
+    #[perennial(code = "INVALID_TIMEZONE")]
     InvalidTimezone { timezone_name: String },
-    #[horsies(code = "MISSING_SCHEDULE_SLOT")]
+    #[perennial(code = "MISSING_SCHEDULE_SLOT")]
     MissingScheduleSlot { detail: String },
-    #[horsies(code = "COMPANY_NOT_FOUND")]
+    #[perennial(code = "COMPANY_NOT_FOUND")]
     CompanyNotFound { company_id: String },
-    #[horsies(code = "WAREHOUSE_UNAVAILABLE")]
+    #[perennial(code = "WAREHOUSE_UNAVAILABLE")]
     WarehouseUnavailable { message: String },
 }
 
@@ -54,7 +54,7 @@ fn from_warehouse(error: WarehouseError) -> SalesReportError {
 
 pub struct BuildSalesReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BuildSalesReport {
     const NAME: &'static str = "analytics.build_sales_report";
     type Input = SalesReportInput;

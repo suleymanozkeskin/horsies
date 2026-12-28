@@ -13,25 +13,25 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any, Never, cast
 
-import horsies
-from horsies.core.compile import compile_check_inputs
+import perennial
+from perennial.core.compile import compile_check_inputs
 
-_QUEUE = horsies.Queue('ue_q', priority=1)
+_QUEUE = perennial.Queue('ue_q', priority=1)
 
 
-def _task_named(name: str) -> horsies.Task[int, int, Never]:
-    @horsies.task(
+def _task_named(name: str) -> perennial.Task[int, int, Never]:
+    @perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         queue=_QUEUE,
         cancel_grace=timedelta(seconds=1),
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(7),
     )
-    async def _body(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+    async def _body(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(number)
+        return perennial.Ok(number)
 
     return _body
 
@@ -42,66 +42,66 @@ _PICKED = (_TASK_ONE, _TASK_TWO)
 
 
 def _durable(
-    name: str, body: Callable[[horsies.AsyncWorkflowContext, int], Awaitable[horsies.WorkflowResult[int]]]
-) -> horsies.DurableFunction[int, int, Never]:
-    return horsies.durable_function(
+    name: str, body: Callable[[perennial.AsyncWorkflowContext, int], Awaitable[perennial.WorkflowResult[int]]]
+) -> perennial.DurableFunction[int, int, Never]:
+    return perennial.durable_function(
         name,
         version=1,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         queue=_QUEUE,
         deadline=timedelta(hours=1),
-        retention=horsies.Retention.days(7),
+        retention=perennial.Retention.days(7),
     )(body)
 
 
-async def _named_step(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _named_step(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     await ctx.run_step(_TASK_ONE, number)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-async def _picked_step(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _picked_step(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     await ctx.run_step(_PICKED[number % 2], number)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-async def _leaf(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _leaf(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
 _LEAF = _durable('ue_leaf', _leaf)
 _CHILDREN = (_LEAF,)
 
 
-async def _picked_child(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _picked_child(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     await ctx.run_child(_CHILDREN[0], number)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-def _opaque(ctx: horsies.AsyncWorkflowContext, number: int) -> None:
+def _opaque(ctx: perennial.AsyncWorkflowContext, number: int) -> None:
     _ = (ctx, number)
 
 
 _OPAQUE_CALLERS: dict[str, Callable[..., None]] = {'go': _opaque}
 
 
-async def _passes_context_to_unreadable_code(ctx: horsies.AsyncWorkflowContext, number: int) -> horsies.WorkflowResult[int]:
+async def _passes_context_to_unreadable_code(ctx: perennial.AsyncWorkflowContext, number: int) -> perennial.WorkflowResult[int]:
     _OPAQUE_CALLERS['go'](ctx, number)
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-def _definitions(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> horsies.Definitions:
-    return horsies.Definitions(tasks=(_TASK_ONE, _TASK_TWO), workflows=(workflow, *others))
+def _definitions(workflow: perennial.AnyWorkflow, *others: perennial.AnyWorkflow) -> perennial.Definitions:
+    return perennial.Definitions(tasks=(_TASK_ONE, _TASK_TWO), workflows=(workflow, *others))
 
 
-def _problem_codes(definitions: horsies.Definitions) -> list[str]:
-    checked = horsies.check(definitions)
-    if isinstance(checked, horsies.Ok):
+def _problem_codes(definitions: perennial.Definitions) -> list[str]:
+    checked = perennial.check(definitions)
+    if isinstance(checked, perennial.Ok):
         return []
     return [problem.code.value for problem in checked.error.problems]
 
 
-def _step_edges(workflow: horsies.AnyWorkflow, *others: horsies.AnyWorkflow) -> list[tuple[str, str]]:
+def _step_edges(workflow: perennial.AnyWorkflow, *others: perennial.AnyWorkflow) -> list[tuple[str, str]]:
     definitions = _definitions(workflow, *others)
     # SAFETY: `compile_check_inputs` returns a bridge dict whose `definitions` entry is the dict of the app definitions
     app_definitions = cast('dict[str, Any]', compile_check_inputs(definitions)['definitions'])

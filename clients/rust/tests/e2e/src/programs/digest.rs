@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
@@ -88,8 +88,8 @@ pub fn rollup_key(day: &str) -> String {
     format!("rollup-{day}")
 }
 
-fn mark_retry() -> horsies::Retry<NoError> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
+fn mark_retry() -> perennial::Retry<NoError> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
 macro_rules! async_program {
@@ -100,7 +100,7 @@ macro_rules! async_program {
 
             pub struct SendEmail;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SendEmail {
                 const NAME: &'static str = "cmp09_send_email";
                 type Input = EmailIn;
@@ -147,7 +147,7 @@ macro_rules! async_program {
 
             pub struct MarkSent;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for MarkSent {
                 const NAME: &'static str = "cmp09_mark_sent";
                 type Input = DayRef;
@@ -171,7 +171,7 @@ macro_rules! async_program {
 
             pub struct ArchiveTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ArchiveTask {
                 const NAME: &'static str = "cmp09_archive";
                 type Input = DayRef;
@@ -198,7 +198,7 @@ macro_rules! async_program {
 
             pub struct AggregateTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for AggregateTask {
                 const NAME: &'static str = "cmp09_aggregate";
                 type Input = DayRef;
@@ -250,7 +250,7 @@ macro_rules! async_program {
 
             pub struct Cleanup;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Cleanup {
                 const NAME: &'static str = "cmp09_cleanup";
                 const VERSION: u16 = 1;
@@ -275,7 +275,7 @@ macro_rules! async_program {
 
             pub struct Rollup;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for Rollup {
                 const NAME: &'static str = "cmp09_rollup";
                 const VERSION: u16 = 1;
@@ -300,7 +300,7 @@ macro_rules! async_program {
 
             pub struct NightlyDigest;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for NightlyDigest {
                 const NAME: &'static str = "cmp09_nightly_digest";
                 const VERSION: u16 = 1;
@@ -388,7 +388,7 @@ pub mod shared_thread {
 
     pub struct SendEmail;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for SendEmail {
         const NAME: &'static str = "cmp09_send_email";
         type Input = EmailIn;
@@ -435,7 +435,7 @@ pub mod shared_thread {
 
     pub struct MarkSent;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for MarkSent {
         const NAME: &'static str = "cmp09_mark_sent";
         type Input = DayRef;
@@ -456,7 +456,7 @@ pub mod shared_thread {
 
     pub struct ArchiveTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ArchiveTask {
         const NAME: &'static str = "cmp09_archive";
         type Input = DayRef;
@@ -483,7 +483,7 @@ pub mod shared_thread {
 
     pub struct AggregateTask;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for AggregateTask {
         const NAME: &'static str = "cmp09_aggregate";
         type Input = DayRef;
@@ -527,7 +527,7 @@ pub mod shared_thread {
 
     pub struct Cleanup;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Cleanup {
         const NAME: &'static str = "cmp09_cleanup";
         const VERSION: u16 = 1;
@@ -552,7 +552,7 @@ pub mod shared_thread {
 
     pub struct Rollup;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for Rollup {
         const NAME: &'static str = "cmp09_rollup";
         const VERSION: u16 = 1;
@@ -577,7 +577,7 @@ pub mod shared_thread {
 
     pub struct NightlyDigest;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for NightlyDigest {
         const NAME: &'static str = "cmp09_nightly_digest";
         const VERSION: u16 = 1;
@@ -676,54 +676,54 @@ pub type ArchiveRef = TaskRunRef<DayRef, Archived, NoError>;
 pub type AggregateRef = TaskRunRef<DayRef, RolledUp, NoError>;
 pub type MarkSentRef = TaskRunRef<DayRef, Marked, NoError>;
 
-pub fn digest_ref(id: horsies::WorkflowRunId) -> NightlyDigestRef {
+pub fn digest_ref(id: perennial::WorkflowRunId) -> NightlyDigestRef {
     isolated::NightlyDigest::ref_of(id)
 }
 
-pub fn rollup_ref(id: horsies::WorkflowRunId) -> RollupRef {
+pub fn rollup_ref(id: perennial::WorkflowRunId) -> RollupRef {
     isolated::Rollup::ref_of(id)
 }
 
-pub fn cleanup_ref(id: horsies::WorkflowRunId) -> CleanupRef {
+pub fn cleanup_ref(id: perennial::WorkflowRunId) -> CleanupRef {
     isolated::Cleanup::ref_of(id)
 }
 
-pub fn send_email_ref(id: horsies::TaskRunId) -> SendEmailRef {
+pub fn send_email_ref(id: perennial::TaskRunId) -> SendEmailRef {
     isolated::SendEmail::ref_of(id)
 }
 
-pub fn archive_ref(id: horsies::TaskRunId) -> ArchiveRef {
+pub fn archive_ref(id: perennial::TaskRunId) -> ArchiveRef {
     isolated::ArchiveTask::ref_of(id)
 }
 
-pub fn aggregate_ref(id: horsies::TaskRunId) -> AggregateRef {
+pub fn aggregate_ref(id: perennial::TaskRunId) -> AggregateRef {
     isolated::AggregateTask::ref_of(id)
 }
 
-pub fn mark_sent_ref(id: horsies::TaskRunId) -> MarkSentRef {
+pub fn mark_sent_ref(id: perennial::TaskRunId) -> MarkSentRef {
     isolated::MarkSent::ref_of(id)
 }
 
-pub fn rollup_definition() -> horsies::DefinitionRef<RollupRef> {
+pub fn rollup_definition() -> perennial::DefinitionRef<RollupRef> {
     isolated::Rollup::definition()
 }
 
-pub fn cleanup_definition() -> horsies::DefinitionRef<CleanupRef> {
+pub fn cleanup_definition() -> perennial::DefinitionRef<CleanupRef> {
     isolated::Cleanup::definition()
 }
 
-pub fn aggregate_definition() -> horsies::DefinitionRef<AggregateRef> {
+pub fn aggregate_definition() -> perennial::DefinitionRef<AggregateRef> {
     isolated::AggregateTask::definition()
 }
 
-pub fn mark_sent_definition() -> horsies::DefinitionRef<MarkSentRef> {
+pub fn mark_sent_definition() -> perennial::DefinitionRef<MarkSentRef> {
     isolated::MarkSent::definition()
 }
 
-pub fn send_email_definition() -> horsies::DefinitionRef<SendEmailRef> {
+pub fn send_email_definition() -> perennial::DefinitionRef<SendEmailRef> {
     isolated::SendEmail::definition()
 }
 
-pub fn archive_definition() -> horsies::DefinitionRef<ArchiveRef> {
+pub fn archive_definition() -> perennial::DefinitionRef<ArchiveRef> {
     isolated::ArchiveTask::definition()
 }

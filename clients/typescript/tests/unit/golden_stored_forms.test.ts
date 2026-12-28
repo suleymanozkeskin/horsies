@@ -17,7 +17,7 @@
 // fails until the entry is removed.
 //
 // The forms that no client decodes have no test here: `task_options.json` and `trace_carrier.json` (the core reads
-// and writes them), `feed_packed_v57.json` (the database function `horsies_feed_event` writes them; the core reads
+// and writes them), `feed_packed_v57.json` (the database function `perennial_feed_event` writes them; the core reads
 // them), the bytes of an `HSTE` envelope (the core splits them into code, message and data before a client sees
 // them), and the schedule pattern texts (the client hands a pattern to the core as a typed value, and reads none).
 
@@ -25,10 +25,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { QuarantineReason } from "../../horsies/src/_catalog/catalog.ts";
-import { defineError } from "../../horsies/src/index.ts";
-import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { keysInTextOrder, parseJsonText } from "../../horsies/src/engine/json_text.ts";
+import { QuarantineReason } from "../../perennial/src/_catalog/catalog.ts";
+import { defineError } from "../../perennial/src/index.ts";
+import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { keysInTextOrder, parseJsonText } from "../../perennial/src/engine/json_text.ts";
 import {
   decodeSchemaBytes,
   encodeSchemaBytes,
@@ -36,10 +36,10 @@ import {
   h,
   reviveDeclaredOrSystemError,
   unwrapStoredValueBytes,
-} from "../../horsies/src/engine/schema.ts";
-import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
-import type { Schema } from "../../horsies/src/api/types.ts";
-import { decodeFeedEventRaw } from "../../horsies/src/engine/subsurfaces.ts";
+} from "../../perennial/src/engine/schema.ts";
+import { Instant, isInstant } from "../../perennial/src/engine/value_kinds.ts";
+import type { Schema } from "../../perennial/src/api/types.ts";
+import { decodeFeedEventRaw } from "../../perennial/src/engine/subsurfaces.ts";
 
 const FIXTURES = new URL("../../../../core/tests/fixtures/", import.meta.url);
 

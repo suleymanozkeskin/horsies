@@ -47,8 +47,8 @@ import {
   type TaskDefinition,
   type TaskRunId,
   type Worker,
-} from "../../../../horsies/src/index.ts";
-import { taskRunIdToUuid } from "../../../../horsies/src/engine/ids.ts";
+} from "../../../../perennial/src/index.ts";
+import { taskRunIdToUuid } from "../../../../perennial/src/engine/ids.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -178,9 +178,9 @@ export async function attemptGenerations(url: string, run: TaskRunId): Promise<R
   return await withRowsClient(url, async (client) => {
     const picked = await client.query(
       `SELECT attempt::int AS attempt, claim_generation::int AS generation
-         FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1
+         FROM perennial.perennial_task_run_superseded_attempts WHERE task_run_id = $1
        UNION ALL
-       SELECT final_attempt::int, claim_generation::int FROM horsies.horsies_task_run_ends WHERE task_run_id = $1`,
+       SELECT final_attempt::int, claim_generation::int FROM perennial.perennial_task_run_ends WHERE task_run_id = $1`,
       [taskRunIdToUuid(run)],
     );
 

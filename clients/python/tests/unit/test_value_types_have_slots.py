@@ -14,15 +14,15 @@ from typing import is_protocol
 
 import pytest
 
-import horsies
+import perennial
 
 
 def _public_modules() -> Iterator[ModuleType]:
     """The package, and each module of it that a program imports: its name has no leading underscore, and it lists what it
     exports."""
-    yield horsies
-    for found in pkgutil.iter_modules(horsies.__path__, 'horsies.'):
-        if not found.name.startswith('horsies._') and hasattr(module := importlib.import_module(found.name), '__all__'):
+    yield perennial
+    for found in pkgutil.iter_modules(perennial.__path__, 'perennial.'):
+        if not found.name.startswith('perennial._') and hasattr(module := importlib.import_module(found.name), '__all__'):
             yield module
 
 
@@ -44,7 +44,7 @@ def _classes_that_give_a_dict(kind: type[object]) -> list[str]:
 
 
 def test_the_walk_finds_the_public_types() -> None:
-    assert {'horsies.TaskRunId', 'horsies.TaskRunFacts', 'horsies.NotCompleted', 'horsies.Signal'} <= EXPORTED.keys()
+    assert {'perennial.TaskRunId', 'perennial.TaskRunFacts', 'perennial.NotCompleted', 'perennial.Signal'} <= EXPORTED.keys()
     assert sum(is_dataclass(kind) for kind in EXPORTED.values()) > 100
 
 
@@ -56,9 +56,9 @@ def test_an_instance_of_a_public_type_has_no_dict(name: str) -> None:
 def test_a_signal_of_a_program_with_slots_has_no_dict() -> None:
     """The base classes of the package have no dict, so the slots of a class of the program take effect."""
 
-    @horsies.signal('slots_signal', buffer_limit=1)
+    @perennial.signal('slots_signal', buffer_limit=1)
     @dataclass(frozen=True, slots=True)
-    class Approved(horsies.Signal):
+    class Approved(perennial.Signal):
         by: str
 
     assert not hasattr(Approved(by='ops'), '__dict__')

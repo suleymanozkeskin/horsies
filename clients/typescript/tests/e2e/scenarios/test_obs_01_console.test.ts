@@ -9,8 +9,8 @@ import path from "node:path";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { getAddon, unwrapSync } from "../../../perennial/src/engine/bridge.ts";
 
 import * as helpersH from "./helpers_h.ts";
 import { unknownTaskRunRef, unknownWorkflowRunRef } from "./helpers_unknown_runs.ts";
@@ -34,7 +34,7 @@ import {
   type Shipment,
 } from "./programs/fulfilment.ts";
 import { MoveGo, program as versionRefusalProgram } from "./programs/version_refusal.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
 import { microsOf } from "./time.ts";
 
 const PLAN = uniform("shared_async");
@@ -81,7 +81,7 @@ function expectedEffects(batch: Batch): Record<string, Set<string>> {
 }
 
 async function orderRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: ReturnType<typeof program>,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<Map<string, H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>>> {
@@ -102,7 +102,7 @@ async function orderRuns(
 }
 
 async function signalOrder(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<{ readonly order: Order; readonly prices: { readonly batchId: string; readonly unitCents: number } }, Shipment, OrderError>,
   orderId: string,
 ): Promise<void> {
@@ -112,7 +112,7 @@ async function signalOrder(
   assert.equal(sent.kind, "SIGNALED", `signal to ${orderId}: ${JSON.stringify(sent)}`);
 }
 
-async function waitOpen(app: H.Horsies, run: H.DurableRunRef<any, any, any>): Promise<boolean> {
+async function waitOpen(app: H.Perennial, run: H.DurableRunRef<any, any, any>): Promise<boolean> {
   return (await invariants.steps(app, run)).some(
     (step) =>
       step.kind === "WAIT_FOR_FIRST" &&
@@ -121,7 +121,7 @@ async function waitOpen(app: H.Horsies, run: H.DurableRunRef<any, any, any>): Pr
 }
 
 async function packTaskRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: ReturnType<typeof program>,
   orders: ReadonlyMap<string, H.DurableRunRef<any, any, any>>,
 ): Promise<Map<string, H.TaskRunRef<any, any, any>>> {
@@ -157,7 +157,7 @@ async function packTaskRuns(
   return runs;
 }
 
-async function readAll(app: H.Horsies, name: string, after: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
+async function readAll(app: H.Perennial, name: string, after: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
   const events: H.EventAtPosition<H.FeedEvent>[] = [];
   let position = after;
 
@@ -180,7 +180,7 @@ async function readAll(app: H.Horsies, name: string, after: H.FeedPosition): Pro
   }
 }
 
-async function readInPages(app: H.Horsies, name: string, start: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
+async function readInPages(app: H.Perennial, name: string, start: H.FeedPosition): Promise<H.EventAtPosition<H.FeedEvent>[]> {
   const events: H.EventAtPosition<H.FeedEvent>[] = [];
   let position = start;
   let pages = 0;
@@ -449,7 +449,7 @@ function sentRuns(events: readonly H.EventAtPosition<H.FeedEvent>[]): string[] {
 /** Read window by window after `after` until a window holds the sent event of `run`. Gives the events up to that event,
  * and the position of that event. */
 async function readToSentEvent(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   after: H.FeedPosition,
   run: H.TaskRunId,
@@ -659,7 +659,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       try {
         const counted = await connection.query<{ readonly run: string; readonly count: string }>(
-          "SELECT workflow_run_id::text AS run, count(*) AS count FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id",
+          "SELECT workflow_run_id::text AS run, count(*) AS count FROM perennial.perennial_workflow_run_wake_ups GROUP BY workflow_run_id",
         );
 
         for (const row of counted.rows) {
@@ -1042,7 +1042,7 @@ test("obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one", asyn
             }
 
             const pending = await connection.query<{ readonly count: string }>(
-              "SELECT count(*) AS count FROM horsies.horsies_feed_pending WHERE xact_id = pg_current_xact_id()::text::bigint",
+              "SELECT count(*) AS count FROM perennial.perennial_feed_pending WHERE xact_id = pg_current_xact_id()::text::bigint",
             );
 
             // The precondition: the open transaction has written its feed row.

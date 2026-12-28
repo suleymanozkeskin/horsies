@@ -267,7 +267,7 @@ impl DurableContext {
         step: &NewRecordedStep,
         prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         for _try in 0..SIGNAL_OR_START_TRIES {
             let mut conn = self

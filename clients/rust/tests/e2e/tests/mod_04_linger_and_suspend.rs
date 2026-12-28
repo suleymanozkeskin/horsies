@@ -5,29 +5,29 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Client, CommandOutcome, RunDeadline, RunEndKind, WakeUpEndCode, WorkerId, WorkflowRunEvent,
 };
-use horsies_e2e::harness::{Scenario, Signal, WorkerRef, live_worker_id, producer, wait_until};
-use horsies_e2e::held_wake_up_end::{
+use perennial_e2e::harness::{Scenario, Signal, WorkerRef, live_worker_id, producer, wait_until};
+use perennial_e2e::held_wake_up_end::{
     HeldEnd, HeldRow, WAKE_UP_END, hold, statements_waiting, waiting_statement, waiting_step_end,
 };
-use horsies_e2e::helpers::{
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, describe_run, last_wake_up_suspended,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, BodyKey, attempt_end_time, body_key, completed_text, effect_set, wait_text,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::attempts_of_run;
-use horsies_e2e::programs::linger_and_suspend::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::attempts_of_run;
+use perennial_e2e::programs::linger_and_suspend::{
     self as program, HELD_STEPS, QUICK_STEPS, Ran, RanRef, RunIn, SHORT_LINGER, StepRef, Stepped,
     held_gate, quick_key,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const RUN: &str = "r";

@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::MarketingBlast;
 use crate::tasks::analytics::{AbandonedCartSweepInput, AbandonedCartSweepTask};
@@ -17,7 +17,7 @@ pub const SEGMENT: &str = "CHECK-SEGMENT";
 /// The win-back workflow. Its output is the send.
 pub struct CustomerWinback;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for CustomerWinback {
     const NAME: &'static str = "customer_winback";
     const VERSION: u16 = 1;

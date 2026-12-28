@@ -82,15 +82,15 @@ fn a_database_start_that_met_an_empty_database_is_a_deploy_error_by_the_cause_of
 }
 
 #[test]
-fn a_separate_app_database_that_is_the_horsies_database_is_a_deploy_error_with_its_own_code() {
-    let refused = WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+fn a_separate_app_database_that_is_the_perennial_database_is_a_deploy_error_with_its_own_code() {
+    let refused = WorkerStartRefused::SeparateAppDatabaseIsEngineDatabase {
         database: crate::core::config::app_databases::AppDatabaseName::parse("orders")
             .expect("a name"),
         installation_id: crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
     };
     assert_eq!(
         deploy_code_of(refused),
-        DeployCode::AppDatabaseIsHorsiesDatabase
+        DeployCode::AppDatabaseIsEngineDatabase
     );
 }
 
@@ -281,7 +281,7 @@ fn each_registry_refusal_of_the_declarations_has_its_own_deploy_code() {
         ),
         (
             RegistrationError::RegistryIdRangeExhausted {
-                table: "horsies_task_names".to_owned(),
+                table: "perennial_task_names".to_owned(),
                 column: "task_name_id".to_owned(),
                 next: 40_000,
             },
@@ -607,7 +607,7 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
     }
 }
 
-/// A slot task that panicked is a defect of horsies, as a service loop that
+/// A slot task that panicked is a defect of Perennial, as a service loop that
 /// died: no deploy code names it.
 #[test]
 fn a_panic_of_a_slot_task_is_a_defect_of_the_worker() {
@@ -669,7 +669,7 @@ fn an_app_relay_whose_listen_never_got_its_notify_has_its_own_deploy_code() {
 fn subscription_refused(cause: crate::db::SubscribeError) -> impl RefusalOf {
     use crate::broker::process_listener::{ChannelSubscriptionRefused, ListenError};
     ChannelSubscriptionRefused {
-        channel: crate::db::ChannelName::parse("horsies_test").expect("a channel name"),
+        channel: crate::db::ChannelName::parse("perennial_test").expect("a channel name"),
         cause: ListenError::Subscribe(cause),
     }
 }

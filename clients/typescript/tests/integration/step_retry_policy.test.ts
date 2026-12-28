@@ -16,7 +16,7 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";

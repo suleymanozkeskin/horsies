@@ -3,22 +3,22 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CommandOutcome, KeyedRerunOutcome, Once, Origin, PageRequest, RerunOutcome, RunEndKind,
     RunFilter, RunId, RunSummary, RunningSteps, SendOutcome, StartOutcome, WaitAnswer, WaitError,
     WorkflowRef, WorkflowRunState,
     sets::{DurableRunEndReason, GraphRunEndReason, TaskRunEndReason, WorkflowRerunReason},
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::refunds::{
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::refunds::{
     self as program, Done, Label, RefundBatchRef, RefundDeclined, RefundFlowRef, RefundTaskRef,
     Refunded,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const MODE: Mode = Mode::SharedAsync;
@@ -32,8 +32,8 @@ struct Sources {
     flow: Option<RefundFlowRef>,
 }
 
-async fn start_workflow<C: horsies::StartCall>(
-    app: &horsies::Client,
+async fn start_workflow<C: perennial::StartCall>(
+    app: &perennial::Client,
     call: impl Fn() -> C,
 ) -> C::Run {
     match when_range_open(async || app.start(call()).await).await {
@@ -58,7 +58,7 @@ async fn wait_body_started(url: &str, stage: &str, key: &str, what: &str) {
 }
 
 async fn wait_task_end(
-    app: &horsies::Client,
+    app: &perennial::Client,
     run: &RefundTaskRef,
 ) -> Result<Refunded, WaitError<RefundDeclined, TaskRunEndReason>> {
     match app.wait(run, STEP_BOUND).await {
@@ -75,7 +75,7 @@ async fn wait_task_end(
 }
 
 async fn run_sources(
-    app: &horsies::Client,
+    app: &perennial::Client,
     url: &str,
     with_task: bool,
     with_workflows: bool,
@@ -172,7 +172,7 @@ async fn run_sources(
     Sources { task, graph, flow }
 }
 
-async fn check_ended<W: WorkflowRef>(app: &horsies::Client, run: &W, end: RunEndKind) {
+async fn check_ended<W: WorkflowRef>(app: &perennial::Client, run: &W, end: RunEndKind) {
     let state = app
         .state(run)
         .await
@@ -187,9 +187,9 @@ async fn check_ended<W: WorkflowRef>(app: &horsies::Client, run: &W, end: RunEnd
 }
 
 async fn check_listed<W: WorkflowRef>(
-    app: &horsies::Client,
+    app: &perennial::Client,
     source: &W,
-    expected: &[horsies::WorkflowRunId],
+    expected: &[perennial::WorkflowRunId],
 ) {
     let page = app
         .ops()

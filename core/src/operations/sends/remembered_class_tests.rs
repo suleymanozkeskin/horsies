@@ -103,7 +103,7 @@ async fn class_that_the_client_remembers(h: &GraphTestHarness, client: &ClientCo
 async fn class_of(h: &GraphTestHarness, run: Uuid) -> i16 {
     h.db.client()
         .query_one(
-            "SELECT retention_class_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT retention_class_id FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -115,7 +115,7 @@ async fn class_of(h: &GraphTestHarness, run: Uuid) -> i16 {
 async fn runs_of(h: &GraphTestHarness, run: Uuid) -> i64 {
     h.db.client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -128,8 +128,8 @@ async fn deploy_the_class(h: &GraphTestHarness, class: i16) {
     let changed =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_versions v SET retention_class_id = $1 \
-                 FROM horsies.horsies_workflows w \
+                "UPDATE perennial.perennial_workflow_versions v SET retention_class_id = $1 \
+                 FROM perennial.perennial_workflows w \
                  WHERE w.workflow_id = v.workflow_id AND w.name = $2",
                 &[&class, &GRAPH],
             )
@@ -142,8 +142,8 @@ async fn deploy_the_class(h: &GraphTestHarness, class: i16) {
 async fn class_of_the_registry(h: &GraphTestHarness) -> i16 {
     h.db.client()
         .query_one(
-            "SELECT v.retention_class_id FROM horsies.horsies_workflow_versions v \
-             JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+            "SELECT v.retention_class_id FROM perennial.perennial_workflow_versions v \
+             JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
              WHERE w.name = $1",
             &[&GRAPH],
         )
@@ -188,12 +188,12 @@ async fn deploy_the_class_with_the_next_run(h: &GraphTestHarness, class: i16) {
     let deploy = format!(
         "CREATE FUNCTION public.deploy_with_the_run() RETURNS trigger LANGUAGE plpgsql AS $$ \
          BEGIN \
-             UPDATE horsies.horsies_workflow_versions v SET retention_class_id = {class} \
-             FROM horsies.horsies_workflows w \
+             UPDATE perennial.perennial_workflow_versions v SET retention_class_id = {class} \
+             FROM perennial.perennial_workflows w \
              WHERE w.workflow_id = v.workflow_id AND w.name = '{GRAPH}'; \
              RETURN NULL; \
          END $$; \
-         CREATE TRIGGER deploy_with_the_run AFTER INSERT ON horsies.horsies_workflow_runs \
+         CREATE TRIGGER deploy_with_the_run AFTER INSERT ON perennial.perennial_workflow_runs \
          FOR EACH ROW EXECUTE FUNCTION public.deploy_with_the_run()"
     );
     h.db.client()
@@ -257,7 +257,7 @@ async fn the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_reg
     let on = Connected::for_test_url(h.db.url(), 4).await;
     h.db.client()
         .batch_execute(
-            "ALTER TABLE horsies.horsies_workflow_versions \
+            "ALTER TABLE perennial.perennial_workflow_versions \
              ALTER COLUMN retention_class_id DROP NOT NULL",
         )
         .await
@@ -265,7 +265,7 @@ async fn the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_reg
     let unreadable =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_workflow_versions SET retention_class_id = NULL",
+                "UPDATE perennial.perennial_workflow_versions SET retention_class_id = NULL",
                 &[],
             )
             .await
@@ -285,7 +285,7 @@ async fn the_repeat_of_a_lost_start_finds_its_first_copy_before_it_reads_the_reg
 /// The present time of the clock of the database.
 async fn db_now(h: &GraphTestHarness) -> DateTime<Utc> {
     h.db.client()
-        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
         .await
         .expect("the clock of the database")
         .get(0)

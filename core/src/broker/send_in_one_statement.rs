@@ -127,24 +127,24 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
                      WHEN pg_try_advisory_xact_lock($31::integer, hashtext(($1::uuid[])[1]::text)) \
-                     THEN horsies.horsies_clock_timestamp() END AS at \
+                     THEN perennial.perennial_clock_timestamp() END AS at \
      ), call AS MATERIALIZED ( \
          SELECT c.db_now, c.called_at, greatest(c.called_at, c.db_now) AS counts_from, \
                 s.stored_value_limit \
-         FROM (SELECT horsies.horsies_now() AS db_now, \
-                      horsies.horsies_clock_timestamp() AS called_at) c \
-         CROSS JOIN horsies.horsies_cluster_settings s \
+         FROM (SELECT perennial.perennial_now() AS db_now, \
+                      perennial.perennial_clock_timestamp() AS called_at) c \
+         CROSS JOIN perennial.perennial_cluster_settings s \
      ), target AS MATERIALIZED ( \
          SELECT w.target, t.task_name_id, t.options_id, r.route_id \
          FROM unnest($20::text[], $21::text[], $22::integer[], $23::smallint[], $24::smallint[]) \
               WITH ORDINALITY \
               AS w(task_name, queue_name, options_id, queue_priority, class_id, target) \
-         JOIN horsies.horsies_task_names t \
+         JOIN perennial.perennial_task_names t \
            ON t.name = w.task_name AND t.kind = 1 AND t.run_limit_id IS NULL \
-         LEFT JOIN horsies.horsies_queues named ON named.name = w.queue_name \
-         JOIN horsies.horsies_queues q \
+         LEFT JOIN perennial.perennial_queues named ON named.name = w.queue_name \
+         JOIN perennial.perennial_queues q \
            ON q.queue_id = CASE WHEN w.queue_name IS NULL THEN t.queue_id ELSE named.queue_id END \
-         JOIN horsies.horsies_claim_routes r \
+         JOIN perennial.perennial_claim_routes r \
            ON r.kind = 1 AND r.queue_id = q.queue_id AND r.execution_mode = t.execution_mode \
          WHERE t.options_id = coalesce(w.options_id, t.options_id) \
            AND q.priority = coalesce(w.queue_priority, q.priority) \
@@ -190,19 +190,19 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
            AND NOT EXISTS (SELECT 1 FROM item i WHERE i.deadline <= i.due_at) \
            AND NOT EXISTS (SELECT 1 FROM id_range g WHERE g.range_id IS NULL) \
      ), admitted AS MATERIALIZED ( \
-         SELECT horsies.horsies_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
+         SELECT perennial.perennial_id_range_admit(ARRAY(SELECT g.range_id FROM id_range g)) AS not_open \
          FROM fits \
      ), go AS MATERIALIZED ( \
          SELECT 1 FROM admitted a WHERE cardinality(a.not_open) = 0 \
      ), route_priority AS ( \
-         INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT DISTINCT t.route_id, i.priority \
          FROM item i JOIN target t ON t.target = i.target CROSS JOIN go \
          ORDER BY 1, 2 \
          ON CONFLICT (route_id, priority) DO NOTHING \
          RETURNING 1 \
      ), new_key AS ( \
-         INSERT INTO horsies.horsies_idempotency_keys ( \
+         INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, \
              subject_kind, state, end_kind \
          ) \
@@ -216,7 +216,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          SELECT 1 FROM go \
          WHERE (SELECT count(*) FROM new_key) = (SELECT count(i.key_digest) FROM item i) \
      ), run AS ( \
-         INSERT INTO horsies.horsies_task_runs ( \
+         INSERT INTO perennial.perennial_task_runs ( \
              id, request_digest, key_digest, trace_id, \
              sent_at, due_at, deadline, task_name_id, route_id, options_id, priority, \
              max_attempts, retention_class_id, origin, deadline_scope, answer_due_at, \
@@ -230,12 +230,12 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          ORDER BY i.id \
          RETURNING id, origin, invocation, task_name_id, sent_at \
      ), feed AS ( \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
          SELECT pg_current_xact_id()::text::bigint, \
-                nextval('horsies.horsies_feed_pending_seq'), \
+                nextval('perennial.perennial_feed_pending_seq'), \
                 count(*)::smallint, \
                 string_agg( \
-                    horsies.horsies_feed_event( \
+                    perennial.perennial_feed_event( \
                         1::smallint, r.id, NULL::uuid, r.origin, r.invocation, \
                         r.task_name_id::bigint, r.sent_at, NULL::bytea, NULL::text \
                     ), \
@@ -245,7 +245,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          HAVING count(*) > 0 \
          RETURNING 1 \
      ), entry AS ( \
-         INSERT INTO horsies.horsies_attempt_queue ( \
+         INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, deadline, route_id, task_name_id, priority, state, \
              attempt, claims, origin, suspect_count, retention_class_id \
          ) \
@@ -256,7 +256,7 @@ static SEND_ITEMS: TypedStatement = TypedStatement::new(
          ORDER BY i.id \
          RETURNING 1 \
      ), notice AS MATERIALIZED ( \
-         SELECT horsies.horsies_owe_notice($29::text || o.route_id::text, $30::text) \
+         SELECT perennial.perennial_owe_notice($29::text || o.route_id::text, $30::text) \
          FROM (SELECT DISTINCT t.route_id FROM target t ORDER BY t.route_id) o \
          WHERE (SELECT count(*) FROM entry) > 0 \
      ) \
@@ -560,7 +560,7 @@ impl Doorbells {
     ///
     /// A pool that keeps its sessions rings with the send. A pool for a transaction pooler
     /// owes: the pair is two statements in one write, each with its own `Sync`, and a
-    /// pooler must answer both in order on one server connection. Horsies asks a pooler
+    /// pooler must answer both in order on one server connection. Perennial asks a pooler
     /// for one statement in one write only.
     fn of_one_item(protocol: StatementProtocol) -> Self {
         match protocol {

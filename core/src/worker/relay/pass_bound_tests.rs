@@ -62,7 +62,7 @@ const MANY: usize = 40;
 /// enough for a normal call on a loaded host.
 const SHORT_DEADLINE_SECONDS: u32 = 3;
 
-/// A horsies database, and a separate app database with an outbox. The test
+/// A Perennial database, and a separate app database with an outbox. The test
 /// runs each relay pass.
 struct World {
     h: GraphTestHarness,
@@ -118,7 +118,7 @@ impl World {
             .app_db
             .client()
             .execute(
-                "INSERT INTO public.horsies_app_outbox (command_id, kind, payload) \
+                "INSERT INTO public.perennial_app_outbox (command_id, kind, payload) \
                  VALUES ($1, $2, $3)",
                 &[&command_id, &kind, &payload],
             )
@@ -155,10 +155,10 @@ impl World {
         self.queue(starts[0].workflow_run_id, kind, payload).await;
     }
 
-    /// The first pass of a new walk, with the connections of `horsies`.
-    async fn pass(&self, horsies: &CorePool) -> RelayPassReport {
+    /// The first pass of a new walk, with the connections of `perennial`.
+    async fn pass(&self, perennial: &CorePool) -> RelayPassReport {
         let (app, outbox, log) = (&self.app_pool, &self.outbox, StatementLog::Off);
-        relay_app_outbox(horsies, app, outbox, log, None, None, RELAY_BATCH)
+        relay_app_outbox(perennial, app, outbox, log, None, None, RELAY_BATCH)
             .await
             .expect("a relay pass")
     }
@@ -185,7 +185,7 @@ impl World {
         self.app_db
             .client()
             .query(
-                "SELECT command_id FROM public.horsies_app_outbox ORDER BY queued_at, command_id",
+                "SELECT command_id FROM public.perennial_app_outbox ORDER BY queued_at, command_id",
                 &[],
             )
             .await
@@ -202,7 +202,7 @@ impl World {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1)",
+                "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1)",
                 &[&runs],
             )
             .await
@@ -216,7 +216,7 @@ impl World {
         let sql = format!(
             "CREATE FUNCTION pass_bound_test_entry() RETURNS trigger LANGUAGE plpgsql AS $$ \
              BEGIN {body}; RETURN NEW; END $$; \
-             CREATE TRIGGER pass_bound_test_entry BEFORE INSERT ON horsies.horsies_attempt_queue \
+             CREATE TRIGGER pass_bound_test_entry BEFORE INSERT ON perennial.perennial_attempt_queue \
              FOR EACH ROW WHEN (NEW.task_run_id = '{run}') \
              EXECUTE FUNCTION pass_bound_test_entry();"
         );
@@ -296,7 +296,7 @@ fn commands(failures: &[RelayFailure]) -> Vec<Uuid> {
 // ---------------------------------------------------------------------------
 
 /// Relays the one queued call; gives the statements that the relay sent to the
-/// horsies database.
+/// Perennial database.
 async fn statements_of_the_queued_call(world: &World) -> u64 {
     let pool = &world.h.pool;
     let before = pool.statements_sent();

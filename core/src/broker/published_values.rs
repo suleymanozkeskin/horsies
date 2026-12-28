@@ -1,23 +1,23 @@
-//! Fenced synchronous task published values (`horsies_task_run_published_values`),
-//! the change-notice emission for durable waiters (`horsies_run_change_notices`)
+//! Fenced synchronous task published values (`perennial_task_run_published_values`),
+//! the change-notice emission for durable waiters (`perennial_run_change_notices`)
 //! and the notice `run_change` that a caller wait listens for.
 //!
 //! Each publish runs in a single synchronous `READ COMMITTED` transaction with
 //! three distinct SQL statements:
 //! 1. **Statement 1 (Fence + Upsert):** Locks the running attempt's row in
-//!    `horsies_attempt_queue` `FOR NO KEY UPDATE` under
+//!    `perennial_attempt_queue` `FOR NO KEY UPDATE` under
 //!    `(task_run_id, retention_class_id, worker_id, claim_generation, attempt)`
 //!    in `state IN (3, 5)`, then upserts into the exact leaf partition of
-//!    `horsies_task_run_published_values`, incrementing `publish_count` on every
-//!    write. Because change-waiter registration locks `horsies_attempt_queue`
+//!    `perennial_task_run_published_values`, incrementing `publish_count` on every
+//!    write. Because change-waiter registration locks `perennial_attempt_queue`
 //!    `FOR SHARE` and `FOR NO KEY UPDATE` conflicts with `FOR SHARE`, publish
 //!    and registration strictly serialize.
 //! 2. **Statement 2 (Change-notice probe):** Executes as a separate SQL
 //!    statement after Statement 1 so PostgreSQL `READ COMMITTED` takes a fresh
 //!    snapshot guaranteed to observe any waiter row committed before Statement 1
-//!    acquired `FOR NO KEY UPDATE`, inserting into `horsies_run_change_notices`
+//!    acquired `FOR NO KEY UPDATE`, inserting into `perennial_run_change_notices`
 //!    with `target_kind = 1, fact_kind = 3, value_name_id` (`ON CONFLICT DO NOTHING`).
-//! 3. **Statement 3 (Caller notice):** `horsies_owe_run_change` owes the notice
+//! 3. **Statement 3 (Caller notice):** `perennial_owe_run_change` owes the notice
 //!    `run_change` with the task run id, at every publish and whether or not a
 //!    waiter exists. The commit rings it through the [`NoticeDrain`] of the call.
 //!
@@ -70,7 +70,7 @@ static PUBLISHED_CHECKOUT_TAG: TypedStatement =
 static RESOLVE_TASK_VALUE_NAME_ID: TypedStatement = TypedStatement::new(
     "published_values_resolve_task_name_id",
     "SELECT value_name_id \
-     FROM horsies.horsies_value_names \
+     FROM perennial.perennial_value_names \
      WHERE owner_kind = 1 \
        AND task_name_id = $1 \
        AND name = $2",
@@ -79,17 +79,17 @@ static RESOLVE_TASK_VALUE_NAME_ID: TypedStatement = TypedStatement::new(
 
 static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "published_values_owe_run_change",
-    "SELECT horsies.horsies_owe_run_change($1)",
+    "SELECT perennial.perennial_owe_run_change($1)",
     &[ParameterType::Uuid],
 );
 
 static INSERT_PUBLISHED_CHANGE_NOTICE: TypedStatement = TypedStatement::new(
     "published_values_emit_change_notice",
-    "INSERT INTO horsies.horsies_run_change_notices ( \
+    "INSERT INTO perennial.perennial_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $3, $2, 1::smallint, 3::smallint \
-     FROM horsies.horsies_run_change_waiters w \
+     FROM perennial.perennial_run_change_waiters w \
      WHERE w.target_id = $1 \
        AND w.target_kind = 1 \
        AND w.fact_kind = 3 \
@@ -107,7 +107,7 @@ static INSERT_PUBLISHED_CHANGE_NOTICE: TypedStatement = TypedStatement::new(
 pub struct PublishTaskValueRequest {
     pub fence: AttemptFence,
     pub retention_class_id: i16,
-    /// Registered `horsies_value_names.value_name_id` (`> 0`) for this task.
+    /// Registered `perennial_value_names.value_name_id` (`> 0`) for this task.
     pub value_name_id: i32,
     /// Plain canonical value bytes prior to [`ValueCodec`] framing.
     pub value: Vec<u8>,
@@ -130,7 +130,7 @@ pub enum PublishTaskValueOutcome {
     },
     /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
     AttemptNotRunning,
-    /// Target `horsies_task_run_published_values` leaf table does not exist (`42P01`).
+    /// Target `perennial_task_run_published_values` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
 }
 
@@ -141,7 +141,7 @@ pub enum PublishedValueData {
     Erased(ValueErased),
 }
 
-/// One row read from `horsies_task_run_published_values`.
+/// One row read from `perennial_task_run_published_values`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskPublishedValue {
     pub task_run_id: Uuid,
@@ -178,7 +178,7 @@ impl From<ContractBreach> for PublishedValueError {
     }
 }
 
-/// Resolves a task's registered `value_name_id` from `horsies_value_names`
+/// Resolves a task's registered `value_name_id` from `perennial_value_names`
 /// (`owner_kind = 1`).
 pub async fn resolve_task_value_name_id(
     pool: &CorePool,
@@ -202,7 +202,7 @@ pub async fn resolve_task_value_name_id(
 }
 
 /// Publishes one named value for a running task attempt under `FOR NO KEY UPDATE`
-/// fence serialization and emits any owed `horsies_run_change_notices` row in a
+/// fence serialization and emits any owed `perennial_run_change_notices` row in a
 /// separate second SQL statement within the same synchronous transaction; owes
 /// `run_change` in a third statement and drains it after the commit.
 pub async fn publish_task_value(
@@ -225,7 +225,7 @@ pub async fn publish_task_value(
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,
-        "horsies_task_run_published_values",
+        "perennial_task_run_published_values",
         request.fence.task_run_id,
         request.retention_class_id,
         deadline,
@@ -237,11 +237,11 @@ pub async fn publish_task_value(
         .await
         .map_err(BrokerError::from)?;
 
-    // Statement 1: FOR NO KEY UPDATE fence on horsies_attempt_queue + leaf upsert.
+    // Statement 1: FOR NO KEY UPDATE fence on perennial_attempt_queue + leaf upsert.
     let upsert_sql = format!(
         "WITH fence AS ( \
              SELECT 1 \
-             FROM horsies.horsies_attempt_queue \
+             FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1 \
                AND retention_class_id = $2 \
                AND worker_id = $3 \
@@ -251,12 +251,12 @@ pub async fn publish_task_value(
              FOR NO KEY UPDATE \
          ), \
          upserted AS ( \
-             INSERT INTO horsies.{leaf_name} AS pv ( \
+             INSERT INTO perennial.{leaf_name} AS pv ( \
                  task_run_id, published_at, claim_generation, value_name_id, \
                  publish_count, attempt, retention_class_id, value \
              ) \
              SELECT \
-                 $1, horsies.horsies_now(), $4, $6, 1, $5, $2, $7 \
+                 $1, perennial.perennial_now(), $4, $6, 1, $5, $2, $7 \
              FROM fence \
              ON CONFLICT (task_run_id, value_name_id, retention_class_id) \
              DO UPDATE SET \
@@ -365,7 +365,7 @@ pub async fn read_published_value(
     let leaf_name = resolve_leaf_on(
         &mut conn,
         log,
-        "horsies_task_run_published_values",
+        "perennial_task_run_published_values",
         task_run_id,
         retention_class_id,
         deadline,
@@ -376,7 +376,7 @@ pub async fn read_published_value(
         "SELECT \
              task_run_id, published_at, claim_generation, value_name_id, \
              publish_count, attempt, value \
-         FROM horsies.{leaf_name} \
+         FROM perennial.{leaf_name} \
          WHERE task_run_id = $1 \
            AND value_name_id = $2 \
            AND retention_class_id = $3"
@@ -531,13 +531,13 @@ mod tests {
     ) -> i32 {
         let task_name_id = fx.ids.task_names[task_name];
         let next_id: i32 = sql::query_scalar(
-            "SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names",
+            "SELECT coalesce(max(value_name_id), 0) + 1 FROM perennial.perennial_value_names",
         )
         .fetch_one(&fx.pool)
         .await
         .unwrap();
         sql::query(
-            "INSERT INTO horsies.horsies_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) \
+            "INSERT INTO perennial.perennial_value_names (value_name_id, workflow_id, task_name_id, owner_kind, name) \
              VALUES ($1, NULL, $2, 1, $3)",
         )
         .bind(next_id)
@@ -568,13 +568,13 @@ mod tests {
 
         let worker_id = fx.ids.worker_id;
         let gen: i64 = sql::query_scalar(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 3, \
                  worker_id = $2, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = horsies.horsies_now(), \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = perennial.perennial_now(), \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', \
                  claims = 1 \
              WHERE task_run_id = $1 AND state = 1 \
              RETURNING claim_generation",
@@ -714,9 +714,9 @@ mod tests {
             }
         ));
 
-        // End task run via horsies_end_task_run.
+        // End task run via perennial_end_task_run.
         let end_status: String = sql::query_scalar(
-            "SELECT write_status FROM horsies.horsies_end_task_run( \
+            "SELECT write_status FROM perennial.perennial_end_task_run( \
                  p_task_run_id => $1, \
                  p_retention_class_id => $2, \
                  p_ended_by => 1::smallint, \
@@ -812,7 +812,7 @@ mod tests {
         let waiter_run_id = fx.mint_id_at_db_now().await;
 
         // Session A simulates a ChangeOf.published_value waiter registration:
-        // holds FOR SHARE on horsies_attempt_queue, inserts waiter row, then commits.
+        // holds FOR SHARE on perennial_attempt_queue, inserts waiter row, then commits.
         let (locked_tx, locked_rx) = oneshot::channel::<()>();
         let url_a = fx.pool.url().to_owned();
         let retention_class = fx.period_14d_class;
@@ -821,7 +821,7 @@ mod tests {
             let tx = client.transaction().await.unwrap();
             let _ = tx
                 .query_one(
-                    "SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+                    "SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR SHARE",
                     &[&task_run_id],
                 )
                 .await
@@ -832,7 +832,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(150)).await;
 
             tx.execute(
-                "INSERT INTO horsies.horsies_run_change_waiters ( \
+                "INSERT INTO perennial.perennial_run_change_waiters ( \
                      target_id, waiter_run_id, waiter_step_seq, value_name_id, \
                      seen_publish_count, waiter_retention_class_id, \
                      target_kind, fact_kind \
@@ -878,7 +878,7 @@ mod tests {
         ));
 
         let notices: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_run_change_notices \
+            "SELECT count(*) FROM perennial.perennial_run_change_notices \
              WHERE target_id = $1 AND target_kind = 1 AND fact_kind = 3 AND value_name_id = $2",
         )
         .bind(task_run_id)
@@ -972,7 +972,7 @@ mod tests {
     }
     async fn owed_run_changes(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
              WHERE channel = 'run_change' AND payload = $1",
         )
         .bind(task_run_id.to_string())
@@ -1076,7 +1076,7 @@ mod tests {
         .await
         .unwrap();
         let _sent: (i32, i32) = sql::query_as(
-            "SELECT notices_sent, gap_rows_taken FROM horsies.horsies_send_owed_notices(1000)",
+            "SELECT notices_sent, gap_rows_taken FROM perennial.perennial_send_owed_notices(1000)",
         )
         .fetch_one(&fx.pool)
         .await

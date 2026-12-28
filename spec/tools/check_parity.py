@@ -45,9 +45,9 @@ RUST_FACTS = API_DIR / "rust" / "tools" / "parity_facts.py"
 # The surface each adapter reads when --path is not given: the spec's own projections. A client passes its own folder
 # (Python), entry file (TypeScript) or crate folder (Rust).
 DEFAULT_PATHS = {
-    "python": API_DIR / "python" / "horsies",
-    "typescript": API_DIR / "typescript" / "horsies.d.ts",
-    "rust": API_DIR / "rust" / "horsies",
+    "python": API_DIR / "python" / "perennial",
+    "typescript": API_DIR / "typescript" / "perennial.d.ts",
+    "rust": API_DIR / "rust" / "perennial",
 }
 # The deepest chain of relative imports the Python adapter follows from the package's __init__.
 PYTHON_IMPORT_DEPTH = 16
@@ -199,7 +199,7 @@ def package_modules(package_dir: Path) -> list[Path]:
 
 def _imported_modules(tree: ast.Module, package: str, package_name: str) -> list[str]:
     """The modules of the package that one module imports, relative to the package root: relative imports, and
-    absolute imports of `<package_name>.x` (`from horsies._app import X`, `import horsies._outcomes`)."""
+    absolute imports of `<package_name>.x` (`from perennial._app import X`, `import perennial._outcomes`)."""
     targets: list[str] = []
     prefix = package_name + "."
     for node in tree.body:
@@ -1007,7 +1007,7 @@ def _compare_enum(package: PyPackage, name: str, want: tuple[str, ...], report: 
 def check_repeat(model: model_module.Model, package: PyPackage, report: Report) -> None:
     """Repeat per Maybe kind: app.repeat takes the Maybe outcomes that the model repeats, each with its own retry."""
     taken: dict[str, set[str]] = {}
-    for class_name in ("AsyncHorsies", "Horsies"):
+    for class_name in ("AsyncPerennial", "Perennial"):
         for func in package.method(class_name, "repeat"):
             params = _params(func)
             if not params or params[0][1] is None:
@@ -1090,7 +1090,7 @@ def run_python(model: model_module.Model, package_dir: Path) -> Report:
                 if call.name not in package.functions:
                     report.add("call", call.id, f"no module function {call.name}")
                 else:
-                    check_call_surface(call, "horsies", list(package.functions[call.name]), model, resolver, report)
+                    check_call_surface(call, "perennial", list(package.functions[call.name]), model, resolver, report)
                 continue
             if surface == "lost_call":
                 continue

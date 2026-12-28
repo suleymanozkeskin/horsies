@@ -13,8 +13,8 @@
 
 use std::fmt;
 
-use horsies_core::check::{DeclaredNumber, DeclaredSign};
-use horsies_core::host::WorkflowVersionNumber;
+use perennial_core::check::{DeclaredNumber, DeclaredSign};
+use perennial_core::host::WorkflowVersionNumber;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 

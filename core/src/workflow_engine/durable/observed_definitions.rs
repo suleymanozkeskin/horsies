@@ -2,7 +2,7 @@
 //! waits on another run by a ref only when the definition of that run is in
 //! the `observed_definitions` of the run's version. The registration writes
 //! that list as the version's wait edges of kind 2
-//! (`horsies_workflow_version_waits`), once, when it writes the version, and
+//! (`perennial_workflow_version_waits`), once, when it writes the version, and
 //! refuses a later registration of the version with other edges; so the edges
 //! are the list, and every worker reads the same one.
 //!
@@ -40,17 +40,17 @@ use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{read_target_run_facts_in, RunRowLock};
 use crate::workflow_engine::signals::workflow_run_leaves_in;
 
-/// `horsies_workflow_version_waits.edge_kind` of an `observed_definitions` entry.
+/// `perennial_workflow_version_waits.edge_kind` of an `observed_definitions` entry.
 const EDGE_KIND_OBSERVED: i16 = 2;
 
 static OBSERVED_BY_NAME: TypedStatement = TypedStatement::new(
     "durable_observed_definition_by_name",
     "SELECT EXISTS ( \
-         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
+         SELECT 1 FROM perennial.perennial_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $2 AND e.target_kind = $3 \
            AND e.target_id = CASE $3 \
-               WHEN 1 THEN (SELECT t.task_name_id FROM horsies.horsies_task_names t WHERE t.name = $4) \
-               ELSE (SELECT w.workflow_id FROM horsies.horsies_workflows w WHERE w.name = $4) END \
+               WHEN 1 THEN (SELECT t.task_name_id FROM perennial.perennial_task_names t WHERE t.name = $4) \
+               ELSE (SELECT w.workflow_id FROM perennial.perennial_workflows w WHERE w.name = $4) END \
      ) AS listed",
     &[
         ParameterType::Int4,
@@ -68,7 +68,7 @@ pub(crate) enum ObservedDefinition<'a> {
 }
 
 impl ObservedDefinition<'_> {
-    /// `horsies_workflow_version_waits.target_kind`. Pure.
+    /// `perennial_workflow_version_waits.target_kind`. Pure.
     const fn target_kind(self) -> i16 {
         match self {
             Self::Task { .. } => 1,
@@ -93,7 +93,7 @@ impl ObservedDefinition<'_> {
 
 static OBSERVED_IDS: TypedStatement = TypedStatement::new(
     "durable_observed_definition_ids",
-    "SELECT e.target_kind, e.target_id FROM horsies.horsies_workflow_version_waits e \
+    "SELECT e.target_kind, e.target_id FROM perennial.perennial_workflow_version_waits e \
      WHERE e.workflow_version_id = $1 AND e.edge_kind = $2",
     &[ParameterType::Int4, ParameterType::Int2],
 );
@@ -266,13 +266,13 @@ pub(crate) async fn watched_task_in(
     let Some(&meta) = classes.get(&class_id) else {
         return Ok(WatchedTask::NoRow);
     };
-    let leaf = retention_leaf_name("horsies_task_runs", run.task_run_id, class_id, meta)?;
+    let leaf = retention_leaf_name("perennial_task_runs", run.task_run_id, class_id, meta)?;
     match hold_leaf_in(tx, log, &leaf, deadline).await? {
         LeafPresence::Present => {}
         LeafPresence::Missing => return Ok(WatchedTask::NoRow),
     }
     let sql = format!(
-        "SELECT tn.name FROM horsies.{leaf} r JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
+        "SELECT tn.name FROM perennial.{leaf} r JOIN perennial.perennial_task_names tn ON tn.task_name_id = r.task_name_id \
          WHERE r.id = $1 AND r.retention_class_id = $2"
     );
     let rows = query_unnamed_in(

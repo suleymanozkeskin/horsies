@@ -15,8 +15,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+} from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

@@ -49,10 +49,10 @@ const ROUNDS: [(StatementForm, i16); 2] = [(StatementForm::ByCount, 37), (Statem
 /// it uncommitted keeps the send behind its call lock and before its commit.
 fn hold_the_route_pair(priority: i16) -> String {
     format!(
-        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT r.route_id, {priority} \
-         FROM horsies.horsies_task_names t \
-         JOIN horsies.horsies_claim_routes r \
+         FROM perennial.perennial_task_names t \
+         JOIN perennial.perennial_claim_routes r \
            ON r.kind = 1 AND r.queue_id = t.queue_id AND r.execution_mode = t.execution_mode \
          WHERE t.name = 'plain_task'"
     )
@@ -63,7 +63,7 @@ fn hold_the_route_pair(priority: i16) -> String {
 fn renamed(from: &str, to: &str) -> String {
     format!(
         "SET session_replication_role = replica; \
-         UPDATE horsies.horsies_task_names SET name = '{to}' WHERE name = '{from}'; \
+         UPDATE perennial.perennial_task_names SET name = '{to}' WHERE name = '{from}'; \
          RESET session_replication_role"
     )
 }
@@ -138,7 +138,7 @@ async fn refused_repeat(fx: &TaskSendFixture, batch: &PreparedTaskSendBatch) -> 
 }
 
 async fn is_written(observer: &Client, run: Uuid) -> bool {
-    let runs = "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1";
+    let runs = "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1";
     count(observer, runs, &[&run]).await == 1
 }
 

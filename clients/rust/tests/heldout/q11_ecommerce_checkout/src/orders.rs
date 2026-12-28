@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AnyHeldCall, CallerConnection, CallerStatementError, Client, DurableFunction, DurableRunRef,
     EncodedWorkflowRunRef, HeldAnswer, HeldKeyedStart, KeyedStartOutcome, Once,
     PublishedReadAnswer, Reason, RetryCondition, StartHeld, WorkflowRunId,
@@ -80,7 +80,7 @@ pub async fn save_order_and_start_checkout<C: CallerConnection>(
         Duration::from_secs(7 * 86_400),
     );
 
-    // On a separate app database every call is held: horsies applies it after the commit. A failed call leaves the
+    // On a separate app database every call is held: Perennial applies it after the commit. A failed call leaves the
     // caller transaction able only to roll back.
     let mut tx = app.transaction_in(conn, ORDERS_APP_DATABASE);
     let held = match tx

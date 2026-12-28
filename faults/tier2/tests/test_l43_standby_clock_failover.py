@@ -16,7 +16,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app.instance import app, fault_echo, fault_l36_end_shared_async
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
 from faults.tier1.harness.db import fetch_worker_beat_state, wait_postgres
@@ -103,7 +103,7 @@ def _claim_state(db_url: str, task_id: str) -> dict[str, Any] | None:
                 'SELECT state, claim_generation, claims, '
                 '(lease_until IS NOT NULL AND lease_until > claimed_at), '
                 'EXTRACT(EPOCH FROM lease_until - claimed_at)::double precision '
-                'FROM horsies.horsies_attempt_queue WHERE task_run_id = %s::uuid',
+                'FROM perennial.perennial_attempt_queue WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()
@@ -123,7 +123,7 @@ def _end_state(db_url: str, task_id: str) -> dict[str, Any] | None:
         with conn.cursor() as cur:
             cur.execute(
                 'SELECT outcome, final_attempt, claims, claim_generation '
-                'FROM horsies.horsies_task_run_ends WHERE task_run_id = %s::uuid',
+                'FROM perennial.perennial_task_run_ends WHERE task_run_id = %s::uuid',
                 (task_id,),
             )
             row = cur.fetchone()

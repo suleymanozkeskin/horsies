@@ -9,11 +9,11 @@ Per-cell manifest rows produced by this module:
   independently waits ``>= 0.8 * D`` for synchronous standby flush and is hit by a fenced
   ``SIGKILL`` strictly inside ``[0, D)`` of its own ack, with ``pg_stat_replication`` verified
   right before each ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
-  The held ends are read during the outage as ``horsies_finalize_held_ends`` summed over the
+  The held ends are read during the outage as ``perennial_finalize_held_ends`` summed over the
   ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
 - ``L24-deadline-below-rtt`` (``sync-replication-no-loss/short-failover``): installs latency toxic
   ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
-  ``default-bounds``) strictly above the profile's end-write deadline so ``horsies_complete_tasks_fused``
+  ``default-bounds``) strictly above the profile's end-write deadline so ``perennial_complete_tasks_fused``
   cancels ``SyncRepWaitForLSN`` at ``WorkDeadline`` and replays; proves the worker never emits
   ``AttemptRecordCompleted`` for an un-replicated end, keeps the end held across fenced primary
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
@@ -24,7 +24,7 @@ Per-cell manifest rows produced by this module:
   separate from ``O``.
 - ``L24-owner-gone`` (``owner-gone-rule/failover``): repoints ``reaper`` + producer first while
   keeping ``worker`` partitioned past ``check_interval + margin`` (and inside ``(O + margin, T)``
-  on ``default-bounds``), proves ``public.horsies_unheld_worker_owners`` executed on the promoted
+  on ``default-bounds``), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
   standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
   zero ``OWNER_GONE`` recovery and worker liveness regain with a newer generation.
 - ``L25-no-loss`` (``sync-replication-no-loss/long-failover``): paired async control + profile-derived
@@ -52,7 +52,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.instance import (
@@ -187,7 +187,7 @@ REAPER_AND_PRODUCER_PROXIES: Final[tuple[str, ...]] = (
 
 REPL_PROXY_NAME: Final = 'pg-repl'
 REPL_LATENCY_TOXIC_NAME: Final = 'tier2_repl_latency'
-UNHELD_OWNERS_FUNC_NAME: Final = 'horsies_unheld_worker_owners'
+UNHELD_OWNERS_FUNC_NAME: Final = 'perennial_unheld_worker_owners'
 
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STANDBY_PROMOTE_WAIT_S: Final = 30
@@ -226,7 +226,7 @@ L25_TASK_NAME: Final = 'fault_l21_regain_finalize'
 L25_EXIT_POLL_S: Final = 0.25
 L25_RECOVERY_EXTRA_S: Final = 25.0
 
-FINALIZE_RETRIES_METRIC: Final = 'horsies_end_path_retries_total'
+FINALIZE_RETRIES_METRIC: Final = 'perennial_end_path_retries_total'
 FINALIZE_RESEND_CAUSE: Final = 'send_failed'
 COMPLETE_TASKS_QUERY_SUBSTRING: Final = 'COMMIT'
 DEADLINE_BELOW_RTT_SYNCREP_WAIT_TIMEOUT_S: Final = 15.0
@@ -370,7 +370,7 @@ def _scrape_held_and_ended_bodies(
 
 
 def _scrape_phase1_finalize_retries_and_held(client: WorkerMetricsClient) -> tuple[bool, int, int]:
-    """Read ``horsies_end_path_retries_total{cause="send_failed"}`` and ``horsies_end_path_held_ends``."""
+    """Read ``perennial_end_path_retries_total{cause="send_failed"}`` and ``perennial_end_path_held_ends``."""
     try:
         text = client.get_metrics_text()
         retries = int(
@@ -388,18 +388,18 @@ def _scrape_phase1_finalize_retries_and_held(client: WorkerMetricsClient) -> tup
 
 
 def _read_unheld_owners_calls_safe(db_url: str) -> tuple[bool, int, str | None]:
-    """Read ``horsies.horsies_workers`` scan count (0.9.0 ``owner_gone.rs`` ``READ_LIVE_WORKERS``)."""
+    """Read ``perennial.perennial_workers`` scan count (0.9.0 ``owner_gone.rs`` ``READ_LIVE_WORKERS``)."""
     try:
         with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) "
                     "FROM pg_stat_user_tables "
-                    "WHERE schemaname = 'horsies' AND relname = 'horsies_workers'",
+                    "WHERE schemaname = 'perennial' AND relname = 'perennial_workers'",
                 )
                 row = cur.fetchone()
         if row is None:
-            return False, 0, 'horsies.horsies_workers not found in pg_stat_user_tables'
+            return False, 0, 'perennial.perennial_workers not found in pg_stat_user_tables'
         return True, int(row[0]), None
     except _STATS_PROBE_ERRORS as exc:
         return False, 0, f'{type(exc).__name__}: {exc}'
@@ -634,7 +634,7 @@ async def _stage_burst_workload(
             hold_timeout_s=hold_timeout_s,
         ),
     )
-    if not isinstance(wf_res, horsies.Started):
+    if not isinstance(wf_res, perennial.Started):
         raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
     wf_handle = WorkflowHandle(wf_res.run)
     wf_id = str(wf_handle.workflow_id)
@@ -712,10 +712,10 @@ async def _execute_commit_burst(
         res = await app.send_keyed(
             fault_echo,
             {'label': keyed_label},
-            key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
+            key=perennial.Once(keyed_key, keep=timedelta(hours=1)),
         )
         t_ack = time.monotonic()
-        if not isinstance(res, horsies.Sent):
+        if not isinstance(res, perennial.Sent):
             raise RuntimeError(f'{prefix} burst keyed_send failed: {res}')
         staged.burst_keyed_handle = TaskHandle(res.run)
         staged.burst_keyed_tid = str(staged.burst_keyed_handle.task_id)
@@ -726,9 +726,9 @@ async def _execute_commit_burst(
                 rep = await app.send_keyed(
                     fault_echo,
                     {'label': keyed_label},
-                    key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
+                    key=perennial.Once(keyed_key, keep=timedelta(hours=1)),
                 )
-                if not isinstance(rep, horsies.AlreadySent):
+                if not isinstance(rep, perennial.AlreadySent):
                     raise RuntimeError(f'Keyed burst replay probe failed for {keyed_key!r}: {rep}')
                 return db_uuid_of(rep.run)
 
@@ -863,9 +863,9 @@ async def _verify_keyed_send_replay(
     replayed = await app.send_keyed(
         fault_echo,
         {'label': label},
-        key=horsies.Once(key, keep=timedelta(hours=1)),
+        key=perennial.Once(key, keep=timedelta(hours=1)),
     )
-    if not isinstance(replayed, horsies.AlreadySent):
+    if not isinstance(replayed, perennial.AlreadySent):
         return False, None
     replayed_id = db_uuid_of(replayed.run)
     return replayed_id == expected_task_id, replayed_id
@@ -883,9 +883,9 @@ async def _run_pre_failover_committed_echo(
         raw_sent = await app.send_keyed(
             fault_echo,
             {'label': label},
-            key=horsies.Once(idempotency_key, keep=timedelta(hours=1)),
+            key=perennial.Once(idempotency_key, keep=timedelta(hours=1)),
         )
-        if not isinstance(raw_sent, horsies.Sent):
+        if not isinstance(raw_sent, perennial.Sent):
             raise _PreFaultSetupError(f'pre-failover keyed send {label!r} failed: {raw_sent}')
         handle = TaskHandle(raw_sent.run)
     else:
@@ -913,9 +913,9 @@ async def _run_pre_failover_committed_echo(
             res = await app.send_keyed(
                 fault_echo,
                 {'label': label},
-                key=horsies.Once(idempotency_key, keep=timedelta(hours=1)),
+                key=perennial.Once(idempotency_key, keep=timedelta(hours=1)),
             )
-            if not isinstance(res, horsies.AlreadySent):
+            if not isinstance(res, perennial.AlreadySent):
                 raise RuntimeError(f'Keyed replay probe failed for {idempotency_key!r}: {res}')
             return db_uuid_of(res.run)
 
@@ -1097,7 +1097,7 @@ async def _stage_wf_advance_workload(
             hold_timeout_s=hold_timeout_s,
         ),
     )
-    if not isinstance(wf_res, horsies.Started):
+    if not isinstance(wf_res, perennial.Started):
         raise _PreFaultSetupError(f'{prefix} burst sync_wf start failed: {wf_res}')
     wf_handle = WorkflowHandle(wf_res.run)
     wf_id = str(wf_handle.workflow_id)
@@ -1205,7 +1205,7 @@ async def _run_single_kind_sync_probe(
 ) -> _SingleKindSyncProbeOutcome:
     """Prove one commit kind waits >= D under sync replication and survives a fenced SIGKILL inside [0, D).
 
-    Because every Horsies write kind invokes ``pg_notify`` inside its committing transaction,
+    Because every Perennial write kind invokes ``pg_notify`` inside its committing transaction,
     PostgreSQL's ``PreCommit_Notify`` holds ``LockSharedObject(DatabaseRelationId, 0, AccessExclusiveLock)``
     across ``SyncRepWaitForLSN`` and strictly serializes concurrent notifying commits by ``D`` each.
     Giving each kind its own latency-``D`` commit followed immediately by fenced ``SIGKILL`` proves
@@ -1285,10 +1285,10 @@ async def _run_single_kind_sync_probe(
             res = await app.send_keyed(
                 fault_echo,
                 {'label': expected_label},
-                key=horsies.Once(keyed_key, keep=timedelta(hours=1)),
+                key=perennial.Once(keyed_key, keep=timedelta(hours=1)),
             )
             t_ack = time.monotonic()
-            if not isinstance(res, horsies.Sent):
+            if not isinstance(res, perennial.Sent):
                 raise RuntimeError(f'{prefix} keyed_send probe failed: {res}')
             handle = TaskHandle(res.run)
             ack_wait_s = round(t_ack - t0, 3)
@@ -1674,7 +1674,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     hold_timeout_s=hold_timeout_s,
                 ),
             )
-            if not isinstance(pre_wf_res, horsies.Started):
+            if not isinstance(pre_wf_res, perennial.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
             pre_wf_id = db_uuid_of(pre_wf_res.run)
             pre_wf_uuid = UUID(pre_wf_id)
@@ -1715,7 +1715,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
                     hold_timeout_s=hold_timeout_s,
                 ),
             )
-            if not isinstance(inflight_wf_res, horsies.Started):
+            if not isinstance(inflight_wf_res, perennial.Started):
                 raise _PreFaultSetupError(f'in-flight workflow start failed: {inflight_wf_res}')
             inflight_wf_id = db_uuid_of(inflight_wf_res.run)
             inflight_wf_uuid = UUID(inflight_wf_id)
@@ -2464,7 +2464,7 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             f'worker cut for derived {window.nominal_outage_s:g}s (> check_interval={timing.check_interval_s:g}s)'
         ),
         invariant=(
-            'Reaper runs public.horsies_unheld_worker_owners (delta >= 1 on promoted standby) while '
+            'Reaper runs public.perennial_unheld_worker_owners (delta >= 1 on promoted standby) while '
             'worker is cut yet triggers zero OWNER_GONE recovery; worker regains with a newer '
             'generation; fast profile reports INCONCLUSIVE when healthy because T <= O'
         ),
@@ -2699,7 +2699,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     hold_timeout_s=hold_timeout_s,
                 ),
             )
-            if not isinstance(pre_wf_res, horsies.Started):
+            if not isinstance(pre_wf_res, perennial.Started):
                 raise _PreFaultSetupError(f'pre-failover workflow start failed: {pre_wf_res}')
             pre_wf_id = db_uuid_of(pre_wf_res.run)
             pre_wf_uuid = UUID(pre_wf_id)
@@ -3034,7 +3034,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                     if attempts_count == 1 and rec_by == 'recovery':
                         recovery_recorded_tasks_count += 1
 
-                    # In 0.9.0 OwnerDeathTracker declares death via horsies_workers.dead_at after
+                    # In 0.9.0 OwnerDeathTracker declares death via perennial_workers.dead_at after
                     # death_span with unchanged beat_count and emits ATTEMPT_LOST_WITH_WORKER
                     # (no liveness_lock_free_since field in TaskError.data and no beat-age path).
                     dead_at_epoch: float | None = None
@@ -3048,7 +3048,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                                 with dead_conn.cursor() as dead_cur:
                                     dead_cur.execute(
                                         'SELECT EXTRACT(EPOCH FROM dead_at)::double precision '
-                                        'FROM horsies.horsies_workers WHERE worker_id = %s',
+                                        'FROM perennial.perennial_workers WHERE worker_id = %s',
                                         (worker_db_id_of(worker_id),),
                                     )
                                     dead_row = dead_cur.fetchone()
@@ -3675,7 +3675,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
                 )
                 tier2_env.write_gate(run_id, end_gate)
 
-                # Wait for horsies_complete_tasks_fused to enter SyncRepWaitForLSN on primary.
+                # Wait for perennial_complete_tasks_fused to enter SyncRepWaitForLSN on primary.
                 syncrep_deadline = time.monotonic() + DEADLINE_BELOW_RTT_SYNCREP_WAIT_TIMEOUT_S
                 while time.monotonic() < syncrep_deadline:
                     if await asyncio.to_thread(
@@ -3902,7 +3902,7 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         row='L24-deadline-below-rtt',
         fault=(
             f'Install pg-repl latency D={bounds.repl_latency_s:g}s strictly above profile '
-            f'end_write_deadline={bounds.end_write_deadline_s:g}s so horsies_complete_tasks_fused '
+            f'end_write_deadline={bounds.end_write_deadline_s:g}s so perennial_complete_tasks_fused '
             f'cancels SyncRepWaitForLSN and replays, then SIGKILL & fence sync primary strictly < D'
         ),
         invariant=(

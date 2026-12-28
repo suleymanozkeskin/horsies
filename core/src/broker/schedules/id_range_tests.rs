@@ -158,7 +158,7 @@ fn fired_at(slot: &FireSlotOutcome) -> Option<DateTime<Utc>> {
 async fn refusal_rows(fx: &TaskSendFixture, schedule: i32) -> Vec<(DateTime<Utc>, i16, i32)> {
     sql::query_as(
         "SELECT fire_time, refusal_cause, skipped_before \
-         FROM horsies.horsies_schedule_fire_refusals \
+         FROM perennial.perennial_schedule_fire_refusals \
          WHERE schedule_name_id = $1 ORDER BY fire_time",
     )
     .bind(schedule)
@@ -170,7 +170,7 @@ async fn refusal_rows(fx: &TaskSendFixture, schedule: i32) -> Vec<(DateTime<Utc>
 /// The refused-fire events that wait in the feed.
 async fn refused_fire_events(fx: &TaskSendFixture) -> i64 {
     sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
+        "SELECT count(*) FROM perennial.perennial_feed_pending WHERE substring(events FROM 1 FOR 2) = $1",
     )
     .bind(FEED_EVENT_SCHEDULE_FIRE_REFUSED.to_be_bytes().to_vec())
     .fetch_one(&fx.pool)
@@ -198,9 +198,9 @@ async fn a_missed_fire_time_of_a_closed_day_opens_the_day_again_and_fires() {
 /// it can be gone.
 async fn purge_began(fx: &TaskSendFixture, at: DateTime<Utc>) {
     let marked = sql::query(
-        "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() \
-         WHERE retention_class_id = $1 AND horsies.horsies_uuid_time(lower_id) <= $2 \
-           AND horsies.horsies_uuid_time(upper_id) > $2 AND state = 2",
+        "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() \
+         WHERE retention_class_id = $1 AND perennial.perennial_uuid_time(lower_id) <= $2 \
+           AND perennial.perennial_uuid_time(upper_id) > $2 AND state = 2",
     )
     .bind(fx.period_14d_class)
     .bind(at)
@@ -417,12 +417,12 @@ enum RangeChange {
 async fn change_the_range_of_today(fx: &TaskSendFixture, change: RangeChange) {
     let statement = match change {
         RangeChange::Close => {
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2 AND state = 1"
         }
         RangeChange::OpenAgain => {
-            "UPDATE horsies.horsies_partition_ranges SET state = 1, closed_at = NULL \
+            "UPDATE perennial.perennial_partition_ranges SET state = 1, closed_at = NULL \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2 AND state = 2"
         }
     };
@@ -566,7 +566,7 @@ async fn due_days_ago(
     let moved = crate::test_support::connect(h.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&schedule_name_id, &due_at],
         )
         .await

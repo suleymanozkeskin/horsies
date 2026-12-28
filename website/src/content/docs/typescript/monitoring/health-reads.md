@@ -21,7 +21,7 @@ A read returns an outcome. It does not throw for an expected failure. A read wri
 
 `app.ops.drainWorker(worker, { reason })` is a command, not a read. It asks a worker on any host to drain: the worker takes no new work and lets running work finish.
 
-The reads of runs, queues, limits and the feed are on [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). The reads of schedules are on [Schedule Config](/horsies/typescript/scheduling/schedule-config/).
+The reads of runs, queues, limits and the feed are on [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/). The reads of schedules are on [Schedule Config](/perennial/typescript/scheduling/schedule-config/).
 
 ## The Outcome of a Read
 
@@ -44,7 +44,7 @@ A named reason has a `kind` that equals its `code`. `app.state` gives `RUN_NOT_F
 `tasks.ts` has one task on a queue with a cap of 2 attempts at once:
 
 ```ts title="tasks.ts"
-import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, type TaskResult } from "horsies";
+import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, type TaskResult } from "perennial-engine";
 
 export const REPORTS = Queue("reports", { priority: 40, cap: Cap.atMost(2) });
 
@@ -66,14 +66,14 @@ export const buildReportBody = implement(buildReport, async (_attempt, input): P
 export const definitions = Definitions({ tasks: [buildReportBody] });
 ```
 
-`app.ts` is the module that `horsies worker` loads. It exports `definitions` and `app`:
+`app.ts` is the module that `perennial worker` loads. It exports `definitions` and `app`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "monitored-worker",
@@ -89,11 +89,11 @@ export const app = created.value;
 `monitor.ts` sends four runs, waits, and reads. It builds an app with no `worker`, so it can send and read but cannot serve:
 
 ```ts title="monitor.ts"
-import { Duration, Horsies, RunFilter } from "horsies";
+import { Duration, Perennial, RunFilter } from "perennial-engine";
 
 import { buildReport, definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 
@@ -177,8 +177,8 @@ try {
 Start the worker, then run the script. The worker runs until it gets `SIGINT` or `SIGTERM`.
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial worker app.ts
 ```
 
 ```bash
@@ -237,9 +237,9 @@ No filter lists the open and the ended runs together. To see both, read the open
 A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
 
 ```ts title="pause_listed.ts"
-import { DurableRunRef, GraphRunRef, Horsies, RunFilter } from "horsies";
+import { DurableRunRef, GraphRunRef, Perennial, RunFilter } from "perennial-engine";
 
-export async function pauseListed(app: Horsies, workflow: string): Promise<void> {
+export async function pauseListed(app: Perennial, workflow: string): Promise<void> {
   const listed = await app.ops.listRuns(RunFilter.openWorkflowRuns({ workflow }), { pageSize: 100 });
   if (listed.kind !== "FOUND") throw new Error(`list not read: ${listed.reason.code}`);
 
@@ -292,7 +292,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 
 ### Refused Held Calls
 
-`refusedHeldCalls` counts the calls of `tx.afterCommit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`horsies.held_calls.refused`](/horsies/observability/metric-reference/#horsiesheld_callsrefused) counts the same refusals.
+`refusedHeldCalls` counts the calls of `tx.afterCommit`, and of an app outbox, that were refused at their apply. The transaction of the caller committed, and the run was not made. `window` is how far back the counts go: 24 hours, or less when that time has more than 10,000 refusals. `byCode` has one entry for each refusal code, with `code` and `calls`, the most frequent first. It is a fact, and no check fails for it: a key conflict or a full run limit is a normal result of a call. A deploy code or an invalid call code needs a repair. The metric [`perennial.held_calls.refused`](/perennial/observability/metric-reference/#perennialheld_callsrefused) counts the same refusals.
 
 ## `app.ops.replayTest({ maxRuns })`
 
@@ -307,22 +307,22 @@ The call replays the active and paused runs of each durable function on this bui
 
 ## `app.ops.drainWorker(worker, { reason })`
 
-The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes. It answers `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). `NOT_APPLIED` has the reason `WORKER_NOT_FOUND`, `WORKER_ALREADY_DECLARED_DEAD` or a call fault.
+The call asks the worker to drain. `reason` is a text of 1 to 1,024 UTF-8 bytes. It answers `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same call again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). `NOT_APPLIED` has the reason `WORKER_NOT_FOUND`, `WORKER_ALREADY_DECLARED_DEAD` or a call fault.
 
 ## `app.ops.checkLive()`
 
-`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` with the lists `problems` and `findings`, or `NOT_CHECKED` with a `reason`. The command `horsies check app.ts --live` runs it. See [CLI Reference](/horsies/typescript/cli/).
+`checkLive` checks this build against the database: the schema, the server settings and the registered definitions. It returns `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` with the lists `problems` and `findings`, or `NOT_CHECKED` with a `reason`. The command `perennial check app.ts --live` runs it. See [CLI Reference](/perennial/typescript/cli/).
 
 ## A Read That Did Not Read
 
 A read of a database that does not exist gives `NOT_READ` with a `DEPLOY_ERROR`:
 
 ```ts title="not-read.ts"
-import { Horsies } from "horsies";
+import { Perennial } from "perennial-engine";
 
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: "postgresql://postgres:postgres@localhost:5432/no_such_database" },
 });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));

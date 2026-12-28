@@ -20,8 +20,8 @@ The program is a basket that collects items. Each item is a signal with a reply:
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncWorkflowContext,
     Definitions,
     EndRequest,
@@ -46,13 +46,13 @@ class ItemAck:
     position: int
 
 
-@horsies.signal("add_item", buffer_limit=3, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal("add_item", buffer_limit=3, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class AddItem(Signal[ItemAck]):
     item: str
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "basket",
     version=1,
     execution=Execution.SHARED,
@@ -86,7 +86,7 @@ DEFINITIONS = Definitions(workflows=(basket,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from basket import DEFINITIONS
 
@@ -97,8 +97,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -106,7 +106,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -119,8 +119,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Cancelled,
     Completed,
     Database,
@@ -144,11 +144,11 @@ WAIT = timedelta(seconds=30)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         # signal_or_start: the key names the basket. The first call starts the run with the signal.
@@ -218,8 +218,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -241,7 +241,7 @@ second basket: END_REQUEST_ACCEPTED_BY_CODE
 
 ## Declaring a Signal
 
-`@horsies.signal(name, buffer_limit=, match_key=)` goes on a dataclass that extends `Signal`.
+`@perennial.signal(name, buffer_limit=, match_key=)` goes on a dataclass that extends `Signal`.
 
 - `name` is the stored name of the signal.
 - `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A workflow holds one limit per signal name: two limits for one name in one workflow are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
@@ -270,16 +270,16 @@ A signal with a reply type goes only to a durable function. `Signaled(sent)` the
 
 The declaration of the signal says whether it takes a match key:
 
-| `match_key` of `@horsies.signal` | Send and wait |
+| `match_key` of `@perennial.signal` | Send and wait |
 |----------------------------------|---------------|
 | `MatchKey.NOT_TAKEN` (the default) | They give no match key. |
 | `MatchKey.REQUIRED` | Each of them gives one. |
 
-A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `perennial check` reports the same two codes for a graph.
 
-Give each declaration of one signal name of a workflow the same rule, in all its versions. `horsies check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
+Give each declaration of one signal name of a workflow the same rule, in all its versions. `perennial check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
 
-A match key has 1 to 255 bytes. A send with a key of another size gives `NotSignaled(InvalidCall)` with `TEXT_SIZE_OUT_OF_RANGE`. `horsies check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
+A match key has 1 to 255 bytes. A send with a key of another size gives `NotSignaled(InvalidCall)` with `TEXT_SIZE_OUT_OF_RANGE`. `perennial check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
 
 A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SignalNotConsumedAtEndEvent` names the signal.
 
@@ -289,7 +289,7 @@ A key with a wrong text is not refused: the signal stays in the buffer. When the
 
 ## Replies
 
-A body answers a received signal with `await ctx.reply(received, value)`, where `received` is the `SignalReceived` that a wait gave. A second reply to one signal is a defect (`HorsiesDefect`).
+A body answers a received signal with `await ctx.reply(received, value)`, where `received` is the `SignalReceived` that a wait gave. A second reply to one signal is a defect (`PerennialDefect`).
 
 The sender reads the answer with `app.wait_reply(sent, max_wait=)`:
 
@@ -300,7 +300,7 @@ The sender reads the answer with `app.wait_reply(sent, max_wait=)`:
 | `StillOpen(state)` | `max_wait` passed. |
 | `NotRead(reason)` | The wait could not read. A receiving run that is not in the database gives the reasons of every read of an absent run: `RunNotFound`, `RunNotFoundMayStillCommit`, `RunDroppedByRetention` or `RunDroppedOutsideRetention`. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`. An absent receiving run gives the same four reasons there. List the receiving durable function in `other_targets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `wait_first` or `wait_all`. An absent receiving run gives the same four reasons there. List the receiving durable function in `other_targets`: `perennial check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 
@@ -313,7 +313,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
 | `MaybeSignaledOrStarted(reason)` | The reply was lost. With no `dedup_key`, `retry` is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. It answers what the first call did, `StartedWithSignal` or `SignaledOpenRun`, or it makes the call now. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: make the same call again. After an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
 
-`maybe.to_text()` stores a `MaybeSignaledOrStarted` with no dedup key, and `horsies.parse_lost_call(text)` reads it back for `app.repeat`. One limit of `app.repeat`: the first call signaled a run, that run ended, its key window passed, and a later run took the key. A repeat of the outcome in the same process still finds the first signal. A repeat from the stored text cannot find it, and signals the later run.
+`maybe.to_text()` stores a `MaybeSignaledOrStarted` with no dedup key, and `perennial.parse_lost_call(text)` reads it back for `app.repeat`. One limit of `app.repeat`: the first call signaled a run, that run ended, its key window passed, and a later run took the key. A repeat of the outcome in the same process still finds the first signal. A repeat from the stored text cannot find it, and signals the later run.
 
 ## The End Request
 
@@ -327,6 +327,6 @@ A graph ends gracefully with `app.cancel(run, running_steps=RunningSteps.LET_RUN
 
 ## Next Steps
 
-- [Durable Functions](/horsies/concepts/workflows/durable-functions/)
-- [Graphs](/horsies/concepts/workflows/graphs/)
-- [Start a Workflow Once](/horsies/guides/start-workflow-once/)
+- [Durable Functions](/perennial/concepts/workflows/durable-functions/)
+- [Graphs](/perennial/concepts/workflows/graphs/)
+- [Start a Workflow Once](/perennial/guides/start-workflow-once/)

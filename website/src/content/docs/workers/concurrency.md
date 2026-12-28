@@ -1,7 +1,7 @@
 ---
 title: Concurrency
 section: shared
-summary: The four limits on how much work runs at once in horsies 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
+summary: The four limits on how much work runs at once in Perennial 0.9.0 (seats, a queue cap, a cluster cap and a run limit), how each is declared, how they combine, and the operator calls that change them.
 related: [worker-architecture, execution-modes, ../concepts/queue-modes, ../quick-start/running-a-worker]
 tags: [workers, concurrency, queues, cap, run limit, seats, priority]
 ---
@@ -51,9 +51,9 @@ The rest of the page names the Python forms. The code examples are Python.
 
 ## Seats
 
-The seats of a mode are `count * seats_per_process` of its group. An isolated child has one seat. A worker claims only into free seats of the mode of a run. A run keeps its seat until it ends, also when its child process takes no new run any more (a recycle, or a stuck neighbour) and a new child process runs beside it. A worker with no isolated group can start one isolated child for work that must run alone; that child takes the place of one shared seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/).
+The seats of a mode are `count * seats_per_process` of its group. An isolated child has one seat. A worker claims only into free seats of the mode of a run. A run keeps its seat until it ends, also when its child process takes no new run any more (a recycle, or a stuck neighbour) and a new child process runs beside it. A worker with no isolated group can start one isolated child for work that must run alone; that child takes the place of one shared seat. See [Choosing an Execution Mode](/perennial/workers/execution-modes/).
 
-`Worker(prefetch_buffer=n)` lets a worker claim `n` attempts ahead of its free seats. The default is no prefetch. A prefetch buffer and `Cluster.cluster_cap` exclude each other: `AsyncHorsies.create` and `horsies check` refuse the pair with `CLUSTER_CAP_WITH_PREFETCH`.
+`Worker(prefetch_buffer=n)` lets a worker claim `n` attempts ahead of its free seats. The default is no prefetch. A prefetch buffer and `Cluster.cluster_cap` exclude each other: `AsyncPerennial.create` and `perennial check` refuse the pair with `CLUSTER_CAP_WITH_PREFETCH`.
 
 ## Queues, Priority and Caps
 
@@ -81,7 +81,7 @@ A `RunLimit` bounds the open runs that name it.
 
 TypeScript: `PlaceReuseDelay.fromTake(duration)` and `PlaceReuseDelay.fromEnd(duration)`. Rust: `PlaceReuseDelay::FromTake(duration)` and `PlaceReuseDelay::FromEnd(duration)`. The delay and its start are part of the definition of the limit: a registration with another value is refused (`RUN_LIMIT_DEFINITION_CONFLICT`). For a change, use a new limit name.
 
-`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(field="name")` applies the bound per key. The key is the value of the top-level input field `name`: a text or an integer in the signed 64-bit range. A send of an input with another value in that field is refused with `INPUT_REFUSED`. `horsies check` refuses a field that the input type does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field whose type is no text and no integer (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`). `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(field="name")` applies the bound per key. The key is the value of the top-level input field `name`: a text or an integer in the signed 64-bit range. A send of an input with another value in that field is refused with `INPUT_REFUSED`. `perennial check` refuses a field that the input type does not have (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an optional field, and a field whose type is no text and no integer (`RUN_LIMIT_KEY_FIELD_NOT_TEXT_OR_INTEGER`). `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
 A workflow with a `WhenFull.WAIT` limit needs a finite `deadline` (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 
@@ -97,8 +97,8 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Cap, Definitions, Execution, Ok, Queue, RunLimit, TaskResult, WhenFull
+import perennial
+from perennial import AsyncAttempt, Cap, Definitions, Execution, Ok, Queue, RunLimit, TaskResult, WhenFull
 
 IMPORT_QUEUE = Queue("imports", priority=10, cap=Cap.at_most(2))
 
@@ -117,7 +117,7 @@ class Export:
     seconds: float
 
 
-@horsies.task(
+@perennial.task(
     "import_rows",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -130,7 +130,7 @@ async def import_rows(attempt: AsyncAttempt, input: Import) -> TaskResult[float]
     return Ok(started)
 
 
-@horsies.task("export_report", execution=Execution.SHARED, timeout=timedelta(seconds=30), run_limit=SINGLE_EXPORT)
+@perennial.task("export_report", execution=Execution.SHARED, timeout=timedelta(seconds=30), run_limit=SINGLE_EXPORT)
 async def export_report(attempt: AsyncAttempt, input: Export) -> TaskResult[str]:
     await asyncio.sleep(input.seconds)
     return Ok("exported")
@@ -145,7 +145,7 @@ DEFINITIONS = Definitions(tasks=(import_rows, export_report))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -155,12 +155,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -174,17 +174,17 @@ import os
 from datetime import timedelta
 from typing import Never
 
-from horsies import AsyncHorsies, Completed, Database, Err, NotSent, Ok, Sent, TaskRunRef
+from perennial import AsyncPerennial, Completed, Database, Err, NotSent, Ok, Sent, TaskRunRef
 
 from tasks import DEFINITIONS, Export, Import, export_report, import_rows
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         sent: list[tuple[str, TaskRunRef[Import, float, Never]]] = []
@@ -244,17 +244,17 @@ The three imports of customer `a` run one after the other, because the run limit
 import asyncio
 import os
 
-from horsies import AsyncHorsies, Applied, Database, Err, Found, MaxOpenChanged, Ok
+from perennial import AsyncPerennial, Applied, Database, Err, Found, MaxOpenChanged, Ok
 
 from tasks import DEFINITIONS
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.queues.pause("imports", reason="maintenance of the import source"):
@@ -293,5 +293,5 @@ limit per_customer: max_open 2, seed 1, WAIT
 
 ## Next Steps
 
-- [Worker Architecture](/horsies/workers/worker-architecture/)
-- [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/)
+- [Worker Architecture](/perennial/workers/worker-architecture/)
+- [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/)

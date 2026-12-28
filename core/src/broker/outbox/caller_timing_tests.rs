@@ -16,7 +16,7 @@ use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
 use super::{
-    call_answer_horsies, encode_start_payload, hold_starts_in_caller, send_in_caller_tx,
+    call_answer_perennial, encode_start_payload, hold_starts_in_caller, send_in_caller_tx,
     signal_in_caller_tx, signal_or_start_in_caller_tx, test_definition_of, CallAnswerOutcome,
     CallerCommandKind, CallerSendOutcome, DeferredCallRecord, DeferredVerb, HeldCallOrigin,
     HeldWrite, Keying, OutcomeUnknowableReason, CALLER_TRANSACTION_STATUS,
@@ -75,7 +75,7 @@ const AFTER_THE_CALL: std::time::Duration = std::time::Duration::from_secs(30 * 
 /// How long the transactions of the clock tests are open before their call.
 const OPEN_FOR_MINUTES: i64 = 60;
 
-/// The calls of a caller's transaction on the horsies database whose client
+/// The calls of a caller's transaction on the Perennial database whose client
 /// makes the id of a run or of a call.
 #[derive(Debug, Clone, Copy)]
 enum Form {
@@ -248,7 +248,7 @@ async fn call(h: &GraphTestHarness, form: Form, id: Uuid) -> Result<(), String> 
 async fn let_transactions_be_old(h: &GraphTestHarness) {
     h.db.client()
         .batch_execute(&format!(
-            "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
+            "CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz \
              LANGUAGE sql STABLE PARALLEL SAFE \
              AS 'SELECT now() - interval ''{OPEN_FOR_MINUTES} minutes'''"
         ))
@@ -352,14 +352,14 @@ impl InlineCall {
 /// Each call that gives its run a time [`AFTER_THE_CALL`], with the read of
 /// that time.
 fn calls_with_a_time(h: &GraphTestHarness) -> [(&'static str, InlineCall, &'static str); 5] {
-    let run_deadline = "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let run_deadline = "SELECT deadline FROM perennial.perennial_workflow_runs WHERE id = $1";
     [
         (
             "the delay of a send",
             InlineCall::send(h, |item| {
                 item.due = TaskSendDue::AfterDelay(AFTER_THE_CALL);
             }),
-            "SELECT due_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT due_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         ),
         (
             "the deadline of a send",
@@ -369,14 +369,14 @@ fn calls_with_a_time(h: &GraphTestHarness) -> [(&'static str, InlineCall, &'stat
                     scope: DeadlineScope::BeforeFirstAttempt,
                 });
             }),
-            "SELECT deadline FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT deadline FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         ),
         (
             "the delay of a start",
             InlineCall::start(h, WORKFLOW, |item| {
                 item.due = WorkflowStartDue::AfterDelay(AFTER_THE_CALL);
             }),
-            "SELECT due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT due_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
         ),
         (
             "the deadline of a start",
@@ -429,10 +429,10 @@ const RELAY_IS_LATE_HOURS: i64 = 2;
 async fn let_the_relay_be_late(h: &GraphTestHarness) {
     h.db.client()
         .batch_execute(&format!(
-            "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
+            "CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz \
              LANGUAGE sql STABLE PARALLEL SAFE \
              AS 'SELECT now() + interval ''{RELAY_IS_LATE_HOURS} hours'''; \
-             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+             CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz \
              LANGUAGE sql VOLATILE PARALLEL SAFE \
              AS 'SELECT clock_timestamp() + interval ''{RELAY_IS_LATE_HOURS} hours'''"
         ))
@@ -477,9 +477,10 @@ async fn time_of_run(h: &GraphTestHarness, read: &str, run: Uuid) -> DateTime<Ut
     row.expect("read the time of the run").get(0)
 }
 
-const DUE_OF_SEND: &str = "SELECT due_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1";
+const DUE_OF_SEND: &str =
+    "SELECT due_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1";
 const DUE_OF_START: &str =
-    "SELECT due_at FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
+    "SELECT due_at FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1";
 
 /// A reminder in three hours was held for two hours: it comes three hours after
 /// the call, and not five.
@@ -494,7 +495,7 @@ async fn a_delay_of_a_held_call_counts_from_the_call_and_not_from_its_late_relay
     let_the_relay_be_late(&h).await;
     relay_both(&h).await;
 
-    let deadline_of_start = "SELECT deadline FROM horsies.horsies_workflow_runs WHERE id = $1";
+    let deadline_of_start = "SELECT deadline FROM perennial.perennial_workflow_runs WHERE id = $1";
     for (name, read, run, from_call) in [
         ("the send", DUE_OF_SEND, sent, length),
         ("the start", DUE_OF_START, started, length),
@@ -564,7 +565,7 @@ async fn an_answer_that_is_read_while_the_caller_commits_finds_the_held_call() {
     let call = hold_send(&mut tx, &h, deadline).await;
     let main = main_database();
 
-    let read = call_answer_horsies(&h.pool, StatementLog::Off, &main, &call);
+    let read = call_answer_perennial(&h.pool, StatementLog::Off, &main, &call);
     let answer = overtaken_before(CALLER_TRANSACTION_STATUS.name(), read, async {
         tx.commit(deadline).await.expect("commit the caller");
     })
@@ -599,14 +600,14 @@ async fn a_held_call_that_its_caller_rolled_back_to_a_savepoint_is_not_committed
         .await
         .expect("roll back to the savepoint");
     let main = main_database();
-    let while_open = call_answer_horsies(&h.pool, StatementLog::Off, &main, &call)
+    let while_open = call_answer_perennial(&h.pool, StatementLog::Off, &main, &call)
         .await
         .expect("the answer while the transaction is open");
     assert_eq!(while_open, CallAnswerOutcome::NotCommittedYet);
     tx.commit(deadline).await.expect("commit the caller");
     drop(conn);
 
-    let answer = call_answer_horsies(&h.pool, StatementLog::Off, &main, &call)
+    let answer = call_answer_perennial(&h.pool, StatementLog::Off, &main, &call)
         .await
         .expect("the answer of the held call");
 
@@ -633,7 +634,7 @@ async fn a_held_call_of_a_committed_caller_whose_record_the_sweep_can_have_delet
     let lost =
         h.db.client()
             .execute(
-                "DELETE FROM horsies.horsies_caller_commands WHERE command_id = $1",
+                "DELETE FROM perennial.perennial_caller_commands WHERE command_id = $1",
                 &[&call.command_id],
             )
             .await
@@ -642,7 +643,7 @@ async fn a_held_call_of_a_committed_caller_whose_record_the_sweep_can_have_delet
     let _marked =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_sweep_marks (record_kind, deleted_below) \
+                "INSERT INTO perennial.perennial_sweep_marks (record_kind, deleted_below) \
                  VALUES (1, clock_timestamp() + interval '1 hour') \
                  ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
                 &[],
@@ -650,7 +651,7 @@ async fn a_held_call_of_a_committed_caller_whose_record_the_sweep_can_have_delet
             .await
             .expect("move the mark of the sweep");
 
-    let answer = call_answer_horsies(&h.pool, StatementLog::Off, &main_database(), &call)
+    let answer = call_answer_perennial(&h.pool, StatementLog::Off, &main_database(), &call)
         .await
         .expect("the answer of the held call");
 

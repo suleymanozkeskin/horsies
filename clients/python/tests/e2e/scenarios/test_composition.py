@@ -8,7 +8,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -80,25 +80,25 @@ def expected_effects(batch: Batch) -> dict[str, set[str]]:
     }
 
 
-async def worker_id_of(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerId:
-    async def read() -> horsies.WorkerId | None:
+async def worker_id_of(app: perennial.AsyncPerennial, pid: int) -> perennial.WorkerId:
+    async def read() -> perennial.WorkerId | None:
         health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
+        if not isinstance(health, perennial.Found):
             return None
         for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.state is horsies.WorkerStateCode.LIVE:
+            if isinstance(facts, perennial.WorkerFacts) and facts.pid == pid and facts.state is perennial.WorkerStateCode.LIVE:
                 return facts.id
         return None
 
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
 
 
-async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def order_runs(app: perennial.AsyncPerennial, prog: Program, root: perennial.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The durable run of each order node, once every node has made its run."""
     found: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
 
-        async def read(node: str = f'order_{order.order_id}') -> horsies.WorkflowRunId | None:
+        async def read(node: str = f'order_{order.order_id}') -> perennial.WorkflowRunId | None:
             return await inv.step_run_id(app, root, node, prog.fulfil_order)
 
         run_id = await wait_until(read, bound=STEP_BOUND, what=f'the run of node order_{order.order_id}')
@@ -106,28 +106,28 @@ async def order_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.Any
     return found
 
 
-async def suspended_in_child_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
+async def suspended_in_child_step(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> bool:
     """The run has started its child (step 2) and its last wake-up ended SUSPENDED."""
     steps = await inv.steps(app, run)
-    child_open = any(getattr(s, 'number', None) == 2 and isinstance(s, horsies.StepOpen) for s in steps)
-    wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
-    return child_open and bool(wake_ups) and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
+    child_open = any(getattr(s, 'number', None) == 2 and isinstance(s, perennial.StepOpen) for s in steps)
+    wake_ups = inv.events_of(await inv.history(app, run), perennial.WakeUpEndedEvent)
+    return child_open and bool(wake_ups) and wake_ups[-1].ended_how is perennial.WakeUpEndCode.SUSPENDED
 
 
-async def wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
+async def wait_open(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> bool:
     """The run waits for its approval: its step 3 (WAIT_FOR_FIRST) is open."""
     return any(
-        isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
+        isinstance(s, perennial.StepOpen) and s.kind is perennial.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
     )
 
 
-async def signal(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, order_id: str) -> None:
+async def signal(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
     # guarantee: W2
-    assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
+    assert isinstance(sent, perennial.Signaled), f'signal to {order_id}: {sent}'
 
 
-async def pack_task_runs(app: horsies.AsyncHorsies, prog: Program, orders: dict[str, Any]) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def pack_task_runs(app: perennial.AsyncPerennial, prog: Program, orders: dict[str, Any]) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every pack node of every order's child graph, by `<order>:<item>`."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
@@ -155,7 +155,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await worker_id_of(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)
 
@@ -195,19 +195,19 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
 
         # outcome_everywhere: the root, each order, and o3's child graph.
         # guarantee: G07p
-        assert end == horsies.Completed(expected_report(BATCH)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(expected_report(BATCH)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         for order_id in ('o1', 'o2'):
-            shipped = horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
-            await inv.check_workflow_end(app, orders[order_id], horsies.RunEndKind.COMPLETED, shipped)
+            shipped = perennial.Completed(Shipment(order_id=order_id, approver=APPROVER))
+            await inv.check_workflow_end(app, orders[order_id], perennial.RunEndKind.COMPLETED, shipped)
             node = await app.step(root, f'order_{order_id}', prog.fulfil_order)
             # guarantee: G17
-            assert isinstance(node, horsies.Found) and node.value.outcome == shipped, node
+            assert isinstance(node, perennial.Found) and node.value.outcome == shipped, node
         failed = PackFailed(order_id='o3')
-        await inv.check_workflow_end(app, orders['o3'], horsies.RunEndKind.FAILED, failed)
+        await inv.check_workflow_end(app, orders['o3'], perennial.RunEndKind.FAILED, failed)
         node = await app.step(root, 'order_o3', prog.fulfil_order)
         # guarantee: W1
-        assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
+        assert isinstance(node, perennial.Found) and node.value.outcome == failed, node
         pack_graphs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order in BATCH.orders:
             graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
@@ -217,37 +217,37 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         for order in BATCH.orders:
             if order.damaged_item is not None:
                 continue
-            packed = horsies.Completed(Packed(order_id=order.order_id, items=order.items))
-            await inv.check_workflow_end(app, pack_graphs[order.order_id], horsies.RunEndKind.COMPLETED, packed)
+            packed = perennial.Completed(Packed(order_id=order.order_id, items=order.items))
+            await inv.check_workflow_end(app, pack_graphs[order.order_id], perennial.RunEndKind.COMPLETED, packed)
         o3_graph = pack_graphs['o3']
         await inv.check_end_reads(
-            app, o3_graph, horsies.RunEndKind.FAILED,
-            lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.EndJoinNotMet)
-            and o.reason.code is horsies.ReasonCode.END_JOIN_NOT_MET,
+            app, o3_graph, perennial.RunEndKind.FAILED,
+            lambda o: isinstance(o, perennial.NotCompleted) and isinstance(o.reason, perennial.EndJoinNotMet)
+            and o.reason.code is perennial.ReasonCode.END_JOIN_NOT_MET,
             subject='pack_order(o3)',
         )
         o3_event = await inv.end_event(app, o3_graph)
         # guarantee: RR4
-        assert o3_event.cause is horsies.WorkflowFailureCause.END_JOIN_NOT_MET, o3_event
+        assert o3_event.cause is perennial.WorkflowFailureCause.END_JOIN_NOT_MET, o3_event
         pack_g = await app.step(o3_graph, 'pack_g', prog.pack_item)
         # guarantee: D62p
-        assert isinstance(pack_g, horsies.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
+        assert isinstance(pack_g, perennial.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
         # guarantee: D64p
-        assert isinstance(pack_g.value.facts, horsies.StepEnded) and pack_g.value.facts.end is horsies.RunEndKind.FAILED, pack_g
+        assert isinstance(pack_g.value.facts, perennial.StepEnded) and pack_g.value.facts.end is perennial.RunEndKind.FAILED, pack_g
         pack_g_attempts = await inv.attempts(app, prog.pack_item.ref(inv.task_run_id_of_step(pack_g.value.facts)))
         assert len(pack_g_attempts) == 1, pack_g_attempts
-        assert isinstance(pack_g_attempts[0], horsies.AttemptEnded) and isinstance(
-            pack_g_attempts[0].end, horsies.AttemptFailed
+        assert isinstance(pack_g_attempts[0], perennial.AttemptEnded) and isinstance(
+            pack_g_attempts[0].end, perennial.AttemptFailed
         ) and pack_g_attempts[0].end.error.code == 'ITEM_DAMAGED', pack_g_attempts[0]
         seal = await app.step(o3_graph, 'seal', prog.seal_box)
-        assert isinstance(seal, horsies.Found) and isinstance(seal.value.facts, horsies.StepSkipped), seal
+        assert isinstance(seal, perennial.Found) and isinstance(seal.value.facts, perennial.StepSkipped), seal
         price_ref = await inv.step_run_id(app, root, 'price', prog.price_batch)
         assert price_ref is not None
         price_attempts = await inv.attempts(app, prog.price_batch.ref(price_ref))
         assert len(price_attempts) == 2, price_attempts
-        assert isinstance(price_attempts[0], horsies.AttemptEnded) and isinstance(price_attempts[0].end, horsies.AttemptFailed), price_attempts[0]
+        assert isinstance(price_attempts[0], perennial.AttemptEnded) and isinstance(price_attempts[0].end, perennial.AttemptFailed), price_attempts[0]
         assert price_attempts[0].end.error.code == 'PRICING_BUSY', price_attempts[0]
-        assert isinstance(price_attempts[1], horsies.AttemptEnded) and isinstance(price_attempts[1].end, horsies.AttemptCompleted), price_attempts[1]
+        assert isinstance(price_attempts[1], perennial.AttemptEnded) and isinstance(price_attempts[1].end, perennial.AttemptCompleted), price_attempts[1]
 
         # effects_once, bodies_bounded, no_overlap.
         inv.check_effects_once(scenario.url, expected_effects(BATCH))
@@ -275,16 +275,16 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
 
         # signals_once, crash_traceable for wake-ups, lineage, no_stuck_run.
         await inv.check_signals_once(
-            app, orders['o1'], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)]
+            app, orders['o1'], [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)]
         )
         await inv.check_signals_once(
-            app, orders['o2'], [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)]
+            app, orders['o2'], [(perennial.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)]
         )
         await inv.check_signals_once(app, orders['o3'], [])
         for run in (root, *orders.values()):
             await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False)
         for order_id, run in orders.items():
             node_step = await app.step(root, f'order_{order_id}', prog.fulfil_order)
-            assert isinstance(node_step, horsies.Found), node_step
-            await inv.check_origin(app, run, horsies.SentByRun(run_id=root.id, step=node_step.value.facts.number))
+            assert isinstance(node_step, perennial.Found), node_step
+            await inv.check_origin(app, run, perennial.SentByRun(run_id=root.id, step=node_step.value.facts.number))
         await inv.check_no_stuck_run(app)

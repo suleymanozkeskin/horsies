@@ -1,9 +1,9 @@
 // `TestRuntime.create` on the test database answers a program that the check refuses with the refusal of `check`: the
 // same codes, never a defect. A workflow name listed under two forms made the core raise a defect while it converted
 // the answer of create (`CORE_PANIC`). Each declaration with one cause (`one_cause_cases.ts`) is one problem with the
-// code of its cause at `check`, at `TestRuntime.create` on the test database and at `Horsies.create` with a worker on
+// code of its cause at `check`, at `TestRuntime.create` on the test database and at `Perennial.create` with a worker on
 // the same database.
-// Needs the addon and the test database: set HORSIES_NATIVE_ADDON_PATH and HORSIES_TEST_DATABASE_URL.
+// Needs the addon and the test database: set PERENNIAL_NATIVE_ADDON_PATH and PERENNIAL_TEST_DATABASE_URL.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -17,12 +17,12 @@ import {
   Definitions,
   Duration,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Retention,
   TestRuntime,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { oneCauseCases } from "../support/one_cause_cases.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -90,7 +90,7 @@ describe("create answers the refusal of the check", () => {
 });
 
 describe("a declaration with one cause is one problem with the code of its cause", () => {
-  test("at check, at TestRuntime.create and at Horsies.create with a worker, on the test database", async () => {
+  test("at check, at TestRuntime.create and at Perennial.create with a worker, on the test database", async () => {
     await withTempDatabase("ccc_one_cause", async (databaseUrl) => {
       for (const declaration of oneCauseCases()) {
         const expected = [[declaration.code, declaration.subject]];
@@ -106,7 +106,7 @@ describe("a declaration with one cause is one problem with the code of its cause
           return error.problems.map((problem) => [problem.code, problem.subject.text]);
         };
 
-        const created = Horsies.create(declaration.definitions, {
+        const created = Perennial.create(declaration.definitions, {
           database: { url: databaseUrl },
           worker: {
             name: "ccc-one-cause",
@@ -115,7 +115,7 @@ describe("a declaration with one cause is one problem with the code of its cause
           },
         });
 
-        assert.deepEqual(problemsOf(created), expected, `Horsies.create: ${declaration.label}`);
+        assert.deepEqual(problemsOf(created), expected, `Perennial.create: ${declaration.label}`);
 
         assert.deepEqual(problemsOf(check(declaration.definitions)), expected, `check: ${declaration.label}`);
         assert.deepEqual(problemsOf(await TestRuntime.create(declaration.definitions, { url: databaseUrl })), expected, `TestRuntime.create: ${declaration.label}`);

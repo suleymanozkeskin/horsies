@@ -17,8 +17,8 @@ import psutil
 import psycopg
 import pytest
 
-import horsies
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+import perennial
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.claim_writes import (
@@ -79,7 +79,7 @@ LOCK_NS_WORKFLOW_RUN: Final = 1_213_354_823
 RELEASE_WAKE_UP_QUERY: Final = "SELECT a.pid, a.state FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
 WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.classid::bigint = %s AND l.granted \
   AND a.datname = current_database() AND a.pid <> pg_backend_pid() \
-  AND a.query LIKE '%%horsies_release_wake_up%%' ORDER BY a.pid LIMIT 1"
+  AND a.query LIKE '%%perennial_release_wake_up%%' ORDER BY a.pid LIMIT 1"
 MODE_PARAMS: Final = [
     pytest.param(Mode.SHARED_ASYNC, id='shared_async'),
     pytest.param(Mode.ISOLATED, id='isolated'),
@@ -118,20 +118,20 @@ def worker_tree_pids(worker: WorkerProcess) -> set[int]:
     return {worker.pid} | {process.pid for process in worker.descendants()}
 
 
-async def read_worker_state(app: horsies.AsyncHorsies, worker_id: horsies.WorkerId) -> horsies.WorkerStateCode | None:
+async def read_worker_state(app: perennial.AsyncPerennial, worker_id: perennial.WorkerId) -> perennial.WorkerStateCode | None:
     health = await app.ops.health()
-    if not isinstance(health, horsies.Found):
+    if not isinstance(health, perennial.Found):
         return None
     for facts in health.value.workers:
-        if isinstance(facts, horsies.WorkerFacts) and facts.id == worker_id:
+        if isinstance(facts, perennial.WorkerFacts) and facts.id == worker_id:
             return facts.state
     return None
 
 
 async def wait_worker_state(
-    app: horsies.AsyncHorsies, worker_id: horsies.WorkerId, target: horsies.WorkerStateCode, *, bound: timedelta, what: str
-) -> horsies.WorkerStateCode:
-    async def read() -> horsies.WorkerStateCode | None:
+    app: perennial.AsyncPerennial, worker_id: perennial.WorkerId, target: perennial.WorkerStateCode, *, bound: timedelta, what: str
+) -> perennial.WorkerStateCode:
+    async def read() -> perennial.WorkerStateCode | None:
         state = await read_worker_state(app, worker_id)
         return state if state is target else None
 
@@ -160,7 +160,7 @@ async def wait_process_exit(worker: WorkerProcess, *, bound: timedelta) -> int:
 
 
 async def wait_release_wake_up_transaction(url: str, *, bound: timedelta) -> tuple[int, str]:
-    """Wait until a backend holds the workflow-run advisory lock inside `horsies_release_wake_up`.
+    """Wait until a backend holds the workflow-run advisory lock inside `perennial_release_wake_up`.
 
     Gives `(backend_pid, state)` as `pg_stat_activity` reports them."""
     deadline = time.monotonic() + bound.total_seconds()
@@ -193,9 +193,9 @@ async def wait_worker_starts(
 async def lock_begun_wake_up_row(
     url: str, workflow_run_id: uuid.UUID, *, bound: timedelta
 ) -> psycopg.AsyncConnection:
-    """Hold the queue row of `workflow_run_id` after `horsies_begin_wake_up` commits.
+    """Hold the queue row of `workflow_run_id` after `perennial_begin_wake_up` commits.
 
-    The hold blocks `horsies_release_wake_up` at its queue-row lock, after it took X(R). It must start only after
+    The hold blocks `perennial_release_wake_up` at its queue-row lock, after it took X(R). It must start only after
     the begin committed: the begin takes the same queue-row lock first."""
     deadline = time.monotonic() + bound.total_seconds()
     conn = await psycopg.AsyncConnection.connect(url)
@@ -203,14 +203,14 @@ async def lock_begun_wake_up_row(
         await conn.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
         while True:
             cursor = await conn.execute(
-                'SELECT wake_up_state FROM horsies.horsies_workflow_runs WHERE id = %s',
+                'SELECT wake_up_state FROM perennial.perennial_workflow_runs WHERE id = %s',
                 (workflow_run_id,),
             )
             run = await cursor.fetchone()
             await cursor.close()
             if run is not None and int(run[0]) == 2:
                 cursor = await conn.execute(
-                    'SELECT 1 FROM horsies.horsies_wake_up_queue '
+                    'SELECT 1 FROM perennial.perennial_wake_up_queue '
                     'WHERE workflow_run_id = %s AND state = 2 FOR UPDATE SKIP LOCKED',
                     (workflow_run_id,),
                 )
@@ -245,28 +245,28 @@ async def wait_backend_gone(url: str, backend_pid: int, *, bound: timedelta, wha
         await asyncio.sleep(0.05)
 
 
-async def check_step_attempts(app: horsies.AsyncHorsies, step_runs: dict[str, Any], *, w1: horsies.WorkerId, w2: horsies.WorkerId) -> None:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def check_step_attempts(app: perennial.AsyncPerennial, step_runs: dict[str, Any], *, w1: perennial.WorkerId, w2: perennial.WorkerId) -> None:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for key, run in step_runs.items():
         facts = await inv.attempts(app, run)
         # guarantee: L3
         assert len(facts) == 2, (key, facts)
         first, second = facts
         # guarantee: L16
-        assert isinstance(first, horsies.AttemptEnded) and first.worker == w1, (key, first)
+        assert isinstance(first, perennial.AttemptEnded) and first.worker == w1, (key, first)
         end = first.end
         # guarantee: RR5
-        assert isinstance(end, horsies.AttemptEndedByHorsies), (key, end)
+        assert isinstance(end, perennial.AttemptEndedByEngine), (key, end)
         # guarantee: C20
-        assert end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (key, end)
+        assert end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (key, end)
         # guarantee: E1
-        assert end.ended_by is horsies.EndedBy.RECOVERY, (key, end)
+        assert end.ended_by is perennial.EndedBy.RECOVERY, (key, end)
         # guarantee: L1
-        assert isinstance(second, horsies.AttemptEnded) and second.worker == w2, (key, second)
+        assert isinstance(second, perennial.AttemptEnded) and second.worker == w2, (key, second)
         # guarantee: L6
-        assert isinstance(second.end, horsies.AttemptCompleted), (key, second)
+        assert isinstance(second.end, perennial.AttemptCompleted), (key, second)
 
 
-async def task_snapshot(app: horsies.AsyncHorsies, step_runs: dict[str, Any]) -> dict[str, tuple[Any, ...]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def task_snapshot(app: perennial.AsyncPerennial, step_runs: dict[str, Any]) -> dict[str, tuple[Any, ...]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     return {key: await inv.attempts(app, run) for key, run in step_runs.items()}
 
 
@@ -292,7 +292,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
     async with open_app(prog.definitions, scenario.url) as app:
         w1_id = await live_worker_id(app, w1.pid)
         started = await when_range_open(lambda: app.start(prog.batch_import, batch_import.BatchIn(batch_import.BATCH_ID, batch_import.ITEMS)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         starts_w1 = await wait_starts(scenario.url, prior=0, worker=w1, what='six import bodies of W1 at the gate')
         assert len(starts_w1) == len(KEYS), starts_w1
@@ -317,7 +317,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         assert Counter(start.key for start in starts_both[len(KEYS) :]) == Counter(KEYS), starts_both
 
         # The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there
-        # and it is begun, so only the claim fence of horsies can refuse the write.
+        # and it is begun, so only the claim fence of Perennial can refuse the write.
         attempts_at_gate = await task_snapshot(app, step_runs)
         history_at_gate = await inv.history(app, root)
         answers = {key: end_attempt(scenario.url, claim) for key, claim in claims_of_w1.items()}
@@ -333,8 +333,8 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
 
         ledger.open_gate(scenario.url, batch_import.IMPORT_GATE)
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(batch_import.Batched(count=len(KEYS))), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(batch_import.Batched(count=len(KEYS))), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
 
         await check_step_attempts(app, step_runs, w1=w1_id, w2=w2_id)
@@ -357,7 +357,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         assert exit_code == expected_exit, (exit_code, w1.log_tail())
         assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
         state = await read_worker_state(app, w1_id)
-        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert state is None or state is perennial.WorkerStateCode.DECLARED_DEAD, state
         assert await task_snapshot(app, step_runs) == attempts_before, 'W1 changed an attempt after it resumed'
         assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
         assert ledger.body_starts(scenario.url, 'import') == starts_before, 'W1 started a body after it resumed'
@@ -368,7 +368,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
         assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
         await wait_worker_state(
-            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+            app, w2_id, perennial.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
         )
 
 
@@ -377,7 +377,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
 async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server_ends_idle_transaction(
     scenario: Scenario,
 ) -> None:
-    """Freeze W1 while it holds X(R) inside `horsies_release_wake_up`, then prove recovery within the derived bound."""
+    """Freeze W1 while it holds X(R) inside `perennial_release_wake_up`, then prove recovery within the derived bound."""
     mode = Mode.SHARED_ASYNC
     prog = batch_import.program(mode)
     locator = 'tests.e2e.scenarios.programs.batch_import:app_shared_async'
@@ -388,7 +388,7 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
         started = await when_range_open(
             lambda: app.start(prog.batch_import, batch_import.BatchIn(batch_import.BATCH_ID, batch_import.ITEMS))
         )
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
 
         blocker = await lock_begun_wake_up_row(scenario.url, root.id._uuid, bound=RECOVERY_BOUND)
@@ -422,8 +422,8 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
 
         ledger.open_gate(scenario.url, batch_import.IMPORT_GATE)
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(batch_import.Batched(count=len(KEYS))), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(batch_import.Batched(count=len(KEYS))), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
 
         step_runs = {
@@ -449,7 +449,7 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
         assert exit_code == expected_exit, (exit_code, w1.log_tail())
         assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
         state = await read_worker_state(app, w1_id)
-        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert state is None or state is perennial.WorkerStateCode.DECLARED_DEAD, state
         assert await task_snapshot(app, step_runs) == attempts_before, 'W1 changed an attempt after it resumed'
         assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
         assert ledger.body_starts(scenario.url, 'import') == starts_before, 'W1 started a body after it resumed'
@@ -460,7 +460,7 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
         assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
         assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
         await wait_worker_state(
-            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+            app, w2_id, perennial.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
         )
 
 
@@ -481,7 +481,7 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         started = await when_range_open(
             lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=FROZEN_ENTRY))
         )
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         async def stamp_starts() -> list[ledger.BodyStart]:
@@ -533,8 +533,8 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         ledger.open_gate(scenario.url, lp.GATE_STAMP)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
         inv.check_effects_once(
             scenario.url,
@@ -550,20 +550,20 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         )
         # guarantee: D10p
         assert inv.check_operation_key_stable(scenario.url, 'stamp', FROZEN_ENTRY)
-        inline_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        inline_numbers = await step_numbers_of_kind(app, run, perennial.StepKind.INLINE_TASK)
         assert len(inline_numbers) == 5, inline_numbers
         made = await inv.step_run_id(app, run, inline_numbers[4], prog.stamp)
         assert made is not None, 'the stamp step made no run'
         stamp_ref = prog.stamp.ref(made)
         attempts = await inv.attempts(app, stamp_ref)
         assert len(attempts) == 2, attempts
-        assert isinstance(attempts[0], horsies.AttemptEnded), attempts[0]
+        assert isinstance(attempts[0], perennial.AttemptEnded), attempts[0]
         first_end = attempts[0].end
-        assert isinstance(first_end, horsies.AttemptEndedByHorsies), attempts[0]
-        assert first_end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, first_end
-        assert first_end.ended_by is horsies.EndedBy.RECOVERY and attempts[0].worker == w1_id, attempts[0]
-        assert isinstance(attempts[1], horsies.AttemptEnded), attempts[1]
-        assert isinstance(attempts[1].end, horsies.AttemptCompleted), attempts[1]
+        assert isinstance(first_end, perennial.AttemptEndedByEngine), attempts[0]
+        assert first_end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, first_end
+        assert first_end.ended_by is perennial.EndedBy.RECOVERY and attempts[0].worker == w1_id, attempts[0]
+        assert isinstance(attempts[1], perennial.AttemptEnded), attempts[1]
+        assert isinstance(attempts[1].end, perennial.AttemptCompleted), attempts[1]
         # guarantee: D59p
         assert attempts[1].worker == w2_id, attempts[1]
 
@@ -584,7 +584,7 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         assert exit_code == expected_exit, (exit_code, w1.log_tail())
         assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
         state = await read_worker_state(app, w1_id)
-        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert state is None or state is perennial.WorkerStateCode.DECLARED_DEAD, state
         assert ledger.effects(scenario.url) == effects_before, 'W1 applied an effect after it resumed'
         assert ledger.body_starts(scenario.url) == starts_before, 'W1 started a body after it resumed'
         # guarantee: C20
@@ -602,7 +602,7 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
         assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
         assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
         await wait_worker_state(
-            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+            app, w2_id, perennial.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
         )
 
 
@@ -623,7 +623,7 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         started = await when_range_open(
             lambda: app.start(prog.post_ledger, lp.PostingRef(entry_id=FROZEN_ENTRY))
         )
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         async def post_entry_open() -> list[ledger.BodyStart] | None:
@@ -659,8 +659,8 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         ledger.open_gate(scenario.url, lp.GATE_POST_ENTRY)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(FROZEN_POSTED), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
         rows = lp.ledger_rows(scenario.url)
         # guarantee: O13p
@@ -681,15 +681,15 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
              ('notify', FROZEN_ENTRY): 1, ('reconcile', FROZEN_ENTRY): 1,
              (lp.POST_ENTRY_OPEN, FROZEN_ENTRY): 2},
         )
-        db_numbers = await step_numbers_of_kind(app, run, horsies.StepKind.DATABASE_STEP)
+        db_numbers = await step_numbers_of_kind(app, run, perennial.StepKind.DATABASE_STEP)
         assert len(db_numbers) == 4, db_numbers
         post_made = await inv.step_run_id(app, run, db_numbers[0], prog.post_entry)
         assert post_made is not None, 'the post_entry step made no run'
-        post_ref = horsies.TaskRunRef.of_id(post_made)
+        post_ref = perennial.TaskRunRef.of_id(post_made)
         post_attempts = await inv.attempts(app, post_ref)
         assert len(post_attempts) == 1, post_attempts
-        assert isinstance(post_attempts[0], horsies.AttemptEnded), post_attempts[0]
-        assert isinstance(post_attempts[0].end, horsies.AttemptCompleted), post_attempts[0]
+        assert isinstance(post_attempts[0], perennial.AttemptEnded), post_attempts[0]
+        assert isinstance(post_attempts[0].end, perennial.AttemptCompleted), post_attempts[0]
         # guarantee: O13p
         # guarantee: D59p
         assert post_attempts[0].worker == w2_id, post_attempts[0]
@@ -710,7 +710,7 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         assert exit_code == expected_exit, (exit_code, w1.log_tail())
         assert w1.leaked_children() == [], f'W1 left child processes: {w1.leaked_children()}'
         state = await read_worker_state(app, w1_id)
-        assert state is None or state is horsies.WorkerStateCode.DECLARED_DEAD, state
+        assert state is None or state is perennial.WorkerStateCode.DECLARED_DEAD, state
         assert lp.ledger_rows(scenario.url) == rows_before, 'W1 committed a database step row after it resumed'
         assert lp.db_step_starts(scenario.url) == starts_before, 'W1 started a database step after it resumed'
         assert ledger.body_starts(scenario.url) == db_body_before, 'W1 started a body after it resumed'
@@ -723,7 +723,7 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         assert w2_exit == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.STOPPED], (w2_exit, w2.log_tail())
         assert w2.leaked_children() == [], f'W2 left child processes: {w2.leaked_children()}'
         await wait_worker_state(
-            app, w2_id, horsies.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
+            app, w2_id, perennial.WorkerStateCode.STOPPED, bound=WORKER_STOP_BOUND, what='W2 STOPPED after a clean stop'
         )
 
 
@@ -741,12 +741,12 @@ async def test_flt_04_health_reads_the_frozen_worker_declared_dead(scenario: Sce
         try:
             async def read() -> tuple[str, object] | None:
                 health = await app.ops.health()
-                if not isinstance(health, horsies.Found):
+                if not isinstance(health, perennial.Found):
                     return None
-                found = [w for w in health.value.workers if isinstance(w, horsies.WorkerFacts) and w.id == w1_id]
+                found = [w for w in health.value.workers if isinstance(w, perennial.WorkerFacts) and w.id == w1_id]
                 if not found:
                     return ('absent', None)
-                if found[0].state is not horsies.WorkerStateCode.LIVE:
+                if found[0].state is not perennial.WorkerStateCode.LIVE:
                     return ('state', found[0].state)
                 return None
 
@@ -755,7 +755,7 @@ async def test_flt_04_health_reads_the_frozen_worker_declared_dead(scenario: Sce
             if w1.alive():
                 w1.stop_signal(signal.SIGCONT)
             await wait_process_exit(w1, bound=WORKER_STOP_BOUND)
-        assert seen == ('state', horsies.WorkerStateCode.DECLARED_DEAD), (
+        assert seen == ('state', perennial.WorkerStateCode.DECLARED_DEAD), (
             f'ops.health read {seen} of frozen W1 after its declaration, expected DECLARED_DEAD'
         )
 
@@ -792,7 +792,7 @@ async def test_flt_04_the_task_children_of_a_frozen_worker_stop_before_a_peer_re
 
         ledger.open_gate(scenario.url, batch_import.IMPORT_GATE)
         end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(batch_import.Batched(count=len(KEYS))), end
+        assert end == perennial.Completed(batch_import.Batched(count=len(KEYS))), end
         step_runs = {
             key: await task_step_run(app, root, number, prog.import_item) for number, key in enumerate(KEYS, start=1)
         }

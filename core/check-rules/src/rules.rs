@@ -235,10 +235,10 @@ pub const RULES: [Rule; 47] = [
         Clients::All,
     ),
     rule(
-        "RECORD_FUNCTION_CALLS_HORSIES",
-        "The compute of a record calls the context or horsies.",
+        "RECORD_FUNCTION_CALLS_ENGINE",
+        "The compute of a record calls the context or Perennial.",
         Replace("call the context outside the compute"),
-        BodyScan(floors::RECORD_CALLS_HORSIES),
+        BodyScan(floors::RECORD_CALLS_PERENNIAL),
         Clients::Only(&[Language::Python, Language::TypeScript]),
     ),
     rule(
@@ -285,7 +285,7 @@ pub const RULES: [Rule; 47] = [
     ),
     rule(
         "OUTCOME_DISCARDED_WITHOUT_IGNORE",
-        "The body drops the outcome of a horsies call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.",
+        "The body drops the outcome of a Perennial call with `_ = <call>` instead of the explicit discard. `check` names the line, and this finding does not refuse the app.",
         Replace("look at the outcome, or discard it with `ignore(...)`"),
         NoFloorList,
         Clients::Only(&[Language::Python]),

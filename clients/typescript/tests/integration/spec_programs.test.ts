@@ -22,13 +22,13 @@ import {
   h,
   implement,
   ok,
-  type Horsies,
+  type Perennial,
   type QuarantineId,
   type SignalDefinition,
   type TaskDefinition,
   type DurableFunctionDefinition,
   type GraphDefinition,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { quarantineOf, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { getSpecProgramState, resetSpecProgramState } from "../support/spec_programs_preload.ts";
@@ -92,7 +92,7 @@ async function advance(rt: TestRuntime, by: Duration): Promise<void> {
  * A copy of one program, with the text edits that the caller gives (none is possible). The program file is not edited.
  */
 function portedProgramCopy(program: string, file: string, edits: readonly (readonly [string, string])[]): { readonly dir: string; readonly cleanup: () => void } {
-  const root = mkdtempSync(path.join(os.tmpdir(), "horsies-v10-ported-"));
+  const root = mkdtempSync(path.join(os.tmpdir(), "perennial-v10-ported-"));
   const dir = path.join(root, "programs", program);
 
   cpSync(programModulePath(program), dir, { recursive: true });
@@ -397,13 +397,13 @@ describe("frozen v10 programs on the test runtime", () => {
 
     const repairMod = await loadModule<{
       readonly unblockRun: (
-        app: Horsies,
+        app: Perennial,
         ref: ReturnType<typeof DurableRunRef.ofId>,
         quarantine: QuarantineId,
         reason: string,
       ) => Promise<string>;
       readonly moveRunToVersion: (
-        app: Horsies,
+        app: Perennial,
         ref: ReturnType<typeof DurableRunRef.ofId>,
         version: number,
         reason: string,
@@ -561,7 +561,7 @@ describe("frozen v10 programs on the test runtime", () => {
         ],
         {
           cwd: path.resolve(import.meta.dirname, ".."),
-          env: { ...process.env, HORSIES_TEST_DATABASE_URL: dbUrl },
+          env: { ...process.env, PERENNIAL_TEST_DATABASE_URL: dbUrl },
           stdout: "pipe",
           stderr: "pipe",
         },

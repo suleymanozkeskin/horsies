@@ -8,7 +8,7 @@
 //!   of a task run): a later pass of the partition maintenance creates it. The
 //!   wake-up suspends, and the run is due after [`CALL_AGAIN_DELAY`]. A new
 //!   inbox item makes it due at once, and the run keeps its deadline and the
-//!   end of its end window (`horsies_release_wake_up`).
+//!   end of its end window (`perennial_release_wake_up`).
 //! - The value codec of the worker failed: its key service can answer later,
 //!   or a worker of the new deployment has the codec. The run is due after the
 //!   same delay, no crash is counted, and a warning names the setting.

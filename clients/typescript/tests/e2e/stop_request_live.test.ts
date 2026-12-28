@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
 import { endedWithin, spawnWorker, untilLive, workerScriptSource, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -24,7 +24,7 @@ const TASKS_SOURCE = `
 import { appendFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
-const record = (name, text) => appendFileSync(process.env.HORSIES_STOP_FILE + "." + name, text + "\\n");
+const record = (name, text) => appendFileSync(process.env.PERENNIAL_STOP_FILE + "." + name, text + "\\n");
 const make = (name, timeoutSeconds) => defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(5), timeout: Duration.seconds(timeoutSeconds), retention: Retention.days(1) });
 const timesOut = make("stop_times_out", 2);
 const draining = make("stop_draining", 120);
@@ -107,8 +107,8 @@ function lines(file: string): string[] {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0) : [];
 }
 
-async function withWorker(label: string, body: (client: Horsies, stopFile: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-stop-"));
+async function withWorker(label: string, body: (client: Perennial, stopFile: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>): Promise<void> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-stop-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -117,8 +117,8 @@ async function withWorker(label: string, body: (client: Horsies, stopFile: strin
 
       writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
-      const worker = spawnWorker([scriptPath], databaseUrl, { HORSIES_STOP_FILE: stopFile });
-      const client = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+      const worker = spawnWorker([scriptPath], databaseUrl, { PERENNIAL_STOP_FILE: stopFile });
+      const client = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.ok(client.kind === "OK");
 
@@ -195,7 +195,7 @@ describe("the stop request of a running attempt, on a worker process", () => {
 
       const end = attempt.end;
 
-      assert.ok(end.kind === "ATTEMPT_CANCELLED" || end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+      assert.ok(end.kind === "ATTEMPT_CANCELLED" || end.kind === "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(attempt));
       const stoppedAfter = end.endedAt.toDate().getTime() - cancel.appliedAt.toDate().getTime();
 
       // The task declares a 1 s grace; the upper bound adds one round of the seat.

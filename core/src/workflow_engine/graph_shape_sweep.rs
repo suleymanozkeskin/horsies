@@ -39,14 +39,14 @@ static LOCK_UNUSED_SHAPES: TypedStatement = TypedStatement::new(
     "graph_shape_sweep_lock_unused",
     "WITH page AS ( \
          SELECT s.shape_id \
-         FROM horsies.horsies_graph_shapes s \
+         FROM perennial.perennial_graph_shapes s \
          WHERE s.shape_id > $2 \
          ORDER BY s.shape_id \
          LIMIT $3 \
      ) \
      SELECT p.shape_id, \
             CASE WHEN EXISTS ( \
-                     SELECT 1 FROM horsies.horsies_workflow_runs r \
+                     SELECT 1 FROM perennial.perennial_workflow_runs r \
                      WHERE r.shape_id = p.shape_id \
                  ) THEN false \
                  ELSE pg_try_advisory_xact_lock($1, p.shape_id) \
@@ -62,10 +62,10 @@ static LOCK_UNUSED_SHAPES: TypedStatement = TypedStatement::new(
 
 static DELETE_UNUSED_SHAPES: TypedStatement = TypedStatement::new(
     "graph_shape_sweep_delete_unused",
-    "DELETE FROM horsies.horsies_graph_shapes s \
+    "DELETE FROM perennial.perennial_graph_shapes s \
      WHERE s.shape_id = ANY($1::int4[]) \
        AND NOT EXISTS ( \
-           SELECT 1 FROM horsies.horsies_workflow_runs r \
+           SELECT 1 FROM perennial.perennial_workflow_runs r \
            WHERE r.shape_id = s.shape_id \
        )",
     &[ParameterType::Int4Array],

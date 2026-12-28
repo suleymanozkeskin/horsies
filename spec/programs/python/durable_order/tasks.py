@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Err,
@@ -36,7 +36,7 @@ PROCESS_LOSS_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "reserve_stock",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -57,7 +57,7 @@ async def reserve_stock(attempt: AsyncAttempt, input: ReserveStockInput) -> Task
     return Ok(StockReservation(reservation_id=outcome.reservation_id))
 
 
-@horsies.task(
+@perennial.task(
     "release_stock",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -75,7 +75,7 @@ async def release_stock(attempt: AsyncAttempt, input: ReleaseStockInput) -> Task
     return Ok(None)
 
 
-@horsies.task(
+@perennial.task(
     "ship_order",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -96,7 +96,7 @@ async def ship_order(attempt: AsyncAttempt, input: ShipOrderInput) -> TaskResult
     return Ok(ShipmentRecord(order_id=input.order_id, tracking_number=outcome.tracking_number))
 
 
-@horsies.task(
+@perennial.task(
     "refund_payment",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),

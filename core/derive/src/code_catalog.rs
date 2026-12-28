@@ -117,8 +117,8 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
     let class = settings.class.unwrap_or_else(|| ident.to_string());
     let module = settings.module;
     let enum_values = match settings.values {
-        EnumValuesKey::EqualText => quote!(::horsies_core::catalog::EnumValues::EqualText),
-        EnumValuesKey::Opaque => quote!(::horsies_core::catalog::EnumValues::Opaque),
+        EnumValuesKey::EqualText => quote!(::perennial_core::catalog::EnumValues::EqualText),
+        EnumValuesKey::Opaque => quote!(::perennial_core::catalog::EnumValues::Opaque),
     };
     let enum_doc = doc_text(&input.attrs);
 
@@ -150,7 +150,7 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         impl #ident {
             /// The wire text of this member. The same text as
-            /// [`CodeEnum::wire_value`](::horsies_core::catalog::CodeEnum::wire_value),
+            /// [`CodeEnum::wire_value`](::perennial_core::catalog::CodeEnum::wire_value),
             /// callable in a `const` context.
             pub const fn as_text(&self) -> &'static str {
                 match self {
@@ -161,15 +161,15 @@ pub fn derive_code_catalog(input: DeriveInput) -> syn::Result<TokenStream> {
 
         #remedy_impl
 
-        impl ::horsies_core::catalog::CodeEnum for #ident {
-            const CATALOG: ::horsies_core::catalog::CodeCatalog =
-                ::horsies_core::catalog::CodeCatalog {
+        impl ::perennial_core::catalog::CodeEnum for #ident {
+            const CATALOG: ::perennial_core::catalog::CodeCatalog =
+                ::perennial_core::catalog::CodeCatalog {
                     module: #module,
                     type_name: #class,
                     values: #enum_values,
                     doc: #enum_doc,
                     members: &[
-                        #(::horsies_core::catalog::CatalogMember {
+                        #(::perennial_core::catalog::CatalogMember {
                             name: #names,
                             value: #values,
                             doc: #docs,
@@ -258,9 +258,9 @@ fn read_members(data: &DataEnum, remedies: Remedies) -> syn::Result<Members<'_>>
         members.docs.push(doc_text(&variant.attrs));
         members.remedies.push(remedy);
         members.forms.push(match variant_settings.forms {
-            MemberForms::AnyForm => quote!(::horsies_core::catalog::CallForms::AnyForm),
+            MemberForms::AnyForm => quote!(::perennial_core::catalog::CallForms::AnyForm),
             MemberForms::BlockingFormOnly => {
-                quote!(::horsies_core::catalog::CallForms::BlockingFormOnly)
+                quote!(::perennial_core::catalog::CallForms::BlockingFormOnly)
             }
         });
     }
@@ -276,10 +276,10 @@ fn terminal_states(
 ) -> syn::Result<TokenStream> {
     match (constant, terminal_names.is_empty()) {
         (TerminalConstant::NotNamed, true) => {
-            Ok(quote!(::horsies_core::catalog::TerminalStates::NotALifecycle))
+            Ok(quote!(::perennial_core::catalog::TerminalStates::NotALifecycle))
         }
         (TerminalConstant::Named(constant), false) => Ok(quote!(
-            ::horsies_core::catalog::TerminalStates::Lifecycle {
+            ::perennial_core::catalog::TerminalStates::Lifecycle {
                 constant: #constant,
                 members: &[#(#terminal_names,)*],
             }
@@ -496,7 +496,7 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "terminal_states:::horsies_core::catalog::TerminalStates::Lifecycle{constant:\"RUN_TERMINAL_STATES\",members:&[\"COMPLETED\",\"FAILED\",],}"
+            "terminal_states:::perennial_core::catalog::TerminalStates::Lifecycle{constant:\"RUN_TERMINAL_STATES\",members:&[\"COMPLETED\",\"FAILED\",],}"
         ));
     }
 
@@ -506,19 +506,19 @@ mod tests {
             #[code_catalog(module = "error_codes", values = "equal_text")]
             enum StartCode {
                 /// The workflow has no name.
-                #[code_catalog(value = "HRS-001")]
+                #[code_catalog(value = "no-name")]
                 WorkflowNoName,
                 QueueFull,
             }
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"WORKFLOW_NO_NAME\",value:\"HRS-001\",doc:\"Theworkflowhasnoname.\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"WORKFLOW_NO_NAME\",value:\"no-name\",doc:\"Theworkflowhasnoname.\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"QUEUE_FULL\",value:\"QUEUE_FULL\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"QUEUE_FULL\",value:\"QUEUE_FULL\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
-        assert!(text.contains("Self::WorkflowNoName=>\"HRS-001\""));
+        assert!(text.contains("Self::WorkflowNoName=>\"no-name\""));
     }
 
     #[test]
@@ -530,9 +530,8 @@ mod tests {
             }
         })
         .expect("the derive accepts the enum");
-        assert!(
-            text.contains("terminal_states:::horsies_core::catalog::TerminalStates::NotALifecycle")
-        );
+        assert!(text
+            .contains("terminal_states:::perennial_core::catalog::TerminalStates::NotALifecycle"));
     }
 
     #[test]
@@ -592,10 +591,10 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"TYPESCRIPT\",value:\"TYPESCRIPT\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"TYPESCRIPT\",value:\"TYPESCRIPT\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"PYTHON_CLIENT\",value:\"PYTHON\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"PYTHON_CLIENT\",value:\"PYTHON\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
     }
 
@@ -611,10 +610,10 @@ mod tests {
         })
         .expect("the derive accepts the enum");
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"ASYNC_CONTEXT\",value:\"ASYNC_CONTEXT\",doc:\"\",forms:::horsies_core::catalog::CallForms::BlockingFormOnly,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"ASYNC_CONTEXT\",value:\"ASYNC_CONTEXT\",doc:\"\",forms:::perennial_core::catalog::CallForms::BlockingFormOnly,remedy:\"\",}"
         ));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"ENQUEUE_FAILED\",value:\"ENQUEUE_FAILED\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"ENQUEUE_FAILED\",value:\"ENQUEUE_FAILED\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"\",}"
         ));
     }
 
@@ -631,7 +630,7 @@ mod tests {
         assert!(text.contains("pubconstfnremedy(self)->&'staticstr"));
         assert!(text.contains("Self::Broken=>\"Fixit.\""));
         assert!(text.contains(
-            "::horsies_core::catalog::CatalogMember{name:\"BROKEN\",value:\"BROKEN\",doc:\"\",forms:::horsies_core::catalog::CallForms::AnyForm,remedy:\"Fixit.\",}"
+            "::perennial_core::catalog::CatalogMember{name:\"BROKEN\",value:\"BROKEN\",doc:\"\",forms:::perennial_core::catalog::CallForms::AnyForm,remedy:\"Fixit.\",}"
         ));
     }
 

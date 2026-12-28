@@ -1,4 +1,4 @@
-"""`horsies check` ends with its answer, also when the module of the app left a thread running."""
+"""`perennial check` ends with its answer, also when the module of the app left a thread running."""
 
 from __future__ import annotations
 
@@ -11,14 +11,14 @@ _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 _MODULE = """
 import atexit, threading, time
-import horsies
+import perennial
 
 def _work():
     time.sleep({seconds})
 
 atexit.register(lambda: print('the exit handler ran', flush=True))
 threading.Thread(target=_work, daemon=False).start()
-definitions = horsies.Definitions()
+definitions = perennial.Definitions()
 """
 
 
@@ -26,7 +26,7 @@ def _check(folder: pathlib.Path, *, seconds: float) -> subprocess.CompletedProce
     """Runs the command on a module whose thread works for `seconds`. A process that does not end fails the test."""
     (folder / 'left_a_thread.py').write_text(_MODULE.format(seconds=seconds), encoding='utf-8')
     return subprocess.run(
-        [sys.executable, '-m', 'horsies.core.cli', 'check', 'left_a_thread:definitions'],
+        [sys.executable, '-m', 'perennial.core.cli', 'check', 'left_a_thread:definitions'],
         cwd=folder,
         env={**os.environ, 'PYTHONPATH': str(_PY_ROOT)},
         capture_output=True,

@@ -1,5 +1,5 @@
 //! The public lifecycle events of the core worker: one Rust type per event,
-//! their wire form, and the data that `horsies-codegen` renders into the
+//! their wire form, and the data that `perennial-codegen` renders into the
 //! types and the decoder of each client.
 //!
 //! Rules of the contract:
@@ -76,7 +76,7 @@ pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
 /// closed types that the fields hold.
 pub const EVENT_CONTRACT_VERSION: u32 = 29;
 
-/// The event contract, as `horsies-codegen` renders it.
+/// The event contract, as `perennial-codegen` renders it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventContract {
     pub version: u32,

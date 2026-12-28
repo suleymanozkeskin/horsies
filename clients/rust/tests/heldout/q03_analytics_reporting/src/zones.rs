@@ -1,4 +1,4 @@
-//! Time zone text and local calendar dates: chrono-tz names and chrono local dates. No horsies name.
+//! Time zone text and local calendar dates: chrono-tz names and chrono local dates. No Perennial name.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;

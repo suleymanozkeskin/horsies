@@ -2,10 +2,10 @@
 //! interfaces, encoders, decoders, and the `OPERATIONS` metadata table
 //! generated directly from `OPERATION_SCHEMAS`.
 
-use horsies_core::catalog::CodeEnum;
-use horsies_core::operations::list::OPERATION_SCHEMAS;
-use horsies_core::operations::wire::schema::{OperationSchema, WireEntry};
-use horsies_core::operations::wire::ReachedFrom;
+use perennial_core::catalog::CodeEnum;
+use perennial_core::operations::list::OPERATION_SCHEMAS;
+use perennial_core::operations::wire::schema::{OperationSchema, WireEntry};
+use perennial_core::operations::wire::ReachedFrom;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{

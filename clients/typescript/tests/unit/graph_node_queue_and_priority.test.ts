@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, HorsiesDefect, implement, ok, Queue } from "../../horsies/src/index.ts";
-import type { GraphBuilder, GraphEnd } from "../../horsies/src/index.ts";
-import { buildGraphBlueprintJson } from "../../horsies/src/engine/graph.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, PerennialDefect, implement, ok, Queue } from "../../perennial/src/index.ts";
+import type { GraphBuilder, GraphEnd } from "../../perennial/src/index.ts";
+import { buildGraphBlueprintJson } from "../../perennial/src/engine/graph.ts";
 
 const step = defineTask({ name: "node_step", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10) });
 
@@ -102,7 +102,7 @@ test("a build outside check raises for a priority that the blueprint cannot carr
 
           return g.end({ output: a, completesWhen: AllOf([a]) });
         }),
-      (thrown) => thrown instanceof HorsiesDefect,
+      (thrown) => thrown instanceof PerennialDefect,
     );
   }
 });

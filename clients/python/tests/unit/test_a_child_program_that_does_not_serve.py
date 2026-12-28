@@ -10,8 +10,8 @@ from typing import NoReturn
 
 import pytest
 
-import horsies._core as _core
-from horsies.core.worker import child_entry, child_launch
+import perennial._core as _core
+from perennial.core.worker import child_entry, child_launch
 
 _SOCKET_FD = 9
 

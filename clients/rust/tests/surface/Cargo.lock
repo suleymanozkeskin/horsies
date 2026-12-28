@@ -653,105 +653,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "horsies"
-version = "0.9.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "horsies-core",
- "horsies-derive",
- "opentelemetry",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "horsies-core"
-version = "0.9.0"
-dependencies = [
- "async-stream",
- "async-trait",
- "axum",
- "bytes",
- "chrono",
- "chrono-tz",
- "deadpool",
- "deadpool-postgres",
- "form_urlencoded",
- "futures-core",
- "gethostname",
- "horsies-core-derive",
- "http",
- "hyper",
- "hyper-util",
- "include_dir",
- "itoa",
- "libc",
- "log",
- "memchr",
- "mime_guess",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "owo-colors",
- "percent-encoding",
- "rand 0.10.4",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "serde_plain",
- "sha2 0.10.9",
- "sysinfo",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "tokio-util",
- "toml",
- "tower",
- "tracing",
- "uuid",
- "whoami",
- "zmij",
-]
-
-[[package]]
-name = "horsies-core-derive"
-version = "0.9.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "horsies-derive"
-version = "0.9.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "horsies-surface-tests"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "horsies",
- "proc-macro2",
- "serde",
- "serde_json",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1406,6 +1307,105 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "perennial-core"
+version = "0.9.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "bytes",
+ "chrono",
+ "chrono-tz",
+ "deadpool",
+ "deadpool-postgres",
+ "form_urlencoded",
+ "futures-core",
+ "gethostname",
+ "http",
+ "hyper",
+ "hyper-util",
+ "include_dir",
+ "itoa",
+ "libc",
+ "log",
+ "memchr",
+ "mime_guess",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "owo-colors",
+ "percent-encoding",
+ "perennial-core-derive",
+ "rand 0.10.4",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_plain",
+ "sha2 0.10.9",
+ "sysinfo",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tracing",
+ "uuid",
+ "whoami",
+ "zmij",
+]
+
+[[package]]
+name = "perennial-core-derive"
+version = "0.9.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "perennial-derive"
+version = "0.9.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "perennial-engine"
+version = "0.9.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "opentelemetry",
+ "perennial-core",
+ "perennial-derive",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "perennial-surface-tests"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "perennial-engine",
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "phf"

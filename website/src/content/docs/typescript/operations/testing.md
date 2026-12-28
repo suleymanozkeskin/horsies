@@ -11,10 +11,10 @@ tags: [typescript, testing, TestRuntime, clock, fault injection, withBody]
 
 ## Create a Runtime
 
-`TestRuntime.create(definitions, { url, wakeUpCrashLimit, giveUpAfter })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3. `giveUpAfter` is a `Duration` of 0 or more. It says how long the calls of the app repeat a lost or failed database call, as the option of `Horsies.create` does. Zero is one try. The default is 5 seconds.
+`TestRuntime.create(definitions, { url, wakeUpCrashLimit, giveUpAfter })` makes a fresh Perennial schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3. `giveUpAfter` is a `Duration` of 0 or more. It says how long the calls of the app repeat a lost or failed database call, as the option of `Perennial.create` does. Zero is one try. The default is 5 seconds.
 
 - The database must exist and must hold no production schema (`TEST_DATABASE_IS_PRODUCTION`). Another live runtime must not hold it (`TEST_DATABASE_IN_USE`).
-- `runtime.app` is a `Horsies` app. Use it as in production: `send`, `start`, `wait`, `signal`.
+- `runtime.app` is a `Perennial` app. Use it as in production: `send`, `start`, `wait`, `signal`.
 - `runtime.close()` drops the test schema and closes the connections. `await using runtime = ...` closes it at the end of the block.
 
 ## A Test with a Retry, a Sleep, a Crash and a Lost Reply
@@ -39,7 +39,7 @@ import {
   Retry,
   type TaskResult,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const GatewayDown = defineError("GATEWAY_DOWN");
 
@@ -90,7 +90,7 @@ export const definitions = Definitions({ tasks: [chargeCardBody], workflows: [se
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Duration, err, ok, TestRuntime } from "horsies";
+import { Duration, err, ok, TestRuntime } from "perennial-engine";
 import { chargeCard, definitions, GatewayDown, settleOrder } from "./definitions.ts";
 
 const TEST_DATABASE_URL = process.env["TEST_DATABASE_URL"] ?? "";
@@ -143,7 +143,7 @@ test("a durable function retries a charge after a gateway outage and settles aft
 Run it against a test database:
 
 ```bash
-export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies_test
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial_test
 bun test settle.test.ts
 ```
 
@@ -179,13 +179,13 @@ A jump over more than one due time is an outage of the fleet: nothing ran betwee
 
 The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_WAKE_UP`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `AFTER_RECORDED_CALL_COMMIT` (a call of a durable body on another run), `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_SEGMENT_COMMIT` (a durable run moved to its next segment), `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
 
-A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime throws a `HorsiesDefect` that names the fault. Such a test would pass and prove nothing. Close the runtime with `await using`: when the test itself failed first, JavaScript then gives a `SuppressedError` with both errors. A `close()` in a `finally` block hides the error of the test.
+A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime throws a `PerennialDefect` that names the fault. Such a test would pass and prove nothing. Close the runtime with `await using`: when the test itself failed first, JavaScript then gives a `SuppressedError` with both errors. A `close()` in a `finally` block hides the error of the test.
 
 `loseNextReply` names a call such as `"SEND"`, `"START"` or `"SIGNAL"`. The calls `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose. Naming one is a defect.
 
 ## What a Test Run Covers
 
-- A test runtime runs bodies in the process of the test, not in a child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
+- A test runtime runs bodies in the process of the test, not in a child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/perennial/typescript/workers/thread-seats/).
 - A graph and a durable function run through their real engine. `clock.advance` is the way to pass a sleep, a deadline or a retry delay.
 - A test that sleeps for real time is a bug. Move the clock instead.
 

@@ -32,23 +32,23 @@ else:
 
 _BUILD_AN_APP = """
 from datetime import timedelta
-import horsies
+import perennial
 
-@horsies.task(
+@perennial.task(
     'pt_echo',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=5),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def echo(attempt: horsies.AsyncAttempt, value: str) -> horsies.TaskResult[str]:
-    return horsies.Ok(value)
+async def echo(attempt: perennial.AsyncAttempt, value: str) -> perennial.TaskResult[str]:
+    return perennial.Ok(value)
 
-created = horsies.AsyncHorsies.create(
-    horsies.Definitions(tasks=(echo,)), database=horsies.Database(url='postgresql://u@127.0.0.1:55433/never_used')
+created = perennial.AsyncPerennial.create(
+    perennial.Definitions(tasks=(echo,)), database=perennial.Database(url='postgresql://u@127.0.0.1:55433/never_used')
 )
-assert isinstance(created, horsies.Ok), created
+assert isinstance(created, perennial.Ok), created
 """
 
 _PRINT_OPENTELEMETRY_MODULES = "print('MODULES=' + ','.join(sorted(m for m in sys.modules if m.startswith('opentelemetry'))))"
@@ -67,7 +67,7 @@ def _run(code: str) -> str:
 
 
 @pytest.mark.parametrize('blocked', [False, True], ids=['extra_installed', 'extra_not_installed'])
-def test_horsies_imports_and_builds_an_app_with_no_tracing_setting_and_loads_no_opentelemetry_module(
+def test_perennial_imports_and_builds_an_app_with_no_tracing_setting_and_loads_no_opentelemetry_module(
     blocked: bool,
 ) -> None:
     code = ('import sys\n' + _BLOCK_OPENTELEMETRY if blocked else 'import sys\n') + _BUILD_AN_APP + _PRINT_OPENTELEMETRY_MODULES
@@ -93,8 +93,8 @@ _SEND_AGAIN_AND_AGAIN = """
 import asyncio
 import json
 import uuid
-from horsies._app_calls import AsyncNoWaitApp
-from horsies._blocking_calls import NoWaitApp
+from perennial._app_calls import AsyncNoWaitApp
+from perennial._blocking_calls import NoWaitApp
 
 REPLY = (
     True,
@@ -112,10 +112,10 @@ class _Wire:
         return REPLY
 
 async def send_async():
-    assert isinstance(await AsyncNoWaitApp(_Wire()).send(echo, 'a'), horsies.Sent)
+    assert isinstance(await AsyncNoWaitApp(_Wire()).send(echo, 'a'), perennial.Sent)
 
 def send_blocking():
-    assert isinstance(NoWaitApp(_Wire()).send(echo, 'a'), horsies.Sent)
+    assert isinstance(NoWaitApp(_Wire()).send(echo, 'a'), perennial.Sent)
 
 send_blocking()
 print('FIRST=' + str(len(_Counter.searched)))

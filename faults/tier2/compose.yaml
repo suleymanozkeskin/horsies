@@ -1,6 +1,6 @@
 # Tier 2 rows for the redesigned worker/API (oc-6).
 # Standalone topology so the shared compose.yaml stays untouched. Private network only.
-name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+name: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier2}
 
 # Each PostgreSQL service sets PGDATA: the volumes, the tmpfs, the entrypoint scripts and the data-full row use
 # /var/lib/postgresql/data, and the default of the PostgreSQL 18 image is another folder.
@@ -13,9 +13,9 @@ services:
       - /etc/tier2-postgres/primary-entrypoint.sh
     environment:
       PGDATA: /var/lib/postgresql/data
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
       FAULT_SHARED_DIR: /fault-shared
     command:
       - postgres
@@ -40,7 +40,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -71,16 +71,16 @@ services:
     build:
       context: ./postgres
       dockerfile: Dockerfile.faketime
-    image: horsies-fault-tier2-faketime-oc6:local
+    image: perennial-fault-tier2-faketime-oc6:local
     restart: "no"
     entrypoint:
       - bash
       - /etc/tier2-postgres/standby-faketime-entrypoint.sh
     environment:
       PGDATA: /var/lib/postgresql/data
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
       FAULT_SHARED_DIR: /fault-shared
       FAKETIME_TIMESTAMP_FILE: /fault-shared/l43_standby_faketime.rc
       TIER2_REPL_HOST: toxiproxy
@@ -106,7 +106,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 60
@@ -130,9 +130,9 @@ services:
       - /etc/tier2-postgres/wal-loop-entrypoint.sh
     environment:
       PGDATA: /var/lib/postgresql/data
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
       POSTGRES_INITDB_ARGS: --waldir=/pg_wal --wal-segsize=1
     command:
       - postgres
@@ -145,7 +145,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -163,9 +163,9 @@ services:
     restart: "no"
     environment:
       PGDATA: /var/lib/postgresql/data
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
     command:
       - postgres
       - -c
@@ -177,7 +177,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -192,16 +192,16 @@ services:
     build:
       context: ./postgres
       dockerfile: Dockerfile.faketime
-    image: horsies-fault-tier2-faketime-oc6:local
+    image: perennial-fault-tier2-faketime-oc6:local
     restart: "no"
     entrypoint:
       - bash
       - /etc/tier2-postgres/faketime-entrypoint.sh
     environment:
       PGDATA: /var/lib/postgresql/data
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
+      POSTGRES_USER: perennial
+      POSTGRES_PASSWORD: perennial
+      POSTGRES_DB: perennial_faults
       FAULT_SHARED_DIR: /fault-shared
       FAKETIME_TIMESTAMP_FILE: /fault-shared/l19_faketime.rc
     command:
@@ -215,7 +215,7 @@ services:
       - -c
       - log_min_messages=warning
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -231,14 +231,14 @@ services:
     build:
       context: ..
       dockerfile: tier2/Dockerfile.oc6
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_writer
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_ext_writer
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -247,19 +247,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.instance:worker_app"
     networks:
       - fault_net
 
   worker-l12:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_worker_l12
-      FAULT_SESSION_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_worker_l12_session
-      FAULT_DIRECT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_ext_l12
+      FAULT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/perennial_faults?application_name=fault_worker_l12
+      FAULT_SESSION_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/perennial_faults?application_name=fault_worker_l12_session
+      FAULT_DIRECT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/perennial_faults?application_name=fault_ext_l12
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -268,19 +268,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.instance:worker_app"
     networks:
       - fault_net
 
   reaper:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15437/horsies_faults?application_name=fault_reaper
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15438/horsies_faults?application_name=fault_reaper_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_reaper
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15437/perennial_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15438/perennial_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_ext_reaper
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -289,19 +289,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:reaper_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.instance:reaper_app"
     networks:
       - fault_net
 
   scheduler-l19:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l19_scheduler
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l19_scheduler_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_l19_scheduler
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l19_scheduler_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l19_scheduler_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -310,19 +310,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:scheduler_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.instance:scheduler_app"
     networks:
       - fault_net
 
   worker-partition:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_writer
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_ext_writer
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -331,19 +331,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.partition_instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.partition_instance:worker_app"
     networks:
       - fault_net
 
   reaper-partition:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15437/horsies_faults?application_name=fault_reaper
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15438/horsies_faults?application_name=fault_reaper_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_reaper
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15437/perennial_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15438/perennial_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_ext_reaper
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -352,19 +352,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.partition_instance:reaper_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.partition_instance:reaper_app"
     networks:
       - fault_net
 
   scheduler-partition:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_partition_scheduler
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_partition_scheduler_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_partition_scheduler_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15432/perennial_faults?application_name=fault_partition_scheduler
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_partition_scheduler_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_partition_scheduler_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -373,7 +373,7 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.partition_instance:scheduler_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.partition_instance:scheduler_app"
     networks:
       - fault_net
 
@@ -384,7 +384,7 @@ services:
       - ./pgbouncer/pgbouncer-l41.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -398,7 +398,7 @@ services:
       - ./pgbouncer/pgbouncer-peer-1.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -412,7 +412,7 @@ services:
       - ./pgbouncer/pgbouncer-peer-2.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -426,7 +426,7 @@ services:
       - ./pgbouncer/pgbouncer-nopeer-1.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -440,7 +440,7 @@ services:
       - ./pgbouncer/pgbouncer-nopeer-2.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -454,7 +454,7 @@ services:
       - ./pgbouncer/pgbouncer-l49.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U perennial -d perennial_faults"]
       interval: 1s
       timeout: 3s
       retries: 30
@@ -462,7 +462,7 @@ services:
       - fault_net
 
   l49-wire-tap:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     restart: "no"
     command:
       - python
@@ -478,15 +478,15 @@ services:
       - fault_net
 
   worker-l49-1:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w1
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w1
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l49_w1_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l49_w1_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
       FAULT_METRICS_PORT: "9101"
@@ -497,20 +497,20 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-2:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w2
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w2_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w2_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w2
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l49_w2_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l49_w2_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
       FAULT_METRICS_PORT: "9101"
@@ -521,20 +521,20 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-3:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w3
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w3_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w3_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w3
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l49_w3_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l49_w3_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
       FAULT_METRICS_PORT: "9101"
@@ -545,20 +545,20 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-4:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w4
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w4_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w4_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w4
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l49_w4_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l49_w4_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
       FAULT_METRICS_PORT: "9101"
@@ -569,22 +569,22 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   # The worker of row L49-above-budget. Its app reads the byte bounds from the core sources.
   worker-l49-above-budget:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
       FAULT_L49_ABOVE_BUDGET: "1"
-      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_above_budget
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_above_budget_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_above_budget_direct
+      FAULT_DB_URL: postgresql://perennial:perennial@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_above_budget
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_l49_above_budget_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_l49_above_budget_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
       FAULT_METRICS_PORT: "9101"
@@ -595,19 +595,19 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l41:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@pgbouncer-l41:6432/horsies_faults?sslmode=disable&application_name=fault_l41_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_l41_worker_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_l41_ext
+      FAULT_DB_URL: postgresql://perennial:perennial@pgbouncer-l41:6432/perennial_faults?sslmode=disable&application_name=fault_l41_worker
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@pg-primary:5432/perennial_faults?application_name=fault_l41_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@pg-primary:5432/perennial_faults?application_name=fault_l41_ext
       FAULT_SHARED_DIR: /fault-shared
       FAULT_METRICS_PORT: "9101"
       FAULT_METRICS_PROXY_PORT: "9100"
@@ -616,28 +616,28 @@ services:
     command:
       - sh
       - -c
-      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
+      - "python -m faults.tier1.app.metrics_proxy & exec perennial worker faults.tier2.app.instance:worker_app"
     networks:
       - fault_net
 
   runner:
-    image: horsies-fault-tier2-oc6:local
+    image: perennial-fault-tier2-oc6:local
     restart: "no"
     environment:
       # The same default as `name` at the top: the runner looks for the containers of that project.
-      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier2}
       FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}
       FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner_direct
-      FAULT_PRIMARY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_primary_admin
-      FAULT_STANDBY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-standby:5432/horsies_faults?application_name=fault_standby_admin
-      FAULT_FAKETIME_DIRECT_DB_URL: postgresql://horsies:horsies@pg-faketime:5432/horsies_faults?application_name=fault_faketime_admin
-      FAULT_WAL_DIRECT_DB_URL: postgresql://horsies:horsies@pg-wal:5432/horsies_faults?application_name=fault_wal_admin
-      FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
+      FAULT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_runner
+      FAULT_SESSION_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_runner_session
+      FAULT_DIRECT_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_runner_direct
+      FAULT_PRIMARY_DIRECT_DB_URL: postgresql://perennial:perennial@pg-primary:5432/perennial_faults?application_name=fault_primary_admin
+      FAULT_STANDBY_DIRECT_DB_URL: postgresql://perennial:perennial@pg-standby:5432/perennial_faults?application_name=fault_standby_admin
+      FAULT_FAKETIME_DIRECT_DB_URL: postgresql://perennial:perennial@pg-faketime:5432/perennial_faults?application_name=fault_faketime_admin
+      FAULT_WAL_DIRECT_DB_URL: postgresql://perennial:perennial@pg-wal:5432/perennial_faults?application_name=fault_wal_admin
+      FAULT_PRODUCER_PROXY_DB_URL: postgresql://perennial:perennial@toxiproxy:15433/perennial_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_WORKER_METRICS_URL: http://worker:9100
       FAULT_REAPER_METRICS_URL: http://reaper:9100

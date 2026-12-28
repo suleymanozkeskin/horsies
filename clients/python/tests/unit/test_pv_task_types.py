@@ -16,9 +16,9 @@ from typing import Annotated, Any, Generic, Literal, Optional, TypeVar, Union
 import pydantic
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.flow_support import FlowError, Num
 
 SECONDS = timedelta(seconds=1)
@@ -81,40 +81,40 @@ class VariantB(pydantic.BaseModel):
     y: str
 
 
-def _input_task(input_type: object) -> horsies.AnyTask:  # SAFETY: `input_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
-    async def body(attempt: horsies.AsyncAttempt, value: object) -> horsies.TaskResult[int, FlowError]:
+def _input_task(input_type: object) -> perennial.AnyTask:  # SAFETY: `input_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
+    async def body(attempt: perennial.AsyncAttempt, value: object) -> perennial.TaskResult[int, FlowError]:
         _ = (attempt, value)
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
-    body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': input_type, 'return': horsies.TaskResult[int, FlowError]}
-    return horsies.task(
+    body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': input_type, 'return': perennial.TaskResult[int, FlowError]}
+    return perennial.task(
         'pv_types',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=5 * SECONDS,
         cancel_grace=SECONDS,
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(7),
     )(body)
 
 
-def _result_task(result_type: object) -> horsies.AnyTask:  # SAFETY: `result_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+def _result_task(result_type: object) -> perennial.AnyTask:  # SAFETY: `result_type` is a Python type expression, which the standard library has no type for; the test writes it into the annotations of the body
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
         _ = (attempt, value)
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
-    body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': Num, 'return': result_type}
-    return horsies.task(
+    body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': Num, 'return': result_type}
+    return perennial.task(
         'pv_results',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=5 * SECONDS,
         cancel_grace=SECONDS,
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(7),
     )(body)
 
 
-def _created(task: horsies.AnyTask) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
-    return horsies.AsyncHorsies.create(horsies.Definitions(tasks=(task,)), database=horsies.Database(url=URL))
+def _created(task: perennial.AnyTask) -> perennial.Ok[perennial.AsyncPerennial] | perennial.Err[perennial.InvalidConfig]:
+    return perennial.AsyncPerennial.create(perennial.Definitions(tasks=(task,)), database=perennial.Database(url=URL))
 
 
 _ACCEPTED_INPUTS: list[Any] = [
@@ -152,7 +152,7 @@ _ACCEPTED_INPUTS: list[Any] = [
 @pytest.mark.parametrize('input_type', _ACCEPTED_INPUTS)
 def test_an_input_type_that_crosses_the_wire_is_accepted(input_type: object) -> None:  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
     created = _created(_input_task(input_type))
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
 
 
 _REFUSED_INPUTS: list[Any] = [
@@ -173,54 +173,54 @@ def test_an_input_type_that_cannot_cross_the_wire_is_refused_naming_the_task_the
     input_type: object, phrase: str  # SAFETY: the parametrized cases are Python type expressions, which the standard library has no type for
 ) -> None:
     created = _created(_input_task(input_type))
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     (problem,) = created.error.problems
-    assert problem.code is horsies.CheckProblemCode.TYPE_CANNOT_CROSS_WIRE
+    assert problem.code is perennial.CheckProblemCode.TYPE_CANNOT_CROSS_WIRE
     assert problem.subject.text == 'task pv_types'
     assert problem.detail.startswith('task pv_types.input: ') and phrase in problem.detail, problem.detail
 
 
 def test_a_task_that_returns_a_result_of_a_model_and_of_a_list_is_accepted() -> None:
-    assert isinstance(_created(_result_task(horsies.TaskResult[Model, FlowError])), horsies.Ok)
-    assert isinstance(_created(_result_task(horsies.TaskResult[list[int], FlowError])), horsies.Ok)
+    assert isinstance(_created(_result_task(perennial.TaskResult[Model, FlowError])), perennial.Ok)
+    assert isinstance(_created(_result_task(perennial.TaskResult[list[int], FlowError])), perennial.Ok)
 
 
 def test_a_task_whose_input_is_the_outcome_of_an_upstream_node_is_accepted() -> None:
-    assert isinstance(_created(_input_task(horsies.sets.NodeOutcome[Model, FlowError])), horsies.Ok)
+    assert isinstance(_created(_input_task(perennial.sets.NodeOutcome[Model, FlowError])), perennial.Ok)
 
 
 # --- the bounds of a retry policy ----------------------------------------------------------------------------------
 
 
-def _retrying_task(retry: horsies.Retry) -> horsies.AnyTask:
-    @horsies.task(
+def _retrying_task(retry: perennial.Retry) -> perennial.AnyTask:
+    @perennial.task(
         'pv_retry',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=5 * SECONDS,
         cancel_grace=SECONDS,
         retry=retry,
-        retention=horsies.Retention.days(7),
+        retention=perennial.Retention.days(7),
     )
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, FlowError]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return body
 
 
 @pytest.mark.parametrize('attempts', [2, 32_767])
 def test_a_retry_policy_of_the_least_and_the_greatest_number_of_attempts_is_accepted(attempts: int) -> None:
-    retry = horsies.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))
-    assert isinstance(_created(_retrying_task(retry)), horsies.Ok)
+    retry = perennial.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))
+    assert isinstance(_created(_retrying_task(retry)), perennial.Ok)
 
 
 @pytest.mark.parametrize('attempts', [32_768, 40_000, 1, 0, -5])
 def test_a_retry_policy_outside_2_to_32767_attempts_is_refused_at_create(attempts: int) -> None:
     """The core refuses the count as declared, once (`VALUE_OUT_OF_BOUND`): the client passes it as given, never
     coerced to a count of retries that the core would accept."""
-    retry = horsies.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))
+    retry = perennial.Retry.fixed(max_attempts=attempts, delay=SECONDS, on=(FlowError,))
     created = _created(_retrying_task(retry))
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     problems = [(problem.code, problem.subject.text) for problem in created.error.problems]
-    assert problems == [(horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'task pv_retry')], problems
+    assert problems == [(perennial.CheckProblemCode.VALUE_OUT_OF_BOUND, 'task pv_retry')], problems
     assert created.error.problems[0].detail == f'`max_attempts` is {attempts}; the bound is 2..=32767'

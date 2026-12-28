@@ -6,13 +6,13 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { checkChildMode } from "../../horsies/src/engine/child_host.ts";
+import { getAddon, unwrapSync } from "../../perennial/src/engine/bridge.ts";
+import { checkChildMode } from "../../perennial/src/engine/child_host.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
-const BIN_PATH = path.join(TS_ROOT, "horsies/src/tools/bin.ts");
-const HORSIES_INDEX_URL = path.join(TS_ROOT, "horsies/src/index.ts");
+const BIN_PATH = path.join(TS_ROOT, "perennial/src/tools/bin.ts");
+const PERENNIAL_INDEX_URL = path.join(TS_ROOT, "perennial/src/index.ts");
 
 function runCli(args: readonly string[]): {
   readonly status: number | null;
@@ -33,14 +33,14 @@ function runCli(args: readonly string[]): {
 }
 
 describe("checkChildMode argv classification", () => {
-  it("returns WORKER when --horsies-child flag is absent", () => {
+  it("returns WORKER when --perennial-child flag is absent", () => {
     const res = checkChildMode(["node", "app.ts", "--port", "8080"]);
 
     assert.deepEqual(res, { mode: "WORKER" });
   });
 
-  it("returns CHILD with socketFd and workerPid for valid --horsies-child argv", () => {
-    const res = checkChildMode(["node", "--horsies-child", "7", "4242"]);
+  it("returns CHILD with socketFd and workerPid for valid --perennial-child argv", () => {
+    const res = checkChildMode(["node", "--perennial-child", "7", "4242"]);
 
     assert.equal(res.mode, "CHILD");
     assert.equal(res.socketFd, 7);
@@ -48,28 +48,28 @@ describe("checkChildMode argv classification", () => {
     assert.equal(res.error, undefined);
   });
 
-  it("returns BAD_ARGUMENTS when --horsies-child arguments are missing, non-numeric, or extra", () => {
-    const missing = checkChildMode(["node", "--horsies-child"]);
+  it("returns BAD_ARGUMENTS when --perennial-child arguments are missing, non-numeric, or extra", () => {
+    const missing = checkChildMode(["node", "--perennial-child"]);
 
     assert.equal(missing.mode, "BAD_ARGUMENTS");
     assert.ok(missing.error !== undefined && missing.error.length > 0);
 
-    const missingPid = checkChildMode(["node", "--horsies-child", "7"]);
+    const missingPid = checkChildMode(["node", "--perennial-child", "7"]);
 
     assert.equal(missingPid.mode, "BAD_ARGUMENTS");
     assert.ok(missingPid.error !== undefined);
 
-    const badFd = checkChildMode(["node", "--horsies-child", "abc", "4242"]);
+    const badFd = checkChildMode(["node", "--perennial-child", "abc", "4242"]);
 
     assert.equal(badFd.mode, "BAD_ARGUMENTS");
     assert.ok(badFd.error !== undefined);
 
-    const badPid = checkChildMode(["node", "--horsies-child", "7", "xyz"]);
+    const badPid = checkChildMode(["node", "--perennial-child", "7", "xyz"]);
 
     assert.equal(badPid.mode, "BAD_ARGUMENTS");
     assert.ok(badPid.error !== undefined);
 
-    const extra = checkChildMode(["node", "--horsies-child", "7", "4242", "extra"]);
+    const extra = checkChildMode(["node", "--perennial-child", "7", "4242", "extra"]);
 
     assert.equal(extra.mode, "BAD_ARGUMENTS");
     assert.ok(extra.error !== undefined);
@@ -119,9 +119,9 @@ describe("native addon exports and pure helpers", () => {
   });
 });
 
-describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
+describe("CLI perennial/src/tools/bin.ts subprocess execution", () => {
   it("prints usage and exits 0 on --help and -h, and exits 64 on no command, without loading the native addon", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-no-addon-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-no-addon-"));
 
     try {
       const hook = path.join(tmpDir, typeof Bun !== "undefined" ? "forbid-addon.ts" : "forbid-addon.cjs");
@@ -133,7 +133,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
               "Bun.plugin({",
               "  name: 'forbid-native-addon',",
               "  setup(build) {",
-              "    build.onResolve({ filter: /(load\\.ts$|child_host\\.ts$|check-exit\\.ts$|\\.node$|@horsies\\/native-)/ }, (args) => {",
+              "    build.onResolve({ filter: /(load\\.ts$|child_host\\.ts$|check-exit\\.ts$|\\.node$|@perennial\\/native-)/ }, (args) => {",
               "      throw new Error('native addon load forbidden: ' + args.path);",
               "    });",
               "  },",
@@ -145,7 +145,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
               "const origLoad = Module._load;",
               "Module._load = function (request, parent, isMain) {",
               "  const text = String(request);",
-              "  if (text.endsWith('.node') || text.includes('@horsies/native-')) {",
+              "  if (text.endsWith('.node') || text.includes('perennial-engine-')) {",
               "    throw new Error('native addon load forbidden: ' + text);",
               "  }",
               "  return origLoad.apply(this, arguments);",
@@ -193,7 +193,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
   });
 
   it("exits 70 (WORKER_DEFECT, EX_SOFTWARE of sysexits.h) when serve throws, and writes the defect", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-defect-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-defect-"));
 
     try {
       const module = path.join(tmpDir, "app.ts");
@@ -201,8 +201,8 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       writeFileSync(
         module,
         [
-          `import { Definitions, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-          `const created = Horsies.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
+          `import { Definitions, Perennial } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
+          `const created = Perennial.create(Definitions({}), { database: { url: "postgresql://nobody@127.0.0.1:1/none" } });`,
           `if (created.kind !== "OK") { throw new Error("create"); }`,
           `export const app = created.value;`,
           `Object.defineProperty(app, "serve", { value: async () => { throw new Error("planned end of a service loop"); } });`,
@@ -220,7 +220,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
   });
 
   it("exits 64 on a second module path and on an unknown command, and imports no module", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-words-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-words-"));
 
     try {
       const first = path.join(tmpDir, "first.ts");
@@ -230,10 +230,10 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       writeFileSync(second, 'process.stdout.write("imported");\n', "utf8");
 
       for (const [args, named] of [
-        [["check", first, second], `horsies check: unexpected argument ${second}`],
-        [["check", first, "--live", second], `horsies check: unexpected argument ${second}`],
-        [["worker", first, second], `horsies worker: unexpected argument ${second}`],
-        [["bogus", first], "horsies: unknown command bogus"],
+        [["check", first, second], `perennial check: unexpected argument ${second}`],
+        [["check", first, "--live", second], `perennial check: unexpected argument ${second}`],
+        [["worker", first, second], `perennial worker: unexpected argument ${second}`],
+        [["bogus", first], "perennial: unknown command bogus"],
       ] as const) {
         const refused = runCli(args);
 
@@ -247,7 +247,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
   });
 
   it("exits 0 on `check` for a valid definitions module, 8 for invalid definitions, and 6 if the export is missing (the table of the Python command)", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-test-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-test-"));
 
     try {
       const validMod = path.join(tmpDir, "valid_defs.ts");
@@ -257,7 +257,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       writeFileSync(
         validMod,
         [
-          `import { defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const q = Queue("default", { priority: 1 });`,
           `const t = defineTask({`,
           `  name: "cli_ok_task",`,
@@ -279,7 +279,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       writeFileSync(
         invalidMod,
         [
-          `import { defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const q = Queue("default", { priority: 1 });`,
           `const t = defineTask({`,
           `  name: "",`,
@@ -326,14 +326,14 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       const noAppRes = runCli(["worker", validMod]);
 
       assert.equal(noAppRes.status, 2, noAppRes.stderr);
-      assert.match(noAppRes.stderr, /no Horsies 'app' export found/);
+      assert.match(noAppRes.stderr, /no Perennial 'app' export found/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
   it("exits 70 when an error stops a check or a worker: no status of a check that ran, and none of a refused worker", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-crash-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-crash-"));
 
     try {
       const modulePath = path.join(tmpDir, "crash.ts");
@@ -362,16 +362,16 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
   });
 
   it("reads the definitions of the app on `check`, and names an export that the worker does not serve", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-check-app-"));
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "perennial-cli-check-app-"));
 
     /** A module whose app serves two tasks; `one` is a value of `Definitions` with one task. */
     const moduleOf = (exported: readonly string[]): string =>
       [
-        `import { defineTask, Definitions, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+        `import { defineTask, Definitions, Duration, h, Perennial, implement, ok, Retention } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
         `const bodyOf = (name) => implement(defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(7) }), async () => ok(null));`,
         `const one = Definitions({ tasks: [bodyOf("first")] });`,
         `const two = Definitions({ tasks: [bodyOf("first"), bodyOf("second")] });`,
-        `const created = Horsies.create(two, { database: { url: "postgresql://user@127.0.0.1:1/none" } });`,
+        `const created = Perennial.create(two, { database: { url: "postgresql://user@127.0.0.1:1/none" } });`,
         `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
         ...exported,
         "",
@@ -386,7 +386,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
         return runCli(["check", modulePath]);
       };
 
-      const notServed = /^horsies check: the export 'definitions' of .*other_definitions\.ts is not the value that its app was created with\. /mu;
+      const notServed = /^perennial check: the export 'definitions' of .*other_definitions\.ts is not the value that its app was created with\. /mu;
       const other = checkOf("other_definitions", [`export const definitions = one;`, `export const app = created.value;`]);
 
       assert.equal(other.status, 0, other.stderr);

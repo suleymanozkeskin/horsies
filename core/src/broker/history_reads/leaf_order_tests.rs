@@ -28,7 +28,7 @@ use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerO
 async fn leaf_of(client: &Client, table: &str, class: i16, run: Uuid) -> String {
     client
         .query_one(
-            "SELECT horsies.horsies_task_fact_leaf_name($1, $2, $3)",
+            "SELECT perennial.perennial_task_fact_leaf_name($1, $2, $3)",
             &[&table, &class, &run],
         )
         .await
@@ -86,13 +86,13 @@ async fn the_end_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_thei
     h.finish_running_attempt(&step, done, None).await;
     let (task_run, class) = (step.claimed.task_run_id, step.claimed.retention_class_id);
     let watcher = h.db.connect().await;
-    let runs_leaf = leaf_of(&watcher, "horsies_task_runs", class, task_run).await;
-    let ends_leaf = leaf_of(&watcher, "horsies_task_run_ends", class, task_run).await;
+    let runs_leaf = leaf_of(&watcher, "perennial_task_runs", class, task_run).await;
+    let ends_leaf = leaf_of(&watcher, "perennial_task_run_ends", class, task_run).await;
 
     let dropper = h.db.connect().await;
     dropper
         .batch_execute(&format!(
-            "BEGIN; LOCK TABLE horsies.\"{runs_leaf}\" IN ACCESS EXCLUSIVE MODE"
+            "BEGIN; LOCK TABLE perennial.\"{runs_leaf}\" IN ACCESS EXCLUSIVE MODE"
         ))
         .await
         .expect("the drop holds the runs leaf");
@@ -108,7 +108,7 @@ async fn the_end_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_thei
         wait_for_a_lock_wait_on(&watcher, &runs_leaf).await;
         let locked = dropper
             .batch_execute(&format!(
-                "LOCK TABLE horsies.\"{ends_leaf}\" IN ACCESS EXCLUSIVE MODE"
+                "LOCK TABLE perennial.\"{ends_leaf}\" IN ACCESS EXCLUSIVE MODE"
             ))
             .await;
         // The drop ends by itself; the read waits for its locks until then.
@@ -138,12 +138,12 @@ async fn the_output_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_t
     let mut h = GraphTestHarness::default_harness().await;
     let (task_run, class) = ended_step_run(&mut h).await;
     let watcher = h.db.connect().await;
-    let ends_leaf = leaf_of(&watcher, "horsies_task_run_ends", class, task_run).await;
-    let output_leaf = leaf_of(&watcher, "horsies_task_run_output", class, task_run).await;
+    let ends_leaf = leaf_of(&watcher, "perennial_task_run_ends", class, task_run).await;
+    let output_leaf = leaf_of(&watcher, "perennial_task_run_output", class, task_run).await;
     let dropper = h.db.connect().await;
     dropper
         .batch_execute(&format!(
-            "BEGIN; LOCK TABLE horsies.\"{ends_leaf}\" IN ACCESS EXCLUSIVE MODE"
+            "BEGIN; LOCK TABLE perennial.\"{ends_leaf}\" IN ACCESS EXCLUSIVE MODE"
         ))
         .await
         .expect("the drop holds the ends leaf");
@@ -153,7 +153,7 @@ async fn the_output_read_takes_the_leaves_of_a_run_in_the_order_of_the_drop_of_t
         wait_for_a_lock_wait_on(&watcher, &ends_leaf).await;
         let locked = dropper
             .batch_execute(&format!(
-                "LOCK TABLE horsies.\"{output_leaf}\" IN ACCESS EXCLUSIVE MODE"
+                "LOCK TABLE perennial.\"{output_leaf}\" IN ACCESS EXCLUSIVE MODE"
             ))
             .await;
         // The drop ends by itself; the read waits for its locks until then.

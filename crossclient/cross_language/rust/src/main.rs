@@ -1,6 +1,6 @@
 //! The Rust side of the cross-language boundary tests.
 //!
-//! Commands (the database URL comes from `HORSIES_XLANG_DATABASE_URL`):
+//! Commands (the database URL comes from `PERENNIAL_XLANG_DATABASE_URL`):
 //! - `worker`: serve the worker and scheduler until a stop signal. A refusal exits 3 and prints
 //!   `REFUSAL <code> <detail>`.
 //! - `send`: send `xlang_task` and print `RUN_ID <id>`.
@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionSpec, Execution, NoError, Reason, Retention, Retry, RunStop, Schedule,
     SchedulePattern, ScheduleSet, Scheduler, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
@@ -20,11 +20,11 @@ use horsies::{
     WorkflowPolicy,
 };
 
-const DATABASE_URL_ENV: &str = "HORSIES_XLANG_DATABASE_URL";
+const DATABASE_URL_ENV: &str = "PERENNIAL_XLANG_DATABASE_URL";
 
 struct XlangTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for XlangTask {
     const NAME: &'static str = "xlang_task";
     type Input = i64;
@@ -44,7 +44,7 @@ impl Task for XlangTask {
 
 struct XlangWorkflow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for XlangWorkflow {
     const NAME: &'static str = "xlang_workflow";
     const VERSION: u16 = 1;
@@ -211,14 +211,14 @@ fn main() -> ExitCode {
     let url = match database_url() {
         Ok(url) => url,
         Err(cause) => {
-            eprintln!("horsies-xlang: {cause}");
+            eprintln!("perennial-xlang: {cause}");
             return ExitCode::from(2);
         }
     };
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let child = arguments
         .iter()
-        .any(|argument| argument == "--horsies-child");
+        .any(|argument| argument == "--perennial-child");
     let command = match arguments.first().map(String::as_str) {
         Some(command) => command.to_owned(),
         None => String::new(),
@@ -226,7 +226,7 @@ fn main() -> ExitCode {
     let runtime = match runtime() {
         Ok(runtime) => runtime,
         Err(cause) => {
-            eprintln!("horsies-xlang: {cause}");
+            eprintln!("perennial-xlang: {cause}");
             return ExitCode::from(2);
         }
     };
@@ -238,7 +238,7 @@ fn main() -> ExitCode {
         "start" => runtime.block_on(start(&url)),
         "read" if arguments.len() == 2 => runtime.block_on(read(&url, &arguments[1])),
         _ => {
-            eprintln!("usage: horsies-xlang worker|send|start|read <id>");
+            eprintln!("usage: perennial-xlang worker|send|start|read <id>");
             ExitCode::from(2)
         }
     }

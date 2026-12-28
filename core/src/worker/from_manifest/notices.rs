@@ -6,10 +6,10 @@
 //!   the worker serves, task routes (each with the budget that claims it)
 //!   and wake-up routes, and the queue pause notice; the claim loop owns
 //!   them;
-//! - the stop notices (`horsies_task_cancel`): the stop notice router reads
+//! - the stop notices (`perennial_task_cancel`): the stop notice router reads
 //!   them and polls the stop states of the held attempts at a reconnect and
 //!   after each beat;
-//! - the relay notice of the horsies database (`horsies_relay`, payload
+//! - the relay notice of the Perennial database (`perennial_relay`, payload
 //!   `command`): each held call of a caller's transaction owes it, and the
 //!   relay loop of the held commands passes once when it starts, at each
 //!   notice, at each reconnect of the listener, and
@@ -20,7 +20,7 @@
 //!   was lost otherwise, and the rest of a caller's transaction whose relay
 //!   stopped before its end (a worker that crashed);
 //! - the notices of the waiting runs ([`WaitingRunNotices`],
-//!   `horsies_waiting_runs`): the writer of a change that a durable function
+//!   `perennial_waiting_runs`): the writer of a change that a durable function
 //!   run waits for owes the payload `change`, and the writer of a limited run
 //!   that arrives later (a run of a caller's transaction, a delayed run) owes
 //!   the payload `arrival`. The loop of the waiting runs delivers the change,
@@ -75,7 +75,7 @@ use crate::worker::worker::WorkerCoordinator;
 pub(crate) struct ServingNotices {
     /// The claim wakes of the claim loop.
     pub(super) claim_wakes: ClaimWakes,
-    /// The relay notice of the horsies database.
+    /// The relay notice of the Perennial database.
     pub(super) held_commands: WakeSubscription,
     /// The notices of the runs that wait for a pass of a worker.
     pub(super) waiting_runs: WaitingRunNotices,
@@ -83,7 +83,7 @@ pub(crate) struct ServingNotices {
     pub(super) linger_wakes: Arc<LingerWakeNotices>,
 }
 
-/// The two notices of the channel `horsies_waiting_runs`, each with its own
+/// The two notices of the channel `perennial_waiting_runs`, each with its own
 /// passes: a notice of one kind never runs the passes of the other.
 pub(super) struct WaitingRunNotices {
     changes: WakeSubscription,
@@ -165,7 +165,7 @@ pub(super) fn served_wake_up_route_ids(setup: &ClaimSetup) -> BTreeSet<i32> {
 /// Subscribes, on `listener`, to the claim wakes of the routes `routes`
 /// (with what the ring of each tells), the notices of free permits `permits`, the linger wakes of the wake-up
 /// routes `wake_up_route_ids`, the stop notices, the relay notice of the
-/// horsies database, the notices of the waiting runs and the death notice of the
+/// Perennial database, the notices of the waiting runs and the death notice of the
 /// worker `worker_id`.
 ///
 /// Errors: [`ChannelSubscriptionRefused`] of the first channel that the
@@ -232,7 +232,7 @@ async fn subscribe_payload_wake(
         .map_err(|cause| ChannelSubscriptionRefused { channel, cause })
 }
 
-/// How the relay loop of the held commands of the horsies database ended.
+/// How the relay loop of the held commands of the Perennial database ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldCommandRelayEnd {
     /// The stop came before the worker served: the loop did not run.
@@ -247,7 +247,7 @@ pub enum HeldCommandRelayEnd {
     Panicked,
 }
 
-/// Relays the held commands of the horsies database once at the start, then
+/// Relays the held commands of the Perennial database once at the start, then
 /// at each relay notice of `notices`, at each reconnect of the listener, and
 /// [`RELAY_LISTEN_SAFETY_PASS_EVERY`] after the last pass with no notice,
 /// until `stop`. `notices` is LISTENed before the loop starts, so the pass at
@@ -284,7 +284,7 @@ pub(super) async fn relay_held_commands_at_notices(
             WakeEvent::Stopped => {
                 tracing::error!(
                     "the listener of the relay notice stopped; this worker relays the held \
-                     commands of the horsies database no longer, and stops"
+                     commands of the Perennial database no longer, and stops"
                 );
                 return HeldCommandRelayEnd::ListenerStopped;
             }
@@ -318,7 +318,7 @@ async fn relay_until_answered(
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    "a relay pass of the held commands of the horsies database failed ({error}); \
+                    "a relay pass of the held commands of the Perennial database failed ({error}); \
                      the next pass relays them"
                 );
                 return walk;

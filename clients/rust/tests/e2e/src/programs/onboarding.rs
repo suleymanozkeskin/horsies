@@ -9,8 +9,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
     CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, DefinitionRef,
@@ -94,7 +94,7 @@ pub struct ProvisionIn {
     pub services: Vec<String>,
 }
 
-/// The input of `configure_service`: the DNS record is the value of the node `dns`, which horsies puts in before the
+/// The input of `configure_service`: the DNS record is the value of the node `dns`, which Perennial puts in before the
 /// service runs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceIn {
@@ -319,7 +319,7 @@ macro_rules! async_program {
 
             pub struct Migrate;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for Migrate {
                 const NAME: &'static str = "cmp02_migrate";
                 const VERSION: u16 = 1;
@@ -350,7 +350,7 @@ macro_rules! async_program {
 
             pub struct ConfigureService;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ConfigureService {
                 const NAME: &'static str = "cmp02_configure_service";
                 const VERSION: u16 = 1;
@@ -392,7 +392,7 @@ macro_rules! async_program {
 
             pub struct Provision;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for Provision {
                 const NAME: &'static str = "cmp02_provision";
                 const VERSION: u16 = 1;
@@ -448,7 +448,7 @@ macro_rules! async_program {
 
             pub struct OnboardTenant;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for OnboardTenant {
                 const NAME: &'static str = "cmp02_onboard_tenant";
                 const VERSION: u16 = 1;
@@ -666,7 +666,7 @@ pub mod shared_thread {
 
     pub struct Migrate;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for Migrate {
         const NAME: &'static str = "cmp02_migrate";
         const VERSION: u16 = 1;
@@ -697,7 +697,7 @@ pub mod shared_thread {
 
     pub struct ConfigureService;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for ConfigureService {
         const NAME: &'static str = "cmp02_configure_service";
         const VERSION: u16 = 1;
@@ -738,7 +738,7 @@ pub mod shared_thread {
 
     pub struct Provision;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for Provision {
         const NAME: &'static str = "cmp02_provision";
         const VERSION: u16 = 1;
@@ -794,7 +794,7 @@ pub mod shared_thread {
 
     pub struct OnboardTenant;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for OnboardTenant {
         const NAME: &'static str = "cmp02_onboard_tenant";
         const VERSION: u16 = 1;
@@ -899,31 +899,31 @@ pub fn migrate_definition() -> DefinitionRef<MigrateRef> {
     isolated::Migrate::definition()
 }
 
-pub fn onboard_ref(id: horsies::WorkflowRunId) -> OnboardRef {
+pub fn onboard_ref(id: perennial::WorkflowRunId) -> OnboardRef {
     isolated::OnboardTenant::ref_of(id)
 }
 
-pub fn provision_ref(id: horsies::WorkflowRunId) -> ProvisionRef {
+pub fn provision_ref(id: perennial::WorkflowRunId) -> ProvisionRef {
     isolated::Provision::ref_of(id)
 }
 
-pub fn service_ref(id: horsies::WorkflowRunId) -> ServiceRef {
+pub fn service_ref(id: perennial::WorkflowRunId) -> ServiceRef {
     isolated::ConfigureService::ref_of(id)
 }
 
-pub fn migrate_ref(id: horsies::WorkflowRunId) -> MigrateRef {
+pub fn migrate_ref(id: perennial::WorkflowRunId) -> MigrateRef {
     isolated::Migrate::ref_of(id)
 }
 
-pub fn schema_task_ref(id: horsies::TaskRunId) -> SchemaTaskRef {
+pub fn schema_task_ref(id: perennial::TaskRunId) -> SchemaTaskRef {
     isolated::CreateSchema::ref_of(id)
 }
 
-pub fn seed_task_ref(id: horsies::TaskRunId) -> SchemaTaskRef {
+pub fn seed_task_ref(id: perennial::TaskRunId) -> SchemaTaskRef {
     isolated::SeedData::ref_of(id)
 }
 
-pub fn migrate_up_task_ref(id: horsies::TaskRunId) -> MigrateUpTaskRef {
+pub fn migrate_up_task_ref(id: perennial::TaskRunId) -> MigrateUpTaskRef {
     isolated::MigrateUp::ref_of(id)
 }
 

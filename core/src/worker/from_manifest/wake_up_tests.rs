@@ -112,8 +112,8 @@ pub(super) async fn workflow_class(database: &TestDatabase) -> i16 {
             let row = database
                 .client()
                 .query_opt(
-                    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
-                     WHERE family = $1 AND EXISTS (SELECT 1 FROM horsies.horsies_workers)",
+                    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
+                     WHERE family = $1 AND EXISTS (SELECT 1 FROM perennial.perennial_workers)",
                     &[&RetentionFamily::Workflow.as_i16()],
                 )
                 .await;
@@ -190,7 +190,7 @@ pub(super) async fn steps_of(database: &TestDatabase, run: Uuid) -> Vec<(i16, i1
     database
         .client()
         .query(
-            "SELECT kind, state, task_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT kind, state, task_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -210,7 +210,7 @@ pub(super) async fn wake_up_records(
     database
         .client()
         .query(
-            "SELECT ended_how, exit_kind FROM horsies.horsies_workflow_run_wake_ups \
+            "SELECT ended_how, exit_kind FROM perennial.perennial_workflow_run_wake_ups \
              WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
             &[&run],
         )
@@ -335,7 +335,7 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     let placement: i16 = database
         .client()
         .query_one(
-            "SELECT wake_up_placement FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT wake_up_placement FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -345,7 +345,7 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     let incidents: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_child_process_incidents",
+            "SELECT count(*) FROM perennial.perennial_child_process_incidents",
             &[],
         )
         .await
@@ -422,7 +422,7 @@ async fn a_wake_up_of_a_version_with_no_code_in_the_child_goes_back_and_blames_n
 /// that ended (seat end code 4) raises, every later one passes. A sequence
 /// counts across the rolled-back transaction. The test objects are in `public`,
 /// named with it: the insert runs in a baseline function, whose search path is
-/// the schema `horsies`.
+/// the schema `perennial`.
 const REFUSE_FIRST_RUN_END: &str = "\
     CREATE SEQUENCE public.test_run_end_inserts; \
     CREATE FUNCTION public.test_refuse_first_run_end() RETURNS trigger LANGUAGE plpgsql AS $$ \
@@ -432,7 +432,7 @@ const REFUSE_FIRST_RUN_END: &str = "\
         END IF; \
         RETURN NEW; \
     END $$; \
-    CREATE TRIGGER test_refuse_first_run_end BEFORE INSERT ON horsies.horsies_workflow_run_wake_ups \
+    CREATE TRIGGER test_refuse_first_run_end BEFORE INSERT ON perennial.perennial_workflow_run_wake_ups \
         FOR EACH ROW EXECUTE FUNCTION public.test_refuse_first_run_end();";
 
 /// The server refuses the end write of a wake-up one time, for a cause that
@@ -487,7 +487,7 @@ fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
         program: "/bin/true".into(),
         args: Vec::new(),
     };
-    let url = "postgresql://horsies@127.0.0.1:1/horsies";
+    let url = "postgresql://perennial@127.0.0.1:1/perennial";
     let mut document = worker_document_on(url, &command);
     document["recovery"]["wake_up_crash_limit"] = json!({"kind": "NOT_SET"});
     let refused = super::boot::plan_of(

@@ -1,11 +1,11 @@
 //! Scenario OBS-02 app database identity: one task on a worker that names an app database.
 //!
-//! The worker reads the app database URL from `HORSIES_E2E_APP_DATABASE_URL`. The app database is `identity`, with
+//! The worker reads the app database URL from `PERENNIAL_E2E_APP_DATABASE_URL`. The app database is `identity`, with
 //! a poll relay every 100 ms.
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AppDatabase, Attempt, AttemptStop, Client, Config, Database, Definitions, Execution,
     InvalidConfig, NoError, RelayWake, Task, TaskCall, TaskSpec, Worker,
 };
@@ -15,7 +15,7 @@ use crate::flt_helpers::mixed_worker_seats;
 use crate::programs::common::BODY_TIMEOUT;
 
 pub const APP_DATABASE_NAME: &str = "identity";
-pub const APP_DATABASE_URL_VARIABLE: &str = "HORSIES_E2E_APP_DATABASE_URL";
+pub const APP_DATABASE_URL_VARIABLE: &str = "PERENNIAL_E2E_APP_DATABASE_URL";
 pub const POLL_EVERY: Duration = Duration::from_millis(100);
 pub const TASK_NAME: &str = "obs02_identity_ping";
 
@@ -31,7 +31,7 @@ pub struct IdOut {
 
 pub struct Ping;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Ping {
     const NAME: &'static str = TASK_NAME;
     type Input = IdIn;

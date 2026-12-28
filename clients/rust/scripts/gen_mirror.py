@@ -1,4 +1,4 @@
-"""Generate horsies/src/mirror.rs: the pairing of each client enum with its core twin (same member names), and the
+"""Generate perennial/src/mirror.rs: the pairing of each client enum with its core twin (same member names), and the
 public sets of built-in codes, read from the core.
 
 Each pairing is two exhaustive matches, so a member that one side lacks does not compile. Where one side lists members
@@ -20,32 +20,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` does no
 from rustfmt_text import formatted  # noqa: E402
 
 RUST_DIR = Path(__file__).resolve().parent.parent
-SOURCE = RUST_DIR / "horsies" / "src"
+SOURCE = RUST_DIR / "perennial" / "src"
 TARGET = SOURCE / "mirror.rs"
 CORE_REFUSAL_CODE = RUST_DIR.parent.parent / "core" / "src" / "refusal" / "code.rs"
 CORE_CLOSED_CODES = RUST_DIR.parent.parent / "core" / "src" / "catalog" / "closed_codes.rs"
 
 # (client enum, core path)
 PAIRS = (
-    ("TransientCode", "horsies_core::catalog::TransientCode"),
-    ("DeployCode", "horsies_core::catalog::DeployCode"),
-    ("InvalidCallCode", "horsies_core::catalog::InvalidCallCode"),
-    ("BuiltInCode", "horsies_core::catalog::BuiltInCode"),
-    ("WorkflowFailureCause", "horsies_core::catalog::WorkflowFailureCause"),
-    ("CancelCause", "horsies_core::catalog::CancelCause"),
-    ("DeadlineCause", "horsies_core::catalog::DeadlineCause"),
-    ("QuarantineReason", "horsies_core::catalog::QuarantineReason"),
-    ("TaskRunStateCode", "horsies_core::catalog::TaskRunStateCode"),
-    ("WorkflowRunStateCode", "horsies_core::catalog::WorkflowRunStateCode"),
-    ("RunEndKind", "horsies_core::catalog::RunEndKind"),
-    ("ChildProcessExitKind", "horsies_core::catalog::ChildProcessExitKind"),
-    ("PauseReason", "horsies_core::catalog::PauseReason"),
-    ("LimitPlace", "horsies_core::catalog::LimitPlace"),
-    ("WorkflowCommand", "horsies_core::catalog::WorkflowCommand"),
-    ("CallName", "horsies_core::operations::CallName"),
-    ("CheckSeverity", "horsies_core::check::CheckSeverity"),
-    ("RetryCondition", "horsies_core::catalog::RetryCondition"),
-    ("CheckProblemCode", "horsies_core::check::CheckProblemCode"),
+    ("TransientCode", "perennial_core::catalog::TransientCode"),
+    ("DeployCode", "perennial_core::catalog::DeployCode"),
+    ("InvalidCallCode", "perennial_core::catalog::InvalidCallCode"),
+    ("BuiltInCode", "perennial_core::catalog::BuiltInCode"),
+    ("WorkflowFailureCause", "perennial_core::catalog::WorkflowFailureCause"),
+    ("CancelCause", "perennial_core::catalog::CancelCause"),
+    ("DeadlineCause", "perennial_core::catalog::DeadlineCause"),
+    ("QuarantineReason", "perennial_core::catalog::QuarantineReason"),
+    ("TaskRunStateCode", "perennial_core::catalog::TaskRunStateCode"),
+    ("WorkflowRunStateCode", "perennial_core::catalog::WorkflowRunStateCode"),
+    ("RunEndKind", "perennial_core::catalog::RunEndKind"),
+    ("ChildProcessExitKind", "perennial_core::catalog::ChildProcessExitKind"),
+    ("PauseReason", "perennial_core::catalog::PauseReason"),
+    ("LimitPlace", "perennial_core::catalog::LimitPlace"),
+    ("WorkflowCommand", "perennial_core::catalog::WorkflowCommand"),
+    ("CallName", "perennial_core::operations::CallName"),
+    ("CheckSeverity", "perennial_core::check::CheckSeverity"),
+    ("RetryCondition", "perennial_core::catalog::RetryCondition"),
+    ("CheckProblemCode", "perennial_core::check::CheckProblemCode"),
 )
 # (the set, its documentation in the client)
 CODE_SETS = (
@@ -56,8 +56,8 @@ CODE_SETS = (
         "/// A retry policy that names only `TASK_TIMEOUT` does not retry a stuck attempt.",
     ),
 )
-CHECK_PROBLEM = ("CheckProblemCode", "horsies_core::check::CheckProblemCode")
-REASON_CODE = ("ReasonCode", "horsies_core::refusal::RefusalCode")
+CHECK_PROBLEM = ("CheckProblemCode", "perennial_core::check::CheckProblemCode")
+REASON_CODE = ("ReasonCode", "perennial_core::refusal::RefusalCode")
 
 
 def snake(name: str) -> str:
@@ -73,7 +73,7 @@ def variants_in(text: str, name: str) -> list[str]:
 
 
 def core_variants(core_path: str) -> list[str]:
-    """The members of the core enum at `core_path` (`horsies_core::catalog::TransientCode`), read from the core source."""
+    """The members of the core enum at `core_path` (`perennial_core::catalog::TransientCode`), read from the core source."""
     name = core_path.rsplit("::", 1)[1]
     for path in sorted((RUST_DIR.parent.parent / "core" / "src").rglob("*.rs")):
         text = path.read_text()

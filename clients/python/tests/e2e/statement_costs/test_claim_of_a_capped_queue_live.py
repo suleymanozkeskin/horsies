@@ -11,7 +11,7 @@ from typing import Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.conftest import Scenario, scenario
 from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_until, when_range_open
 from tests.e2e.statement_costs import capped_queue_app
@@ -26,7 +26,7 @@ GAP_BOUND_SECONDS: Final = 2.0
 
 GAPS_SQL: Final = """
     SELECT extract(epoch FROM began_at - lag(ended_at) OVER (ORDER BY began_at))::float8
-    FROM horsies.horsies_task_run_ends ORDER BY began_at"""
+    FROM perennial.perennial_task_run_ends ORDER BY began_at"""
 """The time from the end of each task to the begin of the next one: the cap lets one task run at a time."""
 
 
@@ -46,7 +46,7 @@ async def test_a_task_that_waits_for_a_permit_begins_when_the_task_before_it_end
         for number in range(TASKS):
             value, task = number, (capped_queue_app.capped_isolated, capped_queue_app.capped)[number % 2]
             sent = await when_range_open(lambda: app.send(task, value))
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
         gaps = await wait_until(lambda: _gaps(scenario.url), bound=END_BOUND, what='the end of every task')
     assert min(gaps) >= 0, f'one task at a time: {gaps}'
     assert max(gaps) < GAP_BOUND_SECONDS, f'seconds from each end to the next begin: {gaps}'

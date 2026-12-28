@@ -196,7 +196,7 @@ async fn a_reader_registers_at_now_oldest_or_after_a_position_and_a_repeat_gives
     let observer = crate::test_support::connect(fx.pool.url()).await;
     let max_lag_seconds: f64 = observer
         .query_one(
-            "SELECT extract(epoch FROM max_lag)::float8 FROM horsies.horsies_feed_readers WHERE name = 'after'",
+            "SELECT extract(epoch FROM max_lag)::float8 FROM perennial.perennial_feed_readers WHERE name = 'after'",
             &[],
         )
         .await
@@ -238,7 +238,7 @@ async fn a_registered_maximum_lag_is_stored_in_whole_microseconds() {
     let stored: i64 = observer
         .query_one(
             "SELECT round(extract(epoch FROM max_lag)::numeric * 1000000)::int8 \
-             FROM horsies.horsies_feed_readers WHERE name = 'exact'",
+             FROM perennial.perennial_feed_readers WHERE name = 'exact'",
             &[],
         )
         .await
@@ -561,7 +561,7 @@ async fn a_start_inside_a_group_resumes_at_the_next_event_and_one_past_the_group
     let observer = crate::test_support::connect(fx.pool.url()).await;
     let stored: i64 = observer
         .query_one(
-            "SELECT position FROM horsies.horsies_feed_readers WHERE name = 'inside'",
+            "SELECT position FROM perennial.perennial_feed_readers WHERE name = 'inside'",
             &[],
         )
         .await
@@ -634,7 +634,7 @@ async fn a_read_ahead_of_the_feed_or_for_an_unknown_reader_or_below_the_dropped_
     );
     let observer = crate::test_support::connect(fx.pool.url()).await;
     observer
-        .batch_execute("UPDATE horsies.horsies_feed_counter SET dropped_below = 3")
+        .batch_execute("UPDATE perennial.perennial_feed_counter SET dropped_below = 3")
         .await
         .expect("drop groups 1 and 2");
     match read_now(&fx, &reader, 1).await {
@@ -673,7 +673,7 @@ async fn the_current_position_is_the_next_position_minus_one_and_zero_before_any
     );
     let observer = crate::test_support::connect(fx.pool.url()).await;
     observer
-        .batch_execute("DELETE FROM horsies.horsies_feed_counter")
+        .batch_execute("DELETE FROM perennial.perennial_feed_counter")
         .await
         .expect("remove the counter row");
     assert_eq!(
@@ -875,7 +875,7 @@ async fn a_saved_position_only_moves_up_and_a_lost_save_only_reads_the_groups_ag
     let stored = || async {
         let position: i64 = observer
             .query_one(
-                "SELECT position FROM horsies.horsies_feed_readers WHERE name = 'saver'",
+                "SELECT position FROM perennial.perennial_feed_readers WHERE name = 'saver'",
                 &[],
             )
             .await
@@ -901,7 +901,9 @@ async fn a_saved_position_only_moves_up_and_a_lost_save_only_reads_the_groups_ag
         "an older `after` never moves the stored position down"
     );
     observer
-        .batch_execute("UPDATE horsies.horsies_feed_readers SET position = 1 WHERE name = 'saver'")
+        .batch_execute(
+            "UPDATE perennial.perennial_feed_readers SET position = 1 WHERE name = 'saver'",
+        )
         .await
         .expect("lose the save");
     let FeedRead::Window { events, .. } = read_now(&fx, &reader, 0).await.expect("read") else {

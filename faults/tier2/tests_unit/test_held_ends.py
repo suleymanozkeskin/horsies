@@ -33,8 +33,8 @@ from faults.tier2.harness.held_ends import (
 WORKER_ID = '6f1c2b8e-worker'
 REAPER_ID = '9a4d7e21-reaper'
 HELD_ENDS_DECLARATION = (
-    '# HELP horsies_end_path_held_ends The ends that the worker holds.\n'
-    '# TYPE horsies_end_path_held_ends gauge\n'
+    '# HELP perennial_end_path_held_ends The ends that the worker holds.\n'
+    '# TYPE perennial_end_path_held_ends gauge\n'
 )
 
 
@@ -58,14 +58,14 @@ class _SequenceMetricsClient(WorkerMetricsClient):
 
 def _info_line(worker_id: str) -> str:
     return (
-        '# HELP horsies_worker_info Always 1.\n'
-        '# TYPE horsies_worker_info gauge\n'
-        f'horsies_worker_info{{version="0.8.2",profile="fault-worker",worker_id="{worker_id}"}} 1\n'
+        '# HELP perennial_worker_info Always 1.\n'
+        '# TYPE perennial_worker_info gauge\n'
+        f'perennial_worker_info{{version="0.8.2",profile="fault-worker",worker_id="{worker_id}"}} 1\n'
     )
 
 
 def _held_ends_text(count: int, *, worker_id: str) -> str:
-    return f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends {count}\n{_info_line(worker_id)}'
+    return f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends {count}\n{_info_line(worker_id)}'
 
 
 def _sample(started_s: float, *, worker: int, reaper: int) -> HeldEndsSample:
@@ -78,7 +78,7 @@ def test_parse_endpoint_held_ends_reads_count_and_worker_id() -> None:
         held_ends=3,
     )
     # The core renders a gauge value with a fraction part; a whole value is a count.
-    text = f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends 2.0\n{_info_line(WORKER_ID)}'
+    text = f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends 2.0\n{_info_line(WORKER_ID)}'
     assert parse_endpoint_held_ends(text) == EndpointHeldEnds(worker_id=WORKER_ID, held_ends=2)
 
 
@@ -91,57 +91,57 @@ def test_parse_endpoint_held_ends_declared_gauge_without_sample_reads_zero() -> 
 @pytest.mark.parametrize(
     ('case_name', 'text', 'cause_part'),
     [
-        ('empty_answer', '', 'no horsies_worker_info series'),
+        ('empty_answer', '', 'no perennial_worker_info series'),
         (
             'no_worker_info',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends 3\n',
-            'no horsies_worker_info series',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends 3\n',
+            'no perennial_worker_info series',
         ),
         (
             'two_worker_ids',
             f'{_held_ends_text(3, worker_id=WORKER_ID)}'
-            f'horsies_worker_info{{version="0.8.2",profile="p",worker_id="{REAPER_ID}"}} 1\n',
-            '2 horsies_worker_info series',
+            f'perennial_worker_info{{version="0.8.2",profile="p",worker_id="{REAPER_ID}"}} 1\n',
+            '2 perennial_worker_info series',
         ),
         (
             'worker_info_without_worker_id',
-            f'{HELD_ENDS_DECLARATION}horsies_worker_info{{version="0.9.0"}} 1\n',
+            f'{HELD_ENDS_DECLARATION}perennial_worker_info{{version="0.9.0"}} 1\n',
             'has no worker_id or profile label',
         ),
         (
             'gauge_not_declared',
-            f'horsies_end_path_held_ends 3\n{_info_line(WORKER_ID)}',
-            'horsies_end_path_held_ends is not declared',
+            f'perennial_end_path_held_ends 3\n{_info_line(WORKER_ID)}',
+            'perennial_end_path_held_ends is not declared',
         ),
         (
             'labeled_sample',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends{{queue="default"}} 3\n{_info_line(WORKER_ID)}',
-            'unreadable horsies_end_path_held_ends line',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends{{queue="default"}} 3\n{_info_line(WORKER_ID)}',
+            'unreadable perennial_end_path_held_ends line',
         ),
         (
             'two_samples',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends 1\nhorsies_end_path_held_ends 2\n'
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends 1\nperennial_end_path_held_ends 2\n'
             f'{_info_line(WORKER_ID)}',
-            '2 horsies_end_path_held_ends samples',
+            '2 perennial_end_path_held_ends samples',
         ),
         (
             'infinite_value',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends +Inf\n{_info_line(WORKER_ID)}',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends +Inf\n{_info_line(WORKER_ID)}',
             "value '+Inf' is not a count",
         ),
         (
             'negative_value',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends -1\n{_info_line(WORKER_ID)}',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends -1\n{_info_line(WORKER_ID)}',
             "value '-1' is not a count",
         ),
         (
             'fractional_value',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends 1.5\n{_info_line(WORKER_ID)}',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends 1.5\n{_info_line(WORKER_ID)}',
             "value '1.5' is not a count",
         ),
         (
             'not_a_number',
-            f'{HELD_ENDS_DECLARATION}horsies_end_path_held_ends three\n{_info_line(WORKER_ID)}',
+            f'{HELD_ENDS_DECLARATION}perennial_end_path_held_ends three\n{_info_line(WORKER_ID)}',
             "value 'three' is not a number",
         ),
     ],
@@ -201,7 +201,7 @@ def test_scrape_held_ends_sample_failed_read_is_no_partial_sum() -> None:
     )
     assert reaper_undeclared == HeldEndsScrapeFailed(
         endpoint='reaper',
-        cause='ExpositionRefused: horsies_end_path_held_ends is not declared',
+        cause='ExpositionRefused: perennial_end_path_held_ends is not declared',
     )
 
 

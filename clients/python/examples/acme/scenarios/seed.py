@@ -12,7 +12,7 @@ SKUs have zero stock. The shortfall draw sends orders to them, so an
 
 from __future__ import annotations
 
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 from .. import simulate, store, tuning
 from ..domain import Product, StockLevel
@@ -87,7 +87,7 @@ def run() -> int:
             )
 
     heading('next, from clients/python')
-    bullet('uv run horsies worker examples.acme.app:app')
+    bullet('uv run perennial worker examples.acme.app:app')
     bullet('uv run --extra web uvicorn examples.acme.web:site --host 127.0.0.1 --port 8600')
     bullet('uv run python -m examples.acme.scenarios pause-disabled')
     bullet('uv run python -m examples.acme.scenarios steady')

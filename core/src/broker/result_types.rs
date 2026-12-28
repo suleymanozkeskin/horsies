@@ -1,6 +1,6 @@
 /// Typed error types for PostgresBroker operations.
 ///
-/// Mirrors Python's `clients/python/horsies/core/brokers/result_types.py`.
+/// Mirrors Python's `clients/python/perennial/core/brokers/result_types.py`.
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ use crate::failure_cause::FailureCause;
 /// A client produces `NO_DATABASE` and `NO_TYPE_AVAILABLE`; only a client
 /// with a sync call form produces `ASYNC_CONTEXT`.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "broker", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -118,7 +118,7 @@ impl DatabaseOperationFailedCode {
 }
 
 /// The failure of a broker operation: one variant per Python class of
-/// `clients/python/horsies/core/brokers/result_types.py`, each with the facts of its
+/// `clients/python/perennial/core/brokers/result_types.py`, each with the facts of its
 /// state only. Carried inside `Err(...)` of a [`DatabaseResult`]. Each
 /// variant's doc is its Python class doc (`ErrorCatalog`).
 ///
@@ -134,7 +134,7 @@ impl DatabaseOperationFailedCode {
 /// `retryable` never clears. The constructors of the operation codes build
 /// Python's message of each operation; [`Self::enqueue_error`] decides the
 /// code of a failed enqueue.
-#[derive(Debug, horsies_core_derive::ErrorCatalog, horsies_core_derive::ErrorClassValues)]
+#[derive(Debug, perennial_core_derive::ErrorCatalog, perennial_core_derive::ErrorClassValues)]
 #[error_catalog(
     module = "broker_errors",
     code = "DatabaseErrorCode",

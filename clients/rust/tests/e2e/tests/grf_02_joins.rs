@@ -3,27 +3,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, DefinitionRef, LimitKey, LimitRole, PageRequest, Reason, RunEndKind, RunId,
     SignalOutcome, StepError, StepFacts, StepKind, StepRun, StepState, TaskRunRef, WaitAnswer,
     WaitError, WorkflowRunEvent,
     sets::{GraphRunEndReason, NodeEndDeadline, NodeEndReason},
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{wait_body_keys, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::programs::joins::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::programs::joins::{
     self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut, slow_gate,
 };
-use horsies_e2e::programs::siblings;
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::programs::siblings;
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LATE: &str = "L";
@@ -84,8 +84,8 @@ async fn node_ok(
     app: &Client,
     run: &GraphRunRef,
     node: &str,
-    definition: DefinitionRef<TaskRunRef<NodeIn, NodeOut, horsies::NoError>>,
-) -> StepState<Result<NodeOut, StepError<horsies::NoError, NodeEndReason>>> {
+    definition: DefinitionRef<TaskRunRef<NodeIn, NodeOut, perennial::NoError>>,
+) -> StepState<Result<NodeOut, StepError<perennial::NoError, NodeEndReason>>> {
     app.step(run, node.to_owned(), definition)
         .await
         .unwrap_or_else(|reason| panic!("node {node}: {reason}"))
@@ -120,7 +120,7 @@ async fn check_node_skipped(
     app: &Client,
     run: &GraphRunRef,
     node: &str,
-    definition: DefinitionRef<TaskRunRef<NodeIn, NodeOut, horsies::NoError>>,
+    definition: DefinitionRef<TaskRunRef<NodeIn, NodeOut, perennial::NoError>>,
 ) {
     let state = node_ok(app, run, node, definition).await;
     match &state.outcome {
@@ -228,7 +228,7 @@ async fn scenario(mode: Mode) {
         Ok(WaitAnswer::StillOpen(open)) => assert!(
             matches!(
                 open.state,
-                horsies::WorkflowRunStateCode::Active | horsies::WorkflowRunStateCode::Ending
+                perennial::WorkflowRunStateCode::Active | perennial::WorkflowRunStateCode::Ending
             ),
             "{:?}",
             open.state
@@ -477,7 +477,7 @@ async fn line_of_turns(app: &Client) -> Vec<RunId> {
             .list_runs(siblings::TURNS_LIMIT_NAME, LimitKey::All, Some(role), page)
             .await
             .unwrap_or_else(|reason| panic!("the {role:?} runs of the limit: {reason}"));
-        line.extend(found.items.iter().map(horsies::RunSummary::run_id));
+        line.extend(found.items.iter().map(perennial::RunSummary::run_id));
     }
     line
 }

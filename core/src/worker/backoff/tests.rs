@@ -371,7 +371,7 @@ async fn a_stop_during_a_connect_that_waits_for_the_install_lock_ends_the_start(
 #[tokio::test]
 async fn a_worker_start_with_an_unreadable_settings_file_is_not_retried() {
     let config = PostgresConfig::from_database_url(format!(
-        "{}?sslmode=verify-full&sslrootcert=/horsies-test-no-such-directory/root.crt",
+        "{}?sslmode=verify-full&sslrootcert=/perennial-test-no-such-directory/root.crt",
         refused_url()
     ));
 

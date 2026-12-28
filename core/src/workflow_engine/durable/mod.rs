@@ -5,18 +5,18 @@
 //!
 //! Locking & transaction invariants:
 //! - Every workflow-run state mutation acquires locks in global order:
-//!   1. `horsies_workflow_runs_<leaf>` row `FOR UPDATE` naming both primary-key
+//!   1. `perennial_workflow_runs_<leaf>` row `FOR UPDATE` naming both primary-key
 //!      columns `(id, retention_class_id)`.
 //!   2. Workflow run advisory lock `X(R)` (`1213354823`).
 //!   3. Run-limit key advisory locks (`1213354828`) in ascending key order.
 //!   4. In-flight queue / open-wait / inbox rows.
 //! - Every task-run attempt end and superseded attempt (including inline
 //!   `invocation = 2` and database `invocation = 3` steps) flows exclusively
-//!   through `horsies_end_task_run_batch`.
+//!   through `perennial_end_task_run_batch`.
 //! - Every workflow-run terminal end flows exclusively through
-//!   `horsies_end_workflow_run`.
-//! - Every `INSERT INTO horsies_task_runs`, `horsies_workflow_runs`, and
-//!   `horsies_workflow_run_events` pairs atomically with `horsies_feed_pending`
+//!   `perennial_end_workflow_run`.
+//! - Every `INSERT INTO perennial_task_runs`, `perennial_workflow_runs`, and
+//!   `perennial_workflow_run_events` pairs atomically with `perennial_feed_pending`
 //!   in the same SQL statement.
 
 #[cfg(test)]
@@ -219,7 +219,7 @@ pub use step_definitions::CallCandidates;
 pub use version_move::MoveDifference;
 
 /// Magic prefix for engine-encoded durable step metadata stored in
-/// `horsies_workflow_run_steps.static_input` (`segment IS NOT NULL`).
+/// `perennial_workflow_run_steps.static_input` (`segment IS NOT NULL`).
 const DURABLE_STEP_META_MAGIC: &[u8; 4] = b"HDS1";
 
 /// Engine error code written when a task run is cancelled via `stop_steps`.
@@ -232,10 +232,10 @@ pub const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECOR
 pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
 
 // ---------------------------------------------------------------------------
-// Step kind & state codes matching `horsies_workflow_run_steps` CHECKs verbatim
+// Step kind & state codes matching `perennial_workflow_run_steps` CHECKs verbatim
 // ---------------------------------------------------------------------------
 
-/// Step kind codes matching `horsies_workflow_run_steps.kind` (`1..=19`).
+/// Step kind codes matching `perennial_workflow_run_steps.kind` (`1..=19`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[repr(i16)]
@@ -446,7 +446,7 @@ impl DurableStepKind {
     }
 }
 
-/// Step state codes matching `horsies_workflow_run_steps.state` (`1..=8`).
+/// Step state codes matching `perennial_workflow_run_steps.state` (`1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i16)]
 pub enum DurableStepState {
@@ -515,7 +515,7 @@ impl DurableRecordSubtype {
     }
 }
 
-/// Compact engine metadata stored in `horsies_workflow_run_steps.static_input`
+/// Compact engine metadata stored in `perennial_workflow_run_steps.static_input`
 /// for durable function steps (`segment IS NOT NULL`).
 ///
 /// Allows replay verification to distinguish `JOURNAL_MISMATCH` (target name,
@@ -955,24 +955,24 @@ pub enum DurableTurnOutcome {
 static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
     "durable_lookup_workflow_value_name",
     "SELECT value_name_id \
-     FROM horsies.horsies_value_names \
+     FROM perennial.perennial_value_names \
      WHERE owner_kind = 2 AND workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
 static LOOKUP_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_lookup_error_code_id",
-    "SELECT error_code_id FROM horsies.horsies_error_codes WHERE code = $1",
+    "SELECT error_code_id FROM perennial.perennial_error_codes WHERE code = $1",
     &[ParameterType::Text],
 );
 
 static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
     "durable_emit_publish_change_notice",
-    "INSERT INTO horsies.horsies_run_change_notices ( \
+    "INSERT INTO perennial.perennial_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, w.value_name_id, 2::smallint, 3::smallint \
-     FROM horsies.horsies_run_change_waiters w \
+     FROM perennial.perennial_run_change_waiters w \
      WHERE w.target_id = $1 \
        AND w.target_kind = 2 \
        AND w.fact_kind = 3 \
@@ -987,7 +987,7 @@ static EMIT_DURABLE_PUBLISH_NOTICE: TypedStatement = TypedStatement::new(
 
 static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "durable_owe_run_change",
-    "SELECT horsies.horsies_owe_run_change($1)",
+    "SELECT perennial.perennial_owe_run_change($1)",
     &[ParameterType::Uuid],
 );
 
@@ -996,16 +996,16 @@ static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
 /// waits for the end of that writer first.
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_ensure_error_code_id",
-    "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+    "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
      SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
-     FROM horsies.horsies_error_codes \
+     FROM perennial.perennial_error_codes \
      ON CONFLICT DO NOTHING \
      RETURNING error_code_id",
     &[ParameterType::Text],
 );
 
 /// Resolves or registers the code of an engine catalog (a built-in code, a
-/// cancel or deadline cause) in `horsies_error_codes`. Panics when `code` is
+/// cancel or deadline cause) in `perennial_error_codes`. Panics when `code` is
 /// not an [`ErrorCodeText`] (see [`ErrorCodeText::engine_written`]).
 pub(crate) async fn lookup_engine_error_code_id_in(
     tx: &mut Transaction<'_>,
@@ -1061,7 +1061,7 @@ pub(crate) fn stored_error_code_of(
     })
 }
 
-/// Resolves or registers an error code name in `horsies_error_codes`, in a
+/// Resolves or registers an error code name in `perennial_error_codes`, in a
 /// READ COMMITTED transaction.
 ///
 /// Two writers that register two new codes at once compute the same id. The
@@ -1125,7 +1125,7 @@ impl DurablePublishWrite<'_> {
 }
 
 /// Atomically records a durable `publish(name, value)` step (`kind = 8`), its
-/// outcome row, its `horsies_workflow_run_published_values` upsert (the publish count of the
+/// outcome row, its `perennial_workflow_run_published_values` upsert (the publish count of the
 /// value rises by 1), the change notice for durable waiters (`fact_kind = 3`) when a waiter row
 /// exists, and the notice `run_change`: a caller wait on the run listens for it, so the commit of
 /// every publish owes it. The answer is the stored value.
@@ -1135,7 +1135,7 @@ impl DurablePublishWrite<'_> {
 /// the limit publishes the value.
 ///
 /// Returns `Ok(None)` if `name` is not registered for this workflow in
-/// `horsies_value_names` (caller should quarantine / reject).
+/// `perennial_value_names` (caller should quarantine / reject).
 pub(crate) async fn persist_durable_publish_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1172,13 +1172,13 @@ pub(crate) async fn persist_durable_publish_in_tx(
     match encoded_res {
         Ok(stored_bytes) => {
             let insert_step_sql = format!(
-                "INSERT INTO horsies.{} ( \
+                "INSERT INTO perennial.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      span_id, kind, state, segment, input_digest, \
                      started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     horsies.horsies_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
+                     perennial.perennial_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
                      $6, $6, $6, $7, $8, $9 \
                  )",
                 write.steps_leaf
@@ -1226,7 +1226,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let insert_outcome_sql = format!(
-                "INSERT INTO horsies.{} ( \
+                "INSERT INTO perennial.{} ( \
                      workflow_run_id, recorded_at, signal_seq, step_seq, \
                      error_code_id, outcome_kind, retention_class_id, envelope \
                  ) VALUES ($1, $2, NULL, $3, NULL, 1::smallint, $4, $5)",
@@ -1256,7 +1256,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
             .await?;
 
             let upsert_pub_sql = format!(
-                "INSERT INTO horsies.{} AS pv ( \
+                "INSERT INTO perennial.{} AS pv ( \
                      workflow_run_id, set_at, value_name_id, step_seq, publish_count, retention_class_id \
                  ) VALUES ($1, $2, $3, $4, 1, $5) \
                  ON CONFLICT (workflow_run_id, value_name_id, retention_class_id) \
@@ -1358,7 +1358,7 @@ pub(crate) struct DurableWorkflowEvent<'data> {
     pub state_after: Option<WorkflowRunState>,
 }
 
-/// Inserts a workflow event row and its paired `horsies_feed_pending` row
+/// Inserts a workflow event row and its paired `perennial_feed_pending` row
 /// atomically in the same SQL statement. The packed event carries the step and
 /// the state after the event in its trailer.
 pub(crate) async fn insert_durable_workflow_event_in(
@@ -1374,20 +1374,20 @@ pub(crate) async fn insert_durable_workflow_event_in(
     let state_after: Option<i16> = event.state_after.map(WorkflowRunState::to_db_code);
     let sql = format!(
         "WITH ins AS ( \
-             INSERT INTO horsies.{events_leaf} ( \
+             INSERT INTO perennial.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
              ) VALUES ( \
-                 $1, nextval('horsies.horsies_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
+                 $1, nextval('perennial.perennial_workflow_run_event_seq'), $2, $3, $4, $5, $6, $7 \
              ) \
              RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ), \
          feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
              SELECT \
                  pg_current_xact_id()::text::bigint, \
-                 nextval('horsies.horsies_feed_pending_seq'), \
+                 nextval('perennial.perennial_feed_pending_seq'), \
                  1::smallint, \
-                 horsies.horsies_feed_event( \
+                 perennial.perennial_feed_event( \
                      8::smallint, \
                      ins.workflow_run_id, \
                      NULL::uuid, \
@@ -1395,7 +1395,7 @@ pub(crate) async fn insert_durable_workflow_event_in(
                      ins.code, \
                      ins.seq, \
                      ins.at, \
-                     horsies.horsies_feed_workflow_event_data(ins.data, ins.step_seq, $8::smallint), \
+                     perennial.perennial_feed_workflow_event_data(ins.data, ins.step_seq, $8::smallint), \
                      NULL::text \
                  ) \
              FROM ins \

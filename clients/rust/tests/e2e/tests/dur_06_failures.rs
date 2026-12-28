@@ -3,20 +3,20 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{
+use perennial::{
     AttemptFacts, Client, NoError, Origin, RunEndKind, StepKind, WaitError,
     sets::DurableRunEndReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::programs::failures::{self as program, Catalogue, CatalogueIn, CatalogueRef};
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::{scenario_per_mode, scenario_per_mode_ignored};
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::programs::failures::{self as program, Catalogue, CatalogueIn, CatalogueRef};
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::{scenario_per_mode, scenario_per_mode_ignored};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const WORKING_STEPS: [&str; 6] = [
@@ -190,7 +190,7 @@ async fn scenario(mode: Mode) {
 
 scenario_per_mode_ignored!(
     scenario,
-    ignore = "Planned difference: a Rust body cannot end UNHANDLED_FAILED_OUTCOME. A dropped outcome is a compile refusal (`#[must_use]` outcomes, `unused_must_use` denied on the body that `#[horsies::workflow]` owns). The step here discards the outcome with `let _outcome = ..`, an explicit discard that compiles, so it completes COMPLETED; known_gap_the_dropped_refusal_and_returns_none_steps_complete_* pins that.",
+    ignore = "Planned difference: a Rust body cannot end UNHANDLED_FAILED_OUTCOME. A dropped outcome is a compile refusal (`#[must_use]` outcomes, `unused_must_use` denied on the body that `#[perennial::workflow]` owns). The step here discards the outcome with `let _outcome = ..`, an explicit discard that compiles, so it completes COMPLETED; known_gap_the_dropped_refusal_and_returns_none_steps_complete_* pins that.",
     [
         Isolated => dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed_isolated,
         SharedAsync => dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body_typed_shared_async,
@@ -234,7 +234,7 @@ async fn type_spec(mode: Mode) {
             Ok(actual) if actual == expected => {}
             Ok(actual) => problems.push(format!(
                 "{name}: {actual:?}: {}",
-                horsies_e2e::helpers::describe_run(&app, &run).await
+                perennial_e2e::helpers::describe_run(&app, &run).await
             )),
             Err(failure) => problems.push(format!("{name}: {failure}")),
         }
@@ -281,7 +281,7 @@ async fn expressible_types(mode: Mode) {
                     actual,
                     expected,
                     "{name}: {}",
-                    horsies_e2e::helpers::describe_run(&app, &run).await
+                    perennial_e2e::helpers::describe_run(&app, &run).await
                 )
             }
             Err(failure) => panic!("{name}: {failure}"),

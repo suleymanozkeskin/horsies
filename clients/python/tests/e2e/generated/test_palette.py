@@ -1,6 +1,6 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 # pyright: reportPrivateUsage=false
-"""Tests of the palette (package 3): `horsies check` on every mode, the generated blocking form, the plans, the views."""
+"""Tests of the palette (package 3): `perennial check` on every mode, the generated blocking form, the plans, the views."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Final, get_args
 
-import horsies
+import perennial
 import pytest
 from tests.e2e.generated import make_blocking
 from tests.e2e.generated.case import Mode, canonical_json
@@ -26,8 +26,8 @@ ALL_MODES: Final[tuple[Mode, ...]] = get_args(Mode)
 
 @pytest.mark.parametrize('mode', ALL_MODES)
 def test_check_passes_on_every_mode_with_no_finding(mode: Mode) -> None:
-    result = horsies.check(palette(mode).definitions)
-    assert isinstance(result, horsies.Ok), [(p.code, p.subject.text, p.detail) for p in result.error.problems]
+    result = perennial.check(palette(mode).definitions)
+    assert isinstance(result, perennial.Ok), [(p.code, p.subject.text, p.detail) for p in result.error.problems]
     assert result.value.findings == ()
     assert result.value.definitions == len(ALL_PALETTE_TASKS) + 3
     assert result.value.builders_run == 3
@@ -35,7 +35,7 @@ def test_check_passes_on_every_mode_with_no_finding(mode: Mode) -> None:
 
 def test_the_cli_check_passes_on_the_mixed_palette() -> None:
     done = subprocess.run(
-        [sys.executable, '-m', 'horsies.core.cli', 'check', 'tests.e2e.generated.palette:definitions_mixed'],
+        [sys.executable, '-m', 'perennial.core.cli', 'check', 'tests.e2e.generated.palette:definitions_mixed'],
         capture_output=True,
         text=True,
         timeout=60,
@@ -57,7 +57,7 @@ def test_every_palette_task_has_a_placement_in_every_plan() -> None:
 
 def test_the_mixed_plan_uses_every_seat_kind_and_both_body_forms() -> None:
     placements = set(MIXED_TASK_PLACEMENTS.values())
-    assert {p.execution for p in placements} == {horsies.Execution.ISOLATED, horsies.Execution.SHARED}
+    assert {p.execution for p in placements} == {perennial.Execution.ISOLATED, perennial.Execution.SHARED}
     assert {p.blocking for p in placements} == {True, False}
 
 
@@ -96,9 +96,9 @@ def test_the_check_inputs_hold_programs_that_parse() -> None:
 
 
 def test_a_view_of_each_outcome_class_is_in_the_form_of_the_model() -> None:
-    assert view_of_outcome(horsies.Completed(WorkOut(path='r.s0'))) == {'class': 'completed'}
+    assert view_of_outcome(perennial.Completed(WorkOut(path='r.s0'))) == {'class': 'completed'}
     assert view_of_outcome(GenError(error_code='ERR_A', path='r.s0', trail=())) == {'class': 'declared_error', 'code': 'ERR_A'}
-    assert view_of_outcome(horsies.NodeNotEnded(node='n1')) == {'class': 'node_not_ended'}
+    assert view_of_outcome(perennial.NodeNotEnded(node='n1')) == {'class': 'node_not_ended'}
 
 
 def test_a_value_is_written_in_the_form_of_the_model() -> None:
@@ -113,7 +113,7 @@ def test_the_digest_of_bound_inputs_is_canonical_and_absent_without_a_bind() -> 
     text = digest_of_bound(
         (BoundSpec(bound='value', node='n0'), BoundSpec(bound='outcome', node='n1')),
         (WorkOut(path='r.n0'),),
-        (horsies.NodeNotEnded(node='n1'),),
+        (perennial.NodeNotEnded(node='n1'),),
     )
     assert text is not None
     assert json.loads(text) == [

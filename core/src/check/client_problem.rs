@@ -47,7 +47,7 @@ pub enum ClientCheckCode {
     DurableBodySwallowsSuspend,
     BodySourceNotAvailable,
     BodyScanBoundReached,
-    RecordFunctionCallsHorsies,
+    RecordFunctionCallsEngine,
     RecordFunctionDoesIo,
     BlockingDurableBodyNeedsPanicUnwind,
     PanicStrategyIsAbort,
@@ -110,7 +110,7 @@ impl ClientCheckCode {
         ClientCheckCode::DurableBodySwallowsSuspend,
         ClientCheckCode::BodySourceNotAvailable,
         ClientCheckCode::BodyScanBoundReached,
-        ClientCheckCode::RecordFunctionCallsHorsies,
+        ClientCheckCode::RecordFunctionCallsEngine,
         ClientCheckCode::RecordFunctionDoesIo,
         ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind,
         ClientCheckCode::PanicStrategyIsAbort,
@@ -168,7 +168,7 @@ impl ClientCheckCode {
             Self::DurableBodySwallowsSuspend => CheckProblemCode::DurableBodySwallowsSuspend,
             Self::BodySourceNotAvailable => CheckProblemCode::BodySourceNotAvailable,
             Self::BodyScanBoundReached => CheckProblemCode::BodyScanBoundReached,
-            Self::RecordFunctionCallsHorsies => CheckProblemCode::RecordFunctionCallsHorsies,
+            Self::RecordFunctionCallsEngine => CheckProblemCode::RecordFunctionCallsEngine,
             Self::RecordFunctionDoesIo => CheckProblemCode::RecordFunctionDoesIo,
             Self::BlockingDurableBodyNeedsPanicUnwind => {
                 CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind
@@ -238,7 +238,7 @@ impl ClientCheckCode {
             | ClientCheckCode::WaitMemberListNotLiteral
             | ClientCheckCode::DurableBodyConcurrencyPrimitive
             | ClientCheckCode::DurableBodySwallowsSuspend
-            | ClientCheckCode::RecordFunctionCallsHorsies
+            | ClientCheckCode::RecordFunctionCallsEngine
             | ClientCheckCode::RecordFunctionDoesIo
             | ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind
             | ClientCheckCode::PanicStrategyIsAbort

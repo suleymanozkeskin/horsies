@@ -6,7 +6,7 @@
 //!   listens, none when it polls ([`AppOutboxRelays`]). An app database that
 //!   does not answer stops neither the start of the worker nor the relays of
 //!   the others: its relay polls until its LISTEN is set up. An entry on the
-//!   horsies database has neither. The worker owns them and closes the pools
+//!   Perennial database has neither. The worker owns them and closes the pools
 //!   when it shuts down.
 //! - The relay of each database runs on its own: one bounded pass (at most
 //!   `RELAY_BATCH` rows; rows that stay queued are reported and passed over) at
@@ -120,7 +120,7 @@ pub struct AppOutboxListenStopped {
 /// What every relay of a worker uses besides its own pool and wake.
 #[derive(Clone)]
 pub(crate) struct RelayLoopInputs {
-    pub(crate) horsies_pool: Arc<CorePool>,
+    pub(crate) perennial_pool: Arc<CorePool>,
     pub(crate) log: StatementLog,
     /// Sends the notices that an applied call owes, the doorbell of the run that
     /// it made among them.
@@ -152,7 +152,7 @@ impl AppOutboxRelays {
     /// logged as a warning.
     ///
     /// Counts the connections of one worker to each server of a relay
-    /// ([`servers_of`]): on the server of the horsies database, `worker_own`
+    /// ([`servers_of`]): on the server of the Perennial database, `worker_own`
     /// (the worker's own connections) and the relays of the app databases on
     /// it; on every other server, the relays of the app databases on it
     /// together. The start reads no slots of a server, so a server that does
@@ -323,7 +323,7 @@ impl AppOutboxRelays {
     #[cfg(test)]
     pub(crate) async fn relay_each_once(
         &self,
-        horsies_pool: &CorePool,
+        perennial_pool: &CorePool,
         codec: Option<&dyn ValueCodec>,
     ) -> Vec<AppDatabaseRelayReport> {
         let inputs = RelayInputs {
@@ -338,7 +338,7 @@ impl AppOutboxRelays {
         let mut reports = Vec::with_capacity(self.relays.len());
         for relay in &self.relays {
             let mut walk = RelayWalk::default();
-            reports.push(relay_pass(relay, horsies_pool, inputs, limits, &mut walk).await);
+            reports.push(relay_pass(relay, perennial_pool, inputs, limits, &mut walk).await);
         }
         reports
     }
@@ -387,30 +387,30 @@ fn relay_of(
 }
 
 /// The servers that `relays` connect to, each with the connections of one
-/// worker to it ([`connections_by_server`]). The server of the horsies database
+/// worker to it ([`connections_by_server`]). The server of the Perennial database
 /// (`settings.config`'s database URL) counts `worker_own` too; with no relay on
 /// it, it is not in the list (the worker's own count is compared at its boot).
-/// Connects to nothing. A URL of the horsies database that names no server gives
+/// Connects to nothing. A URL of the Perennial database that names no server gives
 /// an empty list and a warning.
 fn servers_of(
     relays: &[Arc<AppOutboxRelay>],
     worker_own: &WorkerConnectionNeed,
     settings: RelaySettings<'_>,
 ) -> Vec<RelayServer> {
-    let horsies_url = &settings.config.database_url;
-    let horsies_server = match ServerAddress::of_url(horsies_url, settings.environment) {
+    let perennial_url = &settings.config.database_url;
+    let perennial_server = match ServerAddress::of_url(perennial_url, settings.environment) {
         Ok(server) => server,
         Err(cause) => {
             tracing::warn!(
                 error = %cause,
-                "the server of the horsies database could not be read from its URL ({cause}); \
+                "the server of the Perennial database could not be read from its URL ({cause}); \
                  the relay connections of the app databases were not compared with any server"
             );
             return Vec::new();
         }
     };
     let counts = connections_by_server(
-        (horsies_server, worker_own.clone()),
+        (perennial_server, worker_own.clone()),
         relays
             .iter()
             .map(|relay| (relay.server.clone(), relay.connections.clone()))
@@ -467,8 +467,8 @@ async fn relay_until_stopped(
     };
     let mut walk = RelayWalk::default();
     while !stop.is_cancelled() {
-        let horsies_pool = &inputs.horsies_pool;
-        let report = relay_pass(&relay, horsies_pool, pass_inputs, limits, &mut walk).await;
+        let perennial_pool = &inputs.perennial_pool;
+        let report = relay_pass(&relay, perennial_pool, pass_inputs, limits, &mut walk).await;
         if let AppDatabaseRelayOutcome::Relayed(relayed) = &report.outcome {
             inputs
                 .telemetry
@@ -530,13 +530,13 @@ pub enum AppDatabaseRelayOutcome {
 /// command that stays queued.
 async fn relay_pass(
     relay: &AppOutboxRelay,
-    horsies_pool: &CorePool,
+    perennial_pool: &CorePool,
     inputs: RelayInputs<'_>,
     limits: PassLimits<'_>,
     walk: &mut RelayWalk,
 ) -> AppDatabaseRelayReport {
     let outbox = (&relay.pool, &relay.outbox);
-    let relayed = relay_outbox(horsies_pool, outbox, inputs, limits, walk).await;
+    let relayed = relay_outbox(perennial_pool, outbox, inputs, limits, walk).await;
     let database = relay.outbox.database();
     let source = RelaySource::AppDatabase(database);
     let outcome = match relayed {
@@ -555,8 +555,8 @@ async fn relay_pass(
 /// Where a relay pass reads its commands.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RelaySource<'a> {
-    /// The held commands of the horsies database.
-    HorsiesDatabase,
+    /// The held commands of the Perennial database.
+    PerennialDatabase,
     /// The outbox of a separate app database.
     AppDatabase(&'a AppDatabaseName),
 }
@@ -564,7 +564,7 @@ pub(crate) enum RelaySource<'a> {
 impl fmt::Display for RelaySource<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HorsiesDatabase => formatter.write_str("the horsies database"),
+            Self::PerennialDatabase => formatter.write_str("the Perennial database"),
             Self::AppDatabase(database) => write!(formatter, "app database {database}"),
         }
     }
@@ -750,7 +750,7 @@ fn log_commands_of_newer_version(
         commands,
         %command_id,
         payload_version,
-        "{commands} caller commands from {source} stay queued: a newer version of horsies wrote \
+        "{commands} caller commands from {source} stay queued: a newer version of Perennial wrote \
          them, and this worker cannot read them. The first is caller command {command_id} with \
          the payload version {payload_version}. A worker of the newer version applies them"
     );
@@ -831,7 +831,7 @@ mod tests {
         let capture = LogCapture::new();
         let _default = capture.set_default();
 
-        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+        log_relay_failures(RelaySource::PerennialDatabase, &report);
 
         let lines = capture.lines_starting(tracing::Level::ERROR, "");
         let named: Vec<Option<&str>> = lines.iter().map(|line| line.field("command_id")).collect();
@@ -857,7 +857,7 @@ mod tests {
         let capture = LogCapture::new();
         let _default = capture.set_default();
 
-        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+        log_relay_failures(RelaySource::PerennialDatabase, &report);
 
         let lines = capture.lines_starting(tracing::Level::WARN, "");
         let named: Vec<Option<&str>> = lines.iter().map(|line| line.field("command_id")).collect();
@@ -893,7 +893,7 @@ mod tests {
     async fn start(declared: &AppDatabases) -> Result<AppOutboxRelays, AppOutboxRelayRefused> {
         AppOutboxRelays::start(
             declared,
-            &PostgresConfig::from_database_url("postgresql://horsies@127.0.0.1:1/horsies"),
+            &PostgresConfig::from_database_url("postgresql://perennial@127.0.0.1:1/perennial"),
             &super::super::worker_pass_tests::test_worker_own_connections(),
             LoopWork::NoLoops,
             &ConnectionEnvironment::isolated(),
@@ -902,9 +902,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_relay_starts_for_each_separate_app_database_and_none_for_the_horsies_database() {
+    async fn a_relay_starts_for_each_separate_app_database_and_none_for_the_perennial_database() {
         let declared = AppDatabases::new([
-            ("main", AppDatabaseLocation::SameAsHorsiesDatabase),
+            ("main", AppDatabaseLocation::SameAsEngineDatabase),
             ("orders", polled("postgresql://app@127.0.0.1:1/orders")),
             ("billing", polled("postgresql://app@127.0.0.1:1/billing")),
         ])

@@ -1,4 +1,4 @@
-//! The database clock (`horsies_now()`): the bound that a repair loop reads
+//! The database clock (`perennial_now()`): the bound that a repair loop reads
 //! and gives to a list as its time bound. A time written by the engine and
 //! this time come from one clock.
 
@@ -19,13 +19,13 @@ use crate::db::{CorePool, TypedStatement};
 
 pub(crate) static DATABASE_TIME: TypedStatement = TypedStatement::new(
     "database_time_read",
-    "SELECT horsies.horsies_now() AS database_time",
+    "SELECT perennial.perennial_now() AS database_time",
     &[],
 );
 
 /// The database time: the bound that a repair loop reads after its fix is
 /// deployed and gives as a list's time bound. A quarantine time is
-/// `horsies_now()` of its transaction, so the bound and the times come from
+/// `perennial_now()` of its transaction, so the bound and the times come from
 /// one clock. Writes nothing.
 ///
 /// Errors: a failed statement or a row that does not decode.

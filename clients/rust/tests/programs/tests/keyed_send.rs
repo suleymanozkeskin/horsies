@@ -5,10 +5,10 @@ mod common;
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CallName, KeyedSendOutcome, Once, Task, TestRuntime, TestSettings, WaitAnswer, WaitError,
 };
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_program_test_support::database::ScratchDatabase;
 use standard_programs::keyed_send::app::definitions;
 use standard_programs::keyed_send::domain::{ReportFormat, ReportInput};
 use standard_programs::keyed_send::main::request_report;
@@ -123,7 +123,9 @@ async fn a_keyed_send_whose_reply_is_lost_makes_one_run() -> TestResult {
                         }
                     }
                 }
-                other => return Err(format!("expected Sent or MaybeKeyedSent, got {other:?}").into()),
+                other => {
+                    return Err(format!("expected Sent or MaybeKeyedSent, got {other:?}").into());
+                }
             };
             // The key names the run that the lost reply made: the same send again is a replay of it.
             let again = match rt

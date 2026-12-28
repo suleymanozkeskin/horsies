@@ -33,7 +33,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app import instance
 from faults.tier1.app.instance import app, fault_echo
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
@@ -111,7 +111,7 @@ CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'producer-pg',
 )
 DEFAULT_FAKETIME_DIRECT_DB_URL: Final = (
-    'postgresql://horsies:horsies@pg-faketime:5432/horsies_faults'
+    'postgresql://perennial:perennial@pg-faketime:5432/perennial_faults'
     '?application_name=fault_faketime_admin'
 )
 
@@ -198,9 +198,9 @@ async def _read_schedule_summary(db_url: str, schedule_name: str) -> tuple[int, 
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT COUNT(*)::int, MAX(horsies.horsies_uuid_time(t.id))
-                    FROM horsies.horsies_task_runs t
-                    JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id
+                    SELECT COUNT(*)::int, MAX(perennial.perennial_uuid_time(t.id))
+                    FROM perennial.perennial_task_runs t
+                    JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = t.schedule_name_id
                     WHERE sn.name = %s AND t.origin = 2
                     """,
                     (schedule_name,),

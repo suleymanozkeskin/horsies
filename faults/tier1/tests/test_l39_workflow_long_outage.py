@@ -15,7 +15,7 @@
      ``liveness_regain_bound_s`` of ``25s`` / ``95s`` respectively).
      Observability note: with ``pool_size >= 2``, the reaper's advisory gate
      (``run_under_gate``) skips intervals as ``GatedPass::Unavailable`` during
-     full ``db.refuse`` without incrementing ``horsies_recovery_pass_failures_total``.
+     full ``db.refuse`` without incrementing ``perennial_recovery_pass_failures_total``.
      Elapsed reaper intervals are therefore proven by wall-clock outage duration,
      zero worker backends, and live worker ``/livez`` rather than a per-pass
      failure counter.
@@ -40,12 +40,12 @@
      ``4 * notify_poll_interval_s + 2s`` (requiring at least
      ``2 * notify_poll_interval_s + 1s``) while verifying via public worker HTTP
      probes (``/livez == 200`` claim loop turning, ``/readyz == 503`` liveness
-     lock not held, and ``/metrics`` ``horsies_worker_claim_passes_total`` delta
+     lock not held, and ``/metrics`` ``perennial_worker_claim_passes_total`` delta
      ``== 0``) that the claim loop stayed live with its gate closed and claimed
      zero tasks before regain.
   4. Re-enables ``worker-session-pg`` (positive control) and asserts the worker
      regains its liveness session, ``/readyz`` returns ``200``,
-     ``horsies_worker_claim_passes_total{result="claimed"}`` advances, and all 4
+     ``perennial_worker_claim_passes_total{result="claimed"}`` advances, and all 4
      tasks complete in 1 attempt each.
 """
 

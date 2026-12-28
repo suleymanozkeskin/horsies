@@ -43,8 +43,8 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 
 ## Claim Loop
 
-- A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`. A send of one task by its one statement on a direct or session-mode connection owes none: it rings the doorbell itself, in the round trip of the send.
-- A returned permit owes one notice when it stays free: `horsies_permits_queue_<queue id>` for the cap of a queue, `horsies_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
+- A write owes one doorbell notice for each route that it makes ready. The channel is `perennial_route_<route id>`. A send of one task by its one statement on a direct or session-mode connection owes none: it rings the doorbell itself, in the round trip of the send.
+- A returned permit owes one notice when it stays free: `perennial_permits_queue_<queue id>` for the cap of a queue, `perennial_permits_cluster` for the cap of the cluster. A worker hears the queues of its routes and the cluster, so a permit that another worker or another route gives back starts a claim at once.
 - A claim passes over a permit row that another session has locked. When a permit is free in such a row, the worker claims again after 5 ms, then after twice as long each time, up to the poll interval of 5 seconds.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
 - A claim that took as many entries as it may is followed by another one at once. A claim that took fewer saw the end of the due entries.
@@ -63,42 +63,42 @@ The live tables have these storage parameters. A live table is small and its row
 
 | Table | Storage parameters |
 |---|---|
-| `horsies_attempt_queue` | `fillfactor=80, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
-| `horsies_caller_commands` | `fillfactor=90, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_child_process_incidents` | `fillfactor=100` |
-| `horsies_feed_counter` | `fillfactor=50` |
-| `horsies_feed_pending` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
-| `horsies_feed_readers` | `fillfactor=50` |
-| `horsies_idempotency_keys` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=10000` |
-| `horsies_operator_commands` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_queue_pauses` | `fillfactor=100` |
-| `horsies_queue_permit_stripes` | `fillfactor=50` |
-| `horsies_run_change_notices` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_run_change_waiters` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_run_limit_growths` | `fillfactor=90` |
-| `horsies_run_limit_keys` | `fillfactor=70` |
-| `horsies_run_limit_places` | `fillfactor=70` |
-| `horsies_run_limit_waiters` | `fillfactor=100` |
-| `horsies_schedule_definitions` | `fillfactor=100` |
-| `horsies_schedule_fire_refusals` | `fillfactor=100` |
-| `horsies_wake_up_queue` | `fillfactor=70, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
-| `horsies_workers` | `fillfactor=50` |
-| `horsies_workflow_run_inbox` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
-| `horsies_workflow_run_open_waits` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_workflow_run_quarantines` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_workflow_run_ready_steps` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
-| `horsies_workflow_run_wait_answers` | `fillfactor=100` |
+| `perennial_attempt_queue` | `fillfactor=80, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_caller_commands` | `fillfactor=90, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_child_process_incidents` | `fillfactor=100` |
+| `perennial_feed_counter` | `fillfactor=50` |
+| `perennial_feed_pending` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_feed_readers` | `fillfactor=50` |
+| `perennial_idempotency_keys` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=10000` |
+| `perennial_operator_commands` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_queue_pauses` | `fillfactor=100` |
+| `perennial_queue_permit_stripes` | `fillfactor=50` |
+| `perennial_run_change_notices` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_run_change_waiters` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_run_limit_growths` | `fillfactor=90` |
+| `perennial_run_limit_keys` | `fillfactor=70` |
+| `perennial_run_limit_places` | `fillfactor=70` |
+| `perennial_run_limit_waiters` | `fillfactor=100` |
+| `perennial_schedule_definitions` | `fillfactor=100` |
+| `perennial_schedule_fire_refusals` | `fillfactor=100` |
+| `perennial_wake_up_queue` | `fillfactor=70, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_workers` | `fillfactor=50` |
+| `perennial_workflow_run_inbox` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000, autovacuum_vacuum_cost_delay=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_insert_threshold=10000` |
+| `perennial_workflow_run_open_waits` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_quarantines` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_ready_steps` | `fillfactor=100, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_threshold=1000` |
+| `perennial_workflow_run_wait_answers` | `fillfactor=100` |
 
 A leaf partition of a fact table gets one of four profiles when the partition manager creates it:
 
 | Profile | Tables | Parameters |
 |---------|--------|------------|
-| Append only | The task fact tables, `horsies_workflow_run_step_outcomes`, `horsies_workflow_run_signal_replies`, `horsies_workflow_run_published_values`, `horsies_workflow_run_wake_ups`, `horsies_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
-| Workflow runs | `horsies_workflow_runs` | `fillfactor = 70`, `autovacuum_vacuum_insert_scale_factor = 0` |
-| Workflow run steps | `horsies_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
-| Workflow run signals | `horsies_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |
+| Append only | The task fact tables, `perennial_workflow_run_step_outcomes`, `perennial_workflow_run_signal_replies`, `perennial_workflow_run_published_values`, `perennial_workflow_run_wake_ups`, `perennial_workflow_run_events` | `fillfactor = 100`, `autovacuum_vacuum_insert_scale_factor = 0`, `autovacuum_vacuum_insert_threshold = 100000`, `autovacuum_freeze_min_age = 0` |
+| Workflow runs | `perennial_workflow_runs` | `fillfactor = 70`, `autovacuum_vacuum_insert_scale_factor = 0` |
+| Workflow run steps | `perennial_workflow_run_steps` | `fillfactor = 63`, `autovacuum_vacuum_insert_scale_factor = 0` |
+| Workflow run signals | `perennial_workflow_run_signals` | `fillfactor = 90`, `autovacuum_vacuum_insert_scale_factor = 0` |
 
-Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/horsies/operations/autovacuum-tuning/).
+Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/perennial/operations/autovacuum-tuning/).
 
 ## Retention Cost
 
@@ -106,18 +106,18 @@ Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. 
 
 An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range. Each pass visits every pinned range, and goes on in a range where the last pass of the worker stopped. The purge has a loop of its own in the worker, so it delays no recovery pass, and the stop of the worker does not wait for it.
 
-The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 3 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 3 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/perennial/internals/operational-indexes/#partition-layout).
 
 ## Notice Bounds
 
 | Bound | Value |
 |-------|-------|
 | Rows that one drain takes | 1,048 (8 MiB of payloads of the largest size) |
-| Owed rows in `horsies_notice_outbox` | 65,536 |
+| Owed rows in `perennial_notice_outbox` | 65,536 |
 | Payload of one notice | Fewer than 8,000 bytes |
 | Channel name | Fewer than 64 bytes |
 
-A drain commits with `synchronous_commit` off. It does not wait for a synchronous standby. See [Notifications](/horsies/internals/database-schema/#notifications).
+A drain commits with `synchronous_commit` off. It does not wait for a synchronous standby. See [Notifications](/perennial/internals/database-schema/#notifications).
 
 ## Feed Bounds
 
@@ -126,7 +126,7 @@ A drain commits with `synchronous_commit` off. It does not wait for a synchronou
 | Pending transactions that one sequencer transaction moves | 1,000 |
 | Cadence of the sequencer | 100 ms |
 | Events in one group | 1,000 |
-| Positions in one leaf of `horsies_feed_events` | 67,108,864 |
+| Positions in one leaf of `perennial_feed_events` | 67,108,864 |
 | Empty leaves created ahead of the counter | 2 |
 | Minimum retention of a feed leaf | 7 days |
 
@@ -169,7 +169,7 @@ The 28 texts of one leaf take 2.6 MB together. A connection holds only the state
 
 After a change of the period, a connection holds the statements of the new leaf beside those of the old one. The pool replaces a connection after `recycle_after` (30 minutes with no setting), and the new connection holds none.
 
-This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of horsies come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
+This memory is private to the server process of the connection: it is not part of `shared_buffers`. The plans of the statements inside the PL/pgSQL functions of Perennial come on top: 5.8 MB for a connection that ran inline steps, measured in a new database.
 
 A connection through PgBouncer in transaction mode prepares none of these statements.
 
@@ -179,6 +179,6 @@ Source: `core/src/db/leaf_statements.rs`.
 
 - A usual send takes 1 round trip, for 1 to 1,000 items. A send takes the longer way of 11 round trips or more when its task has a run limit, when its key exists already, when more than one item has a key, or when an attempt or a wake-up makes it. Each end takes up to 5. Run workers and producers close to PostgreSQL.
 - A producer process remembers what a task definition gives a send: the stored options of the task, the priority of its queue and its retention class. After a deploy that changes one of them, the first send of that task from each producer process takes 4 round trips, and each later send takes 1 again. The first start of one run of a workflow version whose retention class changed takes 4 round trips too, or the 10 of the transaction.
-- A worker listens for notices on a session URL: see [Broker Connections](/horsies/configuration/broker-connections/).
+- A worker listens for notices on a session URL: see [Broker Connections](/perennial/configuration/broker-connections/).
 - Each pooled connection that keeps its session can hold up to 8 MB of prepared statements in its server process. For the memory of the server, count 8 MB for each connection of each pool, beside the usual memory of a PostgreSQL connection.
 - A capped queue takes 5 round trips for each claim and an uncapped queue takes 1. A cap costs round trips.

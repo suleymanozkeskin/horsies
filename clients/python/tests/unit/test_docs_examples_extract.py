@@ -189,7 +189,7 @@ class TestExtractAll:
         docs.mkdir(parents=True)
         (docs / 'page.md').write_text('```python\nx = 1\n```\n')
         (docs / 'empty.md').write_text('no code\n')
-        (root / 'clients' / 'python' / 'horsies' / '.agents' / 'skills').mkdir(parents=True)
+        (root / 'clients' / 'python' / 'perennial' / '.agents' / 'skills').mkdir(parents=True)
         output = tmp_path / 'out'
         stale = output / 'old_page'
         stale.mkdir(parents=True)
@@ -205,7 +205,7 @@ class TestExtractAll:
         docs.mkdir(parents=True)
         (docs / 'a.md').write_text('```python\nx = (\n```\n')
         (docs / 'b.md').write_text('<!-- check: bogus -->\n```python\nx = 1\n```\n')
-        (root / 'clients' / 'python' / 'horsies' / '.agents' / 'skills').mkdir(parents=True)
+        (root / 'clients' / 'python' / 'perennial' / '.agents' / 'skills').mkdir(parents=True)
         errors = extract_all(root, tmp_path / 'out')
         assert sorted(type(error).__name__ for error in errors) == ['UnknownMarker', 'UnparsableBlock']
 

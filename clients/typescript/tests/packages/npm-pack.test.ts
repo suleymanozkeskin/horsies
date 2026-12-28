@@ -9,23 +9,23 @@ import { describe, test } from "node:test";
 import { npmPack, packedTarballOf } from "./npm-pack.ts";
 
 const ENTRY = {
-  name: "@horsies/native-linux-x64-gnu",
+  name: "perennial-engine-linux-x64-gnu",
   version: "0.8.1",
-  filename: "horsies-native-linux-x64-gnu-0.8.1.tgz",
+  filename: "perennial-engine-linux-x64-gnu-0.8.1.tgz",
   integrity: "sha512-abc",
   shasum: "0123",
-  files: [{ path: "package.json", size: 1, mode: 420 }, { path: "horsies.linux-x64-gnu.node", size: 2, mode: 420 }],
+  files: [{ path: "package.json", size: 1, mode: 420 }, { path: "perennial.linux-x64-gnu.node", size: 2, mode: 420 }],
 };
 
 describe("packedTarballOf", () => {
   test("reads the one tarball of the output", () => {
     assert.deepEqual(packedTarballOf([ENTRY]), {
-      name: "@horsies/native-linux-x64-gnu",
+      name: "perennial-engine-linux-x64-gnu",
       version: "0.8.1",
-      filename: "horsies-native-linux-x64-gnu-0.8.1.tgz",
+      filename: "perennial-engine-linux-x64-gnu-0.8.1.tgz",
       integrity: "sha512-abc",
       shasum: "0123",
-      files: ["package.json", "horsies.linux-x64-gnu.node"],
+      files: ["package.json", "perennial.linux-x64-gnu.node"],
     });
   });
 
@@ -42,7 +42,7 @@ describe("packedTarballOf", () => {
 
 describe("npmPack", () => {
   test("packs a package folder and gives the tarball", () => {
-    const folder = mkdtempSync(join(tmpdir(), "horsies-npm-pack-test-"));
+    const folder = mkdtempSync(join(tmpdir(), "perennial-npm-pack-test-"));
 
     try {
       writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "pack-check", version: "1.0.0", files: ["a.txt"] }));
@@ -59,7 +59,7 @@ describe("npmPack", () => {
   });
 
   test("NpmFailed: a folder without a package.json", () => {
-    const folder = mkdtempSync(join(tmpdir(), "horsies-npm-pack-test-"));
+    const folder = mkdtempSync(join(tmpdir(), "perennial-npm-pack-test-"));
 
     try {
       const packed = npmPack(folder, folder);

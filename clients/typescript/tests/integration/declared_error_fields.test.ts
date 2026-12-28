@@ -1,5 +1,5 @@
 // The data of a declared error that a body returns reaches the caller with every field, whatever the name of the field, on
-// the test runtime. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// the test runtime. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -15,7 +15,7 @@ import {
   err,
   h,
   implement,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

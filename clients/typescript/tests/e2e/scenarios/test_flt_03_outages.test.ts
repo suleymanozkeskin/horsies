@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 import * as helpers from "./helpers.ts";
@@ -55,7 +55,7 @@ function sleepMs(ms: number): Promise<void> {
 }
 
 async function waitMade(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   node: string | number,
   definition: unknown,
@@ -81,7 +81,7 @@ function stepRunIdOf(step: H.StepFacts, subject: string): H.TaskRunId | H.Workfl
 }
 
 async function regionRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<{ readonly regionId: string }, RegionDone>,
 ): Promise<{

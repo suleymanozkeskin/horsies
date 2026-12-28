@@ -1,4 +1,4 @@
-"""Plain domain records for graph_fanout. No horsies name."""
+"""Plain domain records for graph_fanout. No Perennial name."""
 
 from dataclasses import dataclass
 

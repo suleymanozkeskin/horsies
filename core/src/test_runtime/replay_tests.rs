@@ -30,18 +30,18 @@ use crate::test_support::TestDatabase;
 /// A hash of every row of the tables that a replay must not touch.
 async fn snapshot(database: &TestDatabase) -> String {
     let tables = [
-        "horsies_workflow_runs",
-        "horsies_workflow_run_steps",
-        "horsies_workflow_run_events",
-        "horsies_wake_up_queue",
-        "horsies_attempt_queue",
-        "horsies_task_runs",
+        "perennial_workflow_runs",
+        "perennial_workflow_run_steps",
+        "perennial_workflow_run_events",
+        "perennial_wake_up_queue",
+        "perennial_attempt_queue",
+        "perennial_task_runs",
     ];
     let mut parts = Vec::new();
     for table in tables {
         let sql = format!(
             "SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') \
-             FROM horsies.{table} t"
+             FROM perennial.{table} t"
         );
         let row = database.client().query_one(&sql, &[]).await.expect("hash");
         parts.push(row.get::<_, String>(0));

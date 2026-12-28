@@ -304,7 +304,7 @@ impl ManifestValue for RelayPollEveryMicros {
 
 /// The manifest form of a [`RelayWake`].
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum RelayWakeManifest {

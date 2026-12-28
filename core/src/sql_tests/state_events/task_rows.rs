@@ -32,29 +32,29 @@ const EXPIRED_IN_LINE_CODE: &str = DeadlineCause::DeadlinePassedWaitingForLimitP
 /// and the attempts that hold one.
 const READ_TASK: &str = "\
 SELECT q.state AS entry_state, q.attempt AS entry_attempt, q.stop_cause, \
-       q.due_at <= horsies.horsies_now() AS entry_is_due, \
-       q.lease_until > horsies.horsies_now() AS lease_is_live, \
-       q.deadline > horsies.horsies_now() AS entry_deadline_is_ahead, \
-       r.deadline > horsies.horsies_now() AS sent_deadline_is_ahead, \
-       EXISTS (SELECT 1 FROM horsies.horsies_attempt_drain_releases d \
+       q.due_at <= perennial.perennial_now() AS entry_is_due, \
+       q.lease_until > perennial.perennial_now() AS lease_is_live, \
+       q.deadline > perennial.perennial_now() AS entry_deadline_is_ahead, \
+       r.deadline > perennial.perennial_now() AS sent_deadline_is_ahead, \
+       EXISTS (SELECT 1 FROM perennial.perennial_attempt_drain_releases d \
                WHERE d.task_run_id = r.id AND d.attempt = q.attempt) AS body_ran_before, \
        e.outcome, e.ended_by, e.ended_how, e.final_attempt, c.code AS end_code, \
        s.ended_by AS first_attempt_ended_by, \
-       EXISTS (SELECT 1 FROM horsies.horsies_task_run_ends o \
+       EXISTS (SELECT 1 FROM perennial.perennial_task_run_ends o \
                WHERE o.task_run_id = $2) AS other_has_ended, \
-       (SELECT count(*) FROM horsies.horsies_run_limit_places p \
+       (SELECT count(*) FROM perennial.perennial_run_limit_places p \
         WHERE p.holder_id = r.id) AS places, \
-       (SELECT count(*) FROM horsies.horsies_run_limit_waiters w \
+       (SELECT count(*) FROM perennial.perennial_run_limit_waiters w \
         WHERE w.subject_id = r.id) AS line_entries, \
        (SELECT coalesce(sum(t.capacity - t.free), 0) \
-        FROM horsies.horsies_queue_permit_stripes t) AS permits_out, \
-       (SELECT count(*) FROM horsies.horsies_attempt_queue h \
+        FROM perennial.perennial_queue_permit_stripes t) AS permits_out, \
+       (SELECT count(*) FROM perennial.perennial_attempt_queue h \
         WHERE h.state IN (2, 3, 5)) AS attempts_with_a_permit \
-FROM horsies.horsies_task_runs r \
-LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = r.id \
-LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id \
-LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-LEFT JOIN horsies.horsies_task_run_superseded_attempts s ON s.task_run_id = r.id \
+FROM perennial.perennial_task_runs r \
+LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = r.id \
+LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = r.id \
+LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
+LEFT JOIN perennial.perennial_task_run_superseded_attempts s ON s.task_run_id = r.id \
 WHERE r.id = $1";
 
 /// What no run is left to hold after a pair settled, with the count of it. The
@@ -62,44 +62,44 @@ WHERE r.id = $1";
 const LEFT_BEHIND: [(&str, &str); 7] = [
     (
         "entries",
-        "SELECT count(*) FROM horsies.horsies_attempt_queue",
+        "SELECT count(*) FROM perennial.perennial_attempt_queue",
     ),
     (
         "limit line entries",
-        "SELECT count(*) FROM horsies.horsies_run_limit_waiters",
+        "SELECT count(*) FROM perennial.perennial_run_limit_waiters",
     ),
     (
         "limit places",
-        "SELECT count(*) FROM horsies.horsies_run_limit_places",
+        "SELECT count(*) FROM perennial.perennial_run_limit_places",
     ),
     (
         "limit keys",
-        "SELECT count(*) FROM horsies.horsies_run_limit_keys",
+        "SELECT count(*) FROM perennial.perennial_run_limit_keys",
     ),
     (
         "permits that did not come back",
-        "SELECT coalesce(sum(capacity - free), 0) FROM horsies.horsies_queue_permit_stripes",
+        "SELECT coalesce(sum(capacity - free), 0) FROM perennial.perennial_queue_permit_stripes",
     ),
     (
         "open idempotency keys",
-        "SELECT count(*) FROM horsies.horsies_idempotency_keys WHERE state = 1",
+        "SELECT count(*) FROM perennial.perennial_idempotency_keys WHERE state = 1",
     ),
     (
         "idempotency keys with another end than their run",
-        "SELECT count(*) FROM horsies.horsies_idempotency_keys k \
-         JOIN horsies.horsies_task_run_ends e ON e.task_run_id = k.subject_id \
+        "SELECT count(*) FROM perennial.perennial_idempotency_keys k \
+         JOIN perennial.perennial_task_run_ends e ON e.task_run_id = k.subject_id \
          WHERE k.end_kind <> e.outcome",
     ),
 ];
 
 /// Removes the open work of every run and gives every permit back.
 const DELETE_OPEN_WORK: [&str; 6] = [
-    "DELETE FROM horsies.horsies_attempt_queue",
-    "DELETE FROM horsies.horsies_run_limit_waiters",
-    "DELETE FROM horsies.horsies_run_limit_places",
-    "DELETE FROM horsies.horsies_run_limit_keys",
-    "DELETE FROM horsies.horsies_idempotency_keys",
-    "UPDATE horsies.horsies_queue_permit_stripes SET free = capacity",
+    "DELETE FROM perennial.perennial_attempt_queue",
+    "DELETE FROM perennial.perennial_run_limit_waiters",
+    "DELETE FROM perennial.perennial_run_limit_places",
+    "DELETE FROM perennial.perennial_run_limit_keys",
+    "DELETE FROM perennial.perennial_idempotency_keys",
+    "UPDATE perennial.perennial_queue_permit_stripes SET free = capacity",
 ];
 
 impl TaskWorld {

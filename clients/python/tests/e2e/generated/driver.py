@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final, Literal
 
-import horsies
+import perennial
 from tests.e2e.generated.bounds import (
     EVENT_HEADROOM_SECONDS,
     IDLE_STEPS,
@@ -182,11 +182,11 @@ class _Counter:
         )
 
 
-async def live_worker_ids(app: horsies.AsyncHorsies) -> frozenset[object] | EngineFailure:
+async def live_worker_ids(app: perennial.AsyncPerennial) -> frozenset[object] | EngineFailure:
     health = await app.ops.health()
-    if not isinstance(health, horsies.Found):
+    if not isinstance(health, perennial.Found):
         return EngineFailure('ops.health', repr(health))
-    return frozenset(w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE)
+    return frozenset(w.id for w in health.value.workers if w.state is perennial.WorkerStateCode.LIVE)
 
 
 def _signal_payload(kind: SendSignal) -> GenNote | GenTight | GenAsk:
@@ -200,11 +200,11 @@ def _signal_payload(kind: SendSignal) -> GenNote | GenTight | GenAsk:
             return KeyedGenAsk(question=kind.payload) if keyed else GenAsk(question=kind.payload)
 
 
-async def _signal(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, kind: SendSignal) -> object:
+async def _signal(app: perennial.AsyncPerennial, ref: perennial.AnyWorkflowRunRef, kind: SendSignal) -> object:
     """The outside signal of an event. A dedup key is passed only when the event has one."""
     payload = _signal_payload(kind)
     if isinstance(payload, GenAsk):
-        assert isinstance(ref, horsies.DurableRunRef), f'request-reply signal GenAsk requires a durable run, got {ref}'
+        assert isinstance(ref, perennial.DurableRunRef), f'request-reply signal GenAsk requires a durable run, got {ref}'
         if kind.dedup_key is None:
             return await app.signal(ref, payload, match_key=kind.match_key)
         return await app.signal(ref, payload, match_key=kind.match_key, dedup_key=kind.dedup_key)
@@ -213,51 +213,51 @@ async def _signal(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef, kin
     return await app.signal(ref, payload, match_key=kind.match_key, dedup_key=kind.dedup_key)
 
 
-def _delivery_word(delivery: horsies.SignalDelivery) -> DeliveryOutcome:
+def _delivery_word(delivery: perennial.SignalDelivery) -> DeliveryOutcome:
     match delivery:
-        case horsies.SignalDelivery.DELIVERED:
+        case perennial.SignalDelivery.DELIVERED:
             return 'delivered'
-        case horsies.SignalDelivery.BUFFERED:
+        case perennial.SignalDelivery.BUFFERED:
             return 'buffered'
-        case horsies.SignalDelivery.DUPLICATE:
+        case perennial.SignalDelivery.DUPLICATE:
             return 'duplicate'
 
 
 def _delivery_of(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     """The model's delivery word for the engine's answer to an outside signal."""
     match answer:
-        case horsies.Signaled(sent=sent):
+        case perennial.Signaled(sent=sent):
             return _delivery_word(sent.delivery)
-        case horsies.NotSignaled(reason=horsies.SignalBufferFull()):
+        case perennial.NotSignaled(reason=perennial.SignalBufferFull()):
             return 'buffer_full'
-        case horsies.NotSignaled(reason=horsies.SignalDedupKeyConflict()):
+        case perennial.NotSignaled(reason=perennial.SignalDedupKeyConflict()):
             return 'conflict'
-        case horsies.NotSignaled(reason=horsies.RunAlreadyEnded()):
+        case perennial.NotSignaled(reason=perennial.RunAlreadyEnded()):
             return 'run_ended'
-        case horsies.NotSignaled(reason=horsies.SignalRefusedWorkflowRunEnding()):
+        case perennial.NotSignaled(reason=perennial.SignalRefusedWorkflowRunEnding()):
             return 'run_ending'
         case _:
             raise AssertionError(f'a signal answer that the driver has no delivery word for: {answer!r}')
 
 
-def _running_steps(name: RunningStepsName) -> horsies.RunningSteps:
+def _running_steps(name: RunningStepsName) -> perennial.RunningSteps:
     match name:
         case 'LET_RUNNING_STEPS_FINISH':
-            return horsies.RunningSteps.LET_RUNNING_STEPS_FINISH
+            return perennial.RunningSteps.LET_RUNNING_STEPS_FINISH
         case 'STOP_RUNNING_STEPS':
-            return horsies.RunningSteps.STOP_RUNNING_STEPS
+            return perennial.RunningSteps.STOP_RUNNING_STEPS
 
 
 def _command_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     """The model's word for the engine's answer to an outside command."""
     match answer:
-        case horsies.Applied():
+        case perennial.Applied():
             return 'applied'
-        case horsies.AlreadyInTargetState():
+        case perennial.AlreadyInTargetState():
             return 'already_in_target_state'
-        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+        case perennial.NotApplied(reason=perennial.RunAlreadyEnded()):
             return 'run_already_ended'
-        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+        case perennial.NotApplied(reason=perennial.CommandNotAllowedInState()):
             return 'not_allowed_in_state'
         case _:
             raise AssertionError(f'a command answer that the driver has no word for: {answer!r}')
@@ -265,18 +265,18 @@ def _command_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of a
 
 def _move_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     match answer:
-        case horsies.VersionMoveRecorded():
+        case perennial.VersionMoveRecorded():
             return 'move_recorded'
-        case horsies.NotApplied(reason=horsies.CommandNotAllowedInState()):
+        case perennial.NotApplied(reason=perennial.CommandNotAllowedInState()):
             return 'not_allowed_in_state'
-        case horsies.NotApplied(reason=horsies.RunAlreadyEnded()):
+        case perennial.NotApplied(reason=perennial.RunAlreadyEnded()):
             return 'run_already_ended'
         case _:
             raise AssertionError(f'a move-to-version answer that the driver has no word for: {answer!r}')
 
 
 async def send_event(
-    app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
+    app: perennial.AsyncPerennial, pal: Palette, index: int, event: Event
 ) -> EventReport | EngineFailure:
     """Sends one outside event of a case through `app` (the test runtime's app, or a live caller's) and gives the model's
     word for the answer."""
@@ -306,7 +306,7 @@ async def send_event(
             return EventReport(index, event.window, _command_word(answer), type(answer).__name__)
         case MoveToVersion(version=version):
             ref = target.workflow_ref
-            assert isinstance(ref, horsies.DurableRunRef), f'a version move of a non-durable run {event.kind.path}'
+            assert isinstance(ref, perennial.DurableRunRef), f'a version move of a non-durable run {event.kind.path}'
             answer = await app.move_to_version(ref, version=version, reason='generated case')
             return EventReport(index, event.window, _move_word(answer), type(answer).__name__)
 
@@ -316,7 +316,7 @@ class _StepCap:
     """A run to idle that needed `IDLE_STEPS` steps without going idle."""
 
 
-async def _run_to_idle(runtime: horsies.TestRuntime, counter: _Counter) -> int | EngineFailure | _StepCap:
+async def _run_to_idle(runtime: perennial.TestRuntime, counter: _Counter) -> int | EngineFailure | _StepCap:
     """Steps until a step does no work; arms the faults before their steps. Gives the steps that did work."""
     worked = 0
     for _ in range(IDLE_STEPS):
@@ -324,7 +324,7 @@ async def _run_to_idle(runtime: horsies.TestRuntime, counter: _Counter) -> int |
         if failure is not None:
             return failure
         stepped = await runtime.run_next()
-        if isinstance(stepped, horsies.Err):
+        if isinstance(stepped, perennial.Err):
             return EngineFailure('test_runtime.step', repr(stepped.error))
         counter.steps += 1
         failure = await _note_fired(runtime, counter)
@@ -336,7 +336,7 @@ async def _run_to_idle(runtime: horsies.TestRuntime, counter: _Counter) -> int |
     return _StepCap()
 
 
-async def _arm_due(runtime: horsies.TestRuntime, counter: _Counter) -> EngineFailure | None:
+async def _arm_due(runtime: perennial.TestRuntime, counter: _Counter) -> EngineFailure | None:
     """Arms the fault that is due before the next step. The engine keeps one armed point: an earlier fault that is still
     armed, or due in the same step, is superseded (design 3.3)."""
     due = counter.take_due()
@@ -352,13 +352,13 @@ async def _arm_due(runtime: horsies.TestRuntime, counter: _Counter) -> EngineFai
     if isinstance(baseline, EngineFailure):
         return baseline
     counter.baseline = baseline
-    runtime.crash_at(horsies.CrashPoint[fault.point])
+    runtime.crash_at(perennial.CrashPoint[fault.point])
     counter.armed = (index, fault)
     counter.mark(index, armed=True)
     return None
 
 
-async def _note_fired(runtime: horsies.TestRuntime, counter: _Counter) -> EngineFailure | None:
+async def _note_fired(runtime: perennial.TestRuntime, counter: _Counter) -> EngineFailure | None:
     """After a step with an armed fault: a changed set of live workers means that the engine died and recovered. The point
     `CHILD_PROCESS_DIES_IN_BODY` replaces no worker; its firing is read from the attempts."""
     if counter.armed is None or counter.armed[1].point == 'CHILD_PROCESS_DIES_IN_BODY':
@@ -393,7 +393,7 @@ def idle_settle_steps(elapsed: timedelta, worked: int, counter: _Counter) -> int
 
 
 async def _settle(
-    runtime: horsies.TestRuntime, counter: _Counter, window: int, window_started: float
+    runtime: perennial.TestRuntime, counter: _Counter, window: int, window_started: float
 ) -> WindowReport | EngineFailure | GridViolation:
     """Settles one window. `window_started`: the monotonic time at which the window began (its clock jump and its outside
     events count toward its real time). Each run to idle and the whole window are measured against their bounds."""
@@ -424,7 +424,7 @@ async def _settle(
             break
         steps = idle_settle_steps(elapsed, worked, counter)
         advanced = await runtime.clock.advance(SETTLE_STEP * steps)
-        if isinstance(advanced, horsies.Err):
+        if isinstance(advanced, perennial.Err):
             return EngineFailure('clock.advance', repr(advanced.error))
         counter.pass_idle_steps(steps - 1)
         elapsed += SETTLE_STEP * steps
@@ -436,28 +436,28 @@ async def _settle(
     return WindowReport(window, working, advances, round(real.total_seconds()))
 
 
-async def _jump_to(runtime: horsies.TestRuntime, target: datetime, window: int) -> EngineFailure | GridViolation | None:
+async def _jump_to(runtime: perennial.TestRuntime, target: datetime, window: int) -> EngineFailure | GridViolation | None:
     now = await runtime.clock.now()
-    if isinstance(now, horsies.Err):
+    if isinstance(now, perennial.Err):
         return EngineFailure('clock.now', repr(now.error))
     ahead = target - now.value
     if ahead <= timedelta(0):
         return GridViolation(window, 'clock_behind', f'the clock is {-ahead} past the start of the window')
     advanced = await runtime.clock.advance(ahead)
-    if isinstance(advanced, horsies.Err):
+    if isinstance(advanced, perennial.Err):
         return EngineFailure('clock.advance', repr(advanced.error))
     return None
 
 
-def root_key(case: Case) -> horsies.Once:
+def root_key(case: Case) -> perennial.Once:
     """The key of the keyed start of the root: one per case, kept for the whole clock span of a case (`KEY_KEEP_LONG_UNITS`
     windows), so a repeat in any window finds it."""
-    return horsies.Once(f'gen-root-{case.seed}', keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+    return perennial.Once(f'gen-root-{case.seed}', keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
 
 
 def root_workflow(
     case: Case, pal: Palette
-) -> horsies.DurableFunction[RunIn, RunSummary, GenError] | horsies.Graph[RunIn, NodeValue]:
+) -> perennial.DurableFunction[RunIn, RunSummary, GenError] | perennial.Graph[RunIn, NodeValue]:
     """The workflow definition of the root run."""
     match case.program:
         case Durable(version=1):
@@ -468,7 +468,7 @@ def root_workflow(
             return pal.workflows.graph
 
 
-async def call_root_start(app: horsies.AsyncHorsies, pal: Palette, case: Case) -> object:
+async def call_root_start(app: perennial.AsyncPerennial, pal: Palette, case: Case) -> object:
     """The call that starts the root: unkeyed, or keyed. It arms nothing: a lost reply is armed by `drive` before the call."""
     workflow = root_workflow(case, pal)
     match case.root_start:
@@ -478,13 +478,13 @@ async def call_root_start(app: horsies.AsyncHorsies, pal: Palette, case: Case) -
             return await app.start_keyed(workflow, run_input(case.program), key=root_key(case))
 
 
-async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> object:
+async def _start_root(case: Case, pal: Palette, runtime: perennial.TestRuntime) -> object:
     """The first call that starts the root, with the reply of the committed start lost once when the case says so."""
     match case.root_start:
         case KeyedStart(lose_first_reply=lose):
             match lose:
                 case True:
-                    runtime.lose_next_reply(horsies.CallName.START)
+                    runtime.lose_next_reply(perennial.CallName.START)
                 case False:
                     pass
         case PlainStart():
@@ -494,17 +494,17 @@ async def _start_root(case: Case, pal: Palette, runtime: horsies.TestRuntime) ->
 
 def _repeat_word(answer: object) -> DeliveryOutcome:  # SAFETY: the answer of an app call on the test runtime, of the classes of the call that the function matches
     match answer:
-        case horsies.AlreadyStarted():
+        case perennial.AlreadyStarted():
             return 'replayed'
-        case horsies.KeyConflict():
+        case perennial.KeyConflict():
             return 'key_conflict'
-        case horsies.MaybeKeyedStarted():
+        case perennial.MaybeKeyedStarted():
             return 'maybe_started'
         case _:
             return 'not_sent'
 
 
-async def repeat_start(app: horsies.AsyncHorsies, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
+async def repeat_start(app: perennial.AsyncPerennial, pal: Palette, case: Case, index: int, event: Event) -> EventReport:
     """The same keyed start of the root again, with the input of the case or with another input (the text of the case and one
     more space), and the model's word for the answer. `not_sent` for any answer that is neither a replay, a key conflict nor a `MaybeKeyedStarted` (the
     checker then names the difference)."""
@@ -538,51 +538,51 @@ def _task_of(pal: Palette, name: str) -> object:
             raise AssertionError(f'unknown palette task {name}')
 
 
-def _once_of(key: SendKey) -> horsies.Once:
+def _once_of(key: SendKey) -> perennial.Once:
     match key.keep:
         case 'forever':
-            return horsies.Once.forever(key.text)
+            return perennial.Once.forever(key.text)
         case 'long':
-            return horsies.Once(key.text, keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
+            return perennial.Once(key.text, keep=TIME_UNIT * KEY_KEEP_LONG_UNITS)
 
 
 async def start_root_send(
-    case: Case, pal: Palette, runtime: horsies.TestRuntime
+    case: Case, pal: Palette, runtime: perennial.TestRuntime
 ) -> SendStartedHow | None | EngineFailure:
     """Starts the outside keyed send root when the case has one; loses its reply once when the case says so."""
     root = case.root_send
     if root is None:
         return None
     if root.lose_first_reply:
-        runtime.lose_next_reply(horsies.CallName.SEND)
+        runtime.lose_next_reply(perennial.CallName.SEND)
     task = _task_of(pal, root.work.palette_task)
     answer = await runtime.app.send_keyed(task, work_input(root.work, 'queued'), key=_once_of(root.key))  # type: ignore[arg-type]  # SAFETY: `_task_of` gives the palette task by name as `object`; `send_keyed` takes a `Task`
     match answer:
-        case horsies.Sent(run=run) | horsies.AlreadySent(run=run):
+        case perennial.Sent(run=run) | perennial.AlreadySent(run=run):
             pal.send_log.append(SendRecord('caller', root.work.path, root.work.palette_task, run))
-            return 'replayed' if isinstance(answer, horsies.AlreadySent) else 'sent'
-        case horsies.MaybeKeyedSent():
+            return 'replayed' if isinstance(answer, perennial.AlreadySent) else 'sent'
+        case perennial.MaybeKeyedSent():
             return 'maybe_started'
         case _:
             return EngineFailure('app.send_keyed', repr(answer))
 
 
-async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> DriveResult:
+async def drive(case: Case, pal: Palette, runtime: perennial.TestRuntime) -> DriveResult:
     """Runs `case` on `runtime` window by window. The ledger tables and the database-step table exist already."""
     counter = _Counter(case.faults)
     base = await runtime.clock.now()
-    if isinstance(base, horsies.Err):
+    if isinstance(base, perennial.Err):
         return EngineFailure('clock.now', repr(base.error))
     failure = await _arm_due(runtime, counter)
     if failure is not None:
         return failure
     started = await _start_root(case, pal, runtime)
     match started:
-        case horsies.Started():
+        case perennial.Started():
             started_how: StartedHow = 'started'
-        case horsies.AlreadyStarted():
+        case perennial.AlreadyStarted():
             started_how = 'replayed'
-        case horsies.MaybeStarted() | horsies.MaybeKeyedStarted():
+        case perennial.MaybeStarted() | perennial.MaybeKeyedStarted():
             started_how = 'maybe_started'
         case _:
             return EngineFailure('app.start', repr(started))
@@ -595,10 +595,10 @@ async def drive(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> Drive
 async def _windows(
     case: Case,
     pal: Palette,
-    runtime: horsies.TestRuntime,
+    runtime: perennial.TestRuntime,
     counter: _Counter,
     base: datetime,
-    root_ref: horsies.DurableRunRef[object, object, object] | horsies.GraphRunRef[object, object],
+    root_ref: perennial.DurableRunRef[object, object, object] | perennial.GraphRunRef[object, object],
     started_how: StartedHow,
     send_started_how: SendStartedHow | None,
 ) -> DriveResult:

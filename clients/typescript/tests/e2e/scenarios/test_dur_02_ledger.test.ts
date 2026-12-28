@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -33,7 +33,7 @@ const COMPLETED_NAMES: Readonly<Record<string, string>> = {
 };
 
 async function waitForBody(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   url: string,
   body: string,
@@ -61,7 +61,7 @@ async function waitForBody(
 
 async function killAndReplace(
   workers: harness.Workers,
-  app: H.Horsies,
+  app: H.Perennial,
   victim: harness.WorkerProcess,
   locator: string,
   name: string,
@@ -438,9 +438,9 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const signAttempt = ended(sign, 0, "sign");
           const signEnd = signAttempt.end;
 
-          assert.equal(signEnd.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(signAttempt));
+          assert.equal(signEnd.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(signAttempt));
 
-          if (signEnd.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+          if (signEnd.kind === "ATTEMPT_ENDED_BY_ENGINE") {
             assert.equal(signEnd.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(signAttempt));
             assert.equal(signEnd.endedBy, "RECOVERY", JSON.stringify(signAttempt));
           }
@@ -700,9 +700,9 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const badAttempt = ended(bad, 0, "bad_entry");
 
           assert.equal(bad.length, 1, JSON.stringify(bad));
-          assert.equal(badAttempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(badAttempt));
+          assert.equal(badAttempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(badAttempt));
 
-          if (badAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+          if (badAttempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
             assert.equal(badAttempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(badAttempt));
           }
 
@@ -1181,11 +1181,11 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const run = await helpersH.startWorkflow(app, prog.bookTransfer, { transferId, credit: transferId });
 
           assert.equal((await transferTries(url, transferId, 1)).length, 1, "the step body did not open its transaction");
-          await whileWritesWait(url, "horsies_task_run_ends", async (holderPid) => {
+          await whileWritesWait(url, "perennial_task_run_ends", async (holderPid) => {
             await ledger.openGate(url, lp.transferGate(transferId));
 
             for (let broken = 0; broken < lost; broken += 1) {
-              await endWaitingSession(url, { statement: "horsies_end_task_run_batch", behind: holderPid });
+              await endWaitingSession(url, { statement: "perennial_end_task_run_batch", behind: holderPid });
             }
           });
 

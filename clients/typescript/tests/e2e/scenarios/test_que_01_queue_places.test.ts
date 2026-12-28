@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as helpers from "./helpers.ts";
@@ -37,7 +37,7 @@ const PAUSE_HELD_FOR = H.Duration.seconds(2);
 type WaiterRun = H.DurableRunRef<PlaceIn, PlaceIn, never>;
 
 /** The state of a task run that has not ended. */
-async function openCode(app: H.Horsies, run: invariants.AnyTaskRunRef): Promise<string> {
+async function openCode(app: H.Perennial, run: invariants.AnyTaskRunRef): Promise<string> {
   const found = await app.state(run);
 
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
@@ -50,7 +50,7 @@ async function openCode(app: H.Horsies, run: invariants.AnyTaskRunRef): Promise<
 }
 
 async function checkCompleted(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef | invariants.AnyWorkflowRunRef,
   key: string,
 ): Promise<void> {
@@ -61,7 +61,7 @@ async function checkCompleted(
 
 /** Sends a run to the queue that is claimed after the capped one, and waits for its end: then a claim that began after
  * this send has passed over the runs that wait on the capped queue. */
-async function letAClaimPassOverTheCappedQueue(app: H.Horsies, prog: Program): Promise<void> {
+async function letAClaimPassOverTheCappedQueue(app: H.Perennial, prog: Program): Promise<void> {
   await checkCompleted(app, await mix.sendTask(app, prog.afterCapped, { key: "control" }), "control");
 }
 

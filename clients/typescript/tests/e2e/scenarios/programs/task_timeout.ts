@@ -10,14 +10,14 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import { RETENTION, factsOf, scenarioDefinitions, type WorkerProfileOptions } from "./common.ts";
 
 export const HELD_BYTES = 1024 ** 3;
 /** The memory that `holdMemory` writes. The system frees it page by page when it kills the process, so the process takes
- * tens of milliseconds to exit. An end that horsies writes before the exit is then visible. */
+ * tens of milliseconds to exit. An end that Perennial writes before the exit is then visible. */
 
 const HOLD_TIMEOUT = Duration.seconds(3);
 const HOLD_MS = 60_000;

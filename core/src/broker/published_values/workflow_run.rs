@@ -1,7 +1,7 @@
 //! The read of one published value of a workflow run (`app.published(ref,
 //! value)` on a workflow run ref), in one statement and with no worker: the
 //! run row, its workflow's declared value name, the run's published value
-//! row (`horsies_workflow_run_published_values`) and the outcome of the step
+//! row (`perennial_workflow_run_published_values`) and the outcome of the step
 //! that published it (a step's output, a recorded published value, or a
 //! signal wait's payload). The value is decoded with the role of the step
 //! that stored it, under the run's root.
@@ -131,21 +131,21 @@ fn read_sql(leaves: &RunLeaves) -> String {
          SELECT r.root_workflow_run_id, r.state, r.state_change_seq, vn.value_name_id, pv.step_seq, \
                 pv.publish_count, s.kind AS step_kind, \
                 coalesce(o.envelope, sg.payload) AS stored_value \
-         FROM horsies.{runs} r \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
-         LEFT JOIN horsies.horsies_value_names vn \
+         FROM perennial.{runs} r \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = r.workflow_version_id \
+         LEFT JOIN perennial.perennial_value_names vn \
            ON vn.owner_kind = 2 AND vn.workflow_id = wv.workflow_id AND vn.name = $3 \
-         LEFT JOIN horsies.{published} pv \
+         LEFT JOIN perennial.{published} pv \
            ON pv.workflow_run_id = r.id AND pv.value_name_id = vn.value_name_id \
           AND pv.retention_class_id = $2 \
          {publishing_step} \
          WHERE r.id = $1 AND r.retention_class_id = $2",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_runs", &leaves.runs),
-            ("horsies_workflow_run_steps", &leaves.steps),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
-            ("horsies_workflow_run_signals", &leaves.signals),
-            ("horsies_workflow_run_published_values", &leaves.published),
+            ("perennial_workflow_runs", &leaves.runs),
+            ("perennial_workflow_run_steps", &leaves.steps),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_signals", &leaves.signals),
+            ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         runs = leaves.runs,
         published = leaves.published,
@@ -158,11 +158,11 @@ fn read_sql(leaves: &RunLeaves) -> String {
 /// that its outcome names. The leaves are of the run `$1` in the class `$2`.
 pub(super) fn publishing_step_joins(steps: &str, outcomes: &str, signals: &str) -> String {
     format!(
-        "LEFT JOIN horsies.{steps} s \
+        "LEFT JOIN perennial.{steps} s \
            ON s.workflow_run_id = $1 AND s.step_seq = pv.step_seq AND s.retention_class_id = $2 \
-         LEFT JOIN horsies.{outcomes} o \
+         LEFT JOIN perennial.{outcomes} o \
            ON o.workflow_run_id = $1 AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN horsies.{signals} sg \
+         LEFT JOIN perennial.{signals} sg \
            ON sg.workflow_run_id = $1 AND sg.signal_seq = o.signal_seq \
           AND sg.retention_class_id = $2"
     )
@@ -226,11 +226,11 @@ pub async fn read_workflow_published_snapshot(
     let meta = registered_class(&classes, class, format_args!("workflow run {id}"))?;
     let leaf = |table: &str| retention_leaf_name(table, id, class, meta);
     let leaves = RunLeaves {
-        runs: leaf("horsies_workflow_runs")?,
-        published: leaf("horsies_workflow_run_published_values")?,
-        steps: leaf("horsies_workflow_run_steps")?,
-        outcomes: leaf("horsies_workflow_run_step_outcomes")?,
-        signals: leaf("horsies_workflow_run_signals")?,
+        runs: leaf("perennial_workflow_runs")?,
+        published: leaf("perennial_workflow_run_published_values")?,
+        steps: leaf("perennial_workflow_run_steps")?,
+        outcomes: leaf("perennial_workflow_run_step_outcomes")?,
+        signals: leaf("perennial_workflow_run_signals")?,
     };
     let rows = query_unnamed_on(
         &mut conn,

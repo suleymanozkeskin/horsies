@@ -12,8 +12,8 @@ from typing import Final
 
 import pytest
 
-import horsies
-from horsies._catalog.catalog import CheckProblemCode as CoreCheckProblemCode
+import perennial
+from perennial._catalog.catalog import CheckProblemCode as CoreCheckProblemCode
 from tests.answer_record import NOTHING_OPEN, OutcomeKinds, RecordedAnswer, kinds_of, read_record, unread_choices
 from tests.json_values import JsonObject
 from tests.wire_answer_calls import CALLS
@@ -28,16 +28,16 @@ from tests.wire_answer_outcomes import (
     spec_id_of,
 )
 
-_NOT_FOR_PYTHON: Final = sorted({code.name for code in CoreCheckProblemCode} - {code.name for code in horsies.CheckProblemCode})
+_NOT_FOR_PYTHON: Final = sorted({code.name for code in CoreCheckProblemCode} - {code.name for code in perennial.CheckProblemCode})
 """The check codes of the core that the Python client does not have."""
 
 _NEVER_MADE: Final[Mapping[str, str]] = {
     r'\w+_in_caller .*runs = empty': 'a held call names its runs',
     r'\w+_in_caller .*<(deferred|held)>.call.verb = (task_send|task_send_batch|task_rerun|workflow_rerun)': (
-        'on the horsies database an unkeyed call is written with the transaction, not held'
+        'on the Perennial database an unkeyed call is written with the transaction, not held'
     ),
     r'start_workflow\w*_in_caller .*<same_database>.call.verb = (workflow_start|workflow_start_batch)': (
-        'a start with no key on the horsies database is written with the transaction, not held'
+        'a start with no key on the Perennial database is written with the transaction, not held'
     ),
     r'\w+_in_caller .*<written>.call.verb = \w+_keyed': 'a keyed call is held, not written with the transaction',
     r'\w+_in_caller .*<written>.outcome( = |<)replayed.*': 'only a keyed call finds an earlier run, and it is held',

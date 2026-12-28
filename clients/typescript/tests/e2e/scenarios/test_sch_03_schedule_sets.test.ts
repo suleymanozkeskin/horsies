@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { BIN_PATH } from "../../support/cli_worker.ts";
 import * as harness from "./harness.ts";
@@ -48,8 +48,8 @@ async function storedSchedules(url: string): Promise<readonly (readonly unknown[
   try {
     const found = await client.query({
       text:
-        "SELECT d.schedule_set, n.name FROM horsies.horsies_schedule_definitions d " +
-        "JOIN horsies.horsies_schedule_names n USING (schedule_name_id) ORDER BY 1, 2",
+        "SELECT d.schedule_set, n.name FROM perennial.perennial_schedule_definitions d " +
+        "JOIN perennial.perennial_schedule_names n USING (schedule_name_id) ORDER BY 1, 2",
       rowMode: "array",
     });
 
@@ -66,12 +66,12 @@ async function waitStored(url: string, expected: readonly (readonly unknown[])[]
   });
 }
 
-/** `horsies check` of the app of `build` as a process. */
+/** `perennial check` of the app of `build` as a process. */
 function runCheck(url: string, build: ScheduleSetBuild): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, [BIN_PATH, "check", harness.SERVE_ENTRY], {
     encoding: "utf8",
     timeout: CHECK_BOUND_MS,
-    env: { ...process.env, DATABASE_URL: url, HORSIES_SCENARIO_APP: `schedule_sets_${build}:shared_async` },
+    env: { ...process.env, DATABASE_URL: url, PERENNIAL_SCENARIO_APP: `schedule_sets_${build}:shared_async` },
   });
 }
 
@@ -80,7 +80,7 @@ function start(workers: harness.Workers, build: ScheduleSetBuild): harness.Worke
 }
 
 /** Starts the worker of `build` and waits until it is live, which is after its registration. */
-async function startLive(workers: harness.Workers, app: H.Horsies, build: ScheduleSetBuild): Promise<harness.WorkerProcess> {
+async function startLive(workers: harness.Workers, app: H.Perennial, build: ScheduleSetBuild): Promise<harness.WorkerProcess> {
   const worker = start(workers, build);
 
   await harness.liveWorkerId(app, worker.pid);
@@ -93,7 +93,7 @@ async function stopClean(worker: harness.WorkerProcess): Promise<void> {
 }
 
 /** Waits for one more fire of `name` than it has now. */
-async function waitNextFire(app: H.Horsies, name: string): Promise<void> {
+async function waitNextFire(app: H.Perennial, name: string): Promise<void> {
   const fired = await helpersG.firesOf(app, name);
 
   await helpersG.waitFires(app, name, fired.length + 1);
@@ -130,7 +130,7 @@ test("sch_03_a_service_changes_only_the_schedules_of_its_own_set", async () => {
       const lines = refused.logTail().split(/\r?\n/u);
 
       assert.ok(
-        lines.some((line) => line.startsWith("horsies worker refused [SCHEDULE_NAME_OWNED_BY_OTHER_SET]")),
+        lines.some((line) => line.startsWith("perennial worker refused [SCHEDULE_NAME_OWNED_BY_OTHER_SET]")),
         lines.join("\n"),
       );
       assert.deepEqual(await storedSchedules(url), [BILLING_ROW, REPORTS_ROW]);

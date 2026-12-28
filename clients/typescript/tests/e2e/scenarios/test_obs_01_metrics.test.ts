@@ -10,7 +10,7 @@ import { test } from "bun:test";
 import { createNoopMeter, metrics as otelMetrics, type MeterProvider } from "@opentelemetry/api";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -40,7 +40,7 @@ interface Sample {
 
 type Metrics = Map<string, Sample[]>;
 
-type WebUi = ReturnType<H.Horsies["ops"]["webUi"]>;
+type WebUi = ReturnType<H.Perennial["ops"]["webUi"]>;
 
 function parseMetrics(text: string): Metrics {
   const series: Metrics = new Map();
@@ -155,7 +155,7 @@ async function scrape(port: number): Promise<Metrics> {
 
       const metrics = parseMetrics(answer.body);
 
-      return metrics.has("horsies_worker_info") ? metrics : undefined;
+      return metrics.has("perennial_worker_info") ? metrics : undefined;
     },
     { bound: harness.STEP_BOUND, what: "the worker metrics endpoint serving" },
   );
@@ -179,7 +179,7 @@ async function openWaits(web: WebUi): Promise<Record<string, number>> {
 
   assert.equal(response.status, 200, body.slice(0, 500));
 
-  const samples = parseMetrics(body).get("horsies_workflow_open_waits") ?? [];
+  const samples = parseMetrics(body).get("perennial_workflow_open_waits") ?? [];
 
   return Object.fromEntries(samples.map((sample) => [sample.labels["kind"] ?? "", sample.value]));
 }
@@ -295,12 +295,12 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
 
       // guarantee: E10p
       assert.deepEqual(
-        points.filter((point) => point.name === "horsies.workflow.started"),
+        points.filter((point) => point.name === "perennial.workflow.started"),
         [
           {
-            name: "horsies.workflow.started",
+            name: "perennial.workflow.started",
             value: 1,
-            attributes: { "horsies.workflow.name": "cmp01_fulfil_batch", "horsies.result": "ok" },
+            attributes: { "perennial.workflow.name": "cmp01_fulfil_batch", "perennial.result": "ok" },
           },
         ],
         "producer count of the workflow start",
@@ -343,8 +343,8 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
         async () => {
           const parsed = await scrape(port);
 
-          const ready = metricTotal(parsed, "horsies_runs_ended_total") >= 9
-            && metricTotal(parsed, "horsies_feed_pending_groups") === 0;
+          const ready = metricTotal(parsed, "perennial_runs_ended_total") >= 9
+            && metricTotal(parsed, "perennial_feed_pending_groups") === 0;
 
           return ready ? true : undefined;
         },
@@ -354,19 +354,19 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
 
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_task_attempts_total", {
+        metricTotal(metrics, "perennial_task_attempts_total", {
           task: "cmp01_price_batch",
           outcome: "FAILED",
           error_code: "PRICING_BUSY",
         }),
         1,
-        JSON.stringify(metrics.get("horsies_task_attempts_total")),
+        JSON.stringify(metrics.get("perennial_task_attempts_total")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_task_attempts_total", { task: "cmp01_price_batch", outcome: "COMPLETED" }),
+        metricTotal(metrics, "perennial_task_attempts_total", { task: "cmp01_price_batch", outcome: "COMPLETED" }),
         1,
-        JSON.stringify(metrics.get("horsies_task_attempts_total")),
+        JSON.stringify(metrics.get("perennial_task_attempts_total")),
       );
 
       for (const taskName of [
@@ -378,40 +378,40 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
       ]) {
         // guarantee: E10p
         assert.equal(
-          metricTotal(metrics, "horsies_task_attempts_total", { task: taskName, outcome: "COMPLETED" }),
+          metricTotal(metrics, "perennial_task_attempts_total", { task: taskName, outcome: "COMPLETED" }),
           1,
-          `${taskName}: ${JSON.stringify(metrics.get("horsies_task_attempts_total"))}`,
+          `${taskName}: ${JSON.stringify(metrics.get("perennial_task_attempts_total"))}`,
         );
       }
 
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_task_retries_total", {
+        metricTotal(metrics, "perennial_task_retries_total", {
           task: "cmp01_price_batch",
           error_code: "PRICING_BUSY",
         }),
         1,
-        JSON.stringify(metrics.get("horsies_task_retries_total")),
+        JSON.stringify(metrics.get("perennial_task_retries_total")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_runs_ended_total", { family: "workflow", end: "COMPLETED" }),
+        metricTotal(metrics, "perennial_runs_ended_total", { family: "workflow", end: "COMPLETED" }),
         3,
-        JSON.stringify(metrics.get("horsies_runs_ended_total")),
+        JSON.stringify(metrics.get("perennial_runs_ended_total")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_runs_ended_total", { family: "task", end: "COMPLETED" }),
+        metricTotal(metrics, "perennial_runs_ended_total", { family: "task", end: "COMPLETED" }),
         6,
-        JSON.stringify(metrics.get("horsies_runs_ended_total")),
+        JSON.stringify(metrics.get("perennial_runs_ended_total")),
       );
 
       const db = await withClient(url, async (client) => {
         const wakeUps = await client.query(
-          "SELECT count(*)::int AS n, coalesce(sum(steps_recorded), 0)::bigint AS steps FROM horsies.horsies_workflow_run_wake_ups",
+          "SELECT count(*)::int AS n, coalesce(sum(steps_recorded), 0)::bigint AS steps FROM perennial.perennial_workflow_run_wake_ups",
         );
 
-        const feedEvents = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_feed_events");
+        const feedEvents = await client.query("SELECT count(*)::int AS n FROM perennial.perennial_feed_events");
         const wakeRow = wakeUps.rows[0] as { readonly n: unknown; readonly steps: unknown };
         const feedRow = feedEvents.rows[0] as { readonly n: unknown };
 
@@ -420,11 +420,11 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
 
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_workflow_wake_ups_total"),
+        metricTotal(metrics, "perennial_workflow_wake_ups_total"),
         db.wakeCount,
-        `${String(metricTotal(metrics, "horsies_workflow_wake_ups_total"))} != ${String(db.wakeCount)}`,
+        `${String(metricTotal(metrics, "perennial_workflow_wake_ups_total"))} != ${String(db.wakeCount)}`,
       );
-      const stepsRecorded = metricTotal(metrics, "horsies_workflow_steps_recorded_total");
+      const stepsRecorded = metricTotal(metrics, "perennial_workflow_steps_recorded_total");
 
       // guarantee: E10p
       assert.ok(
@@ -433,50 +433,50 @@ test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () =
       );
       // guarantee: E10p
       assert.ok(
-        metricTotal(metrics, "horsies_workflow_wake_up_duration_seconds_count") >= 1,
-        JSON.stringify(metrics.get("horsies_workflow_wake_up_duration_seconds_count")),
+        metricTotal(metrics, "perennial_workflow_wake_up_duration_seconds_count") >= 1,
+        JSON.stringify(metrics.get("perennial_workflow_wake_up_duration_seconds_count")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_feed_events_total"),
+        metricTotal(metrics, "perennial_feed_events_total"),
         db.feedCount,
-        `${String(metricTotal(metrics, "horsies_feed_events_total"))} != ${String(db.feedCount)}`,
+        `${String(metricTotal(metrics, "perennial_feed_events_total"))} != ${String(db.feedCount)}`,
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_workflow_quarantines_total"),
+        metricTotal(metrics, "perennial_workflow_quarantines_total"),
         0,
-        JSON.stringify(metrics.get("horsies_workflow_quarantines_total")),
+        JSON.stringify(metrics.get("perennial_workflow_quarantines_total")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_workflow_hooks_not_started_total"),
+        metricTotal(metrics, "perennial_workflow_hooks_not_started_total"),
         0,
-        JSON.stringify(metrics.get("horsies_workflow_hooks_not_started_total")),
+        JSON.stringify(metrics.get("perennial_workflow_hooks_not_started_total")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_feed_pending_groups"),
+        metricTotal(metrics, "perennial_feed_pending_groups"),
         0,
-        JSON.stringify(metrics.get("horsies_feed_pending_groups")),
+        JSON.stringify(metrics.get("perennial_feed_pending_groups")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_retention_pinned_ranges"),
+        metricTotal(metrics, "perennial_retention_pinned_ranges"),
         0,
-        JSON.stringify(metrics.get("horsies_retention_pinned_ranges")),
+        JSON.stringify(metrics.get("perennial_retention_pinned_ranges")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_worker_info"),
+        metricTotal(metrics, "perennial_worker_info"),
         1,
-        JSON.stringify(metrics.get("horsies_worker_info")),
+        JSON.stringify(metrics.get("perennial_worker_info")),
       );
       // guarantee: E10p
       assert.equal(
-        metricTotal(metrics, "horsies_task_run_duration_seconds_count", { task: "cmp01_summarize" }),
+        metricTotal(metrics, "perennial_task_run_duration_seconds_count", { task: "cmp01_summarize" }),
         1,
-        JSON.stringify(metrics.get("horsies_task_run_duration_seconds_count")),
+        JSON.stringify(metrics.get("perennial_task_run_duration_seconds_count")),
       );
 
       // One catalog: every served metric and label is in it, and a closed label has only its listed values.
@@ -574,8 +574,8 @@ test("obs_01_ended_runs_are_counted_by_their_end", async () => {
         async () => {
           const parsed = await scrape(port);
 
-          const ready = metricTotal(parsed, "horsies_runs_ended_total", { family: "workflow" }) >= 4
-            && metricTotal(parsed, "horsies_feed_pending_groups") === 0;
+          const ready = metricTotal(parsed, "perennial_runs_ended_total", { family: "workflow" }) >= 4
+            && metricTotal(parsed, "perennial_feed_pending_groups") === 0;
 
           return ready ? parsed : undefined;
         },
@@ -585,9 +585,9 @@ test("obs_01_ended_runs_are_counted_by_their_end", async () => {
       for (const [end, count] of [["FAILED", 2], ["CANCELLED", 1], ["COMPLETED", 1]] as const) {
         // guarantee: E10p
         assert.equal(
-          metricTotal(counted, "horsies_runs_ended_total", { family: "workflow", end }),
+          metricTotal(counted, "perennial_runs_ended_total", { family: "workflow", end }),
           count,
-          `ended runs by their end: ${end}: ${JSON.stringify(counted.get("horsies_runs_ended_total"))}`,
+          `ended runs by their end: ${end}: ${JSON.stringify(counted.get("perennial_runs_ended_total"))}`,
         );
       }
     });
@@ -647,29 +647,29 @@ test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a
         async () => {
           const parsed = await scrape(port);
 
-          const ready = metricTotal(parsed, "horsies_runs_ended_total") >= 2
-            && metricTotal(parsed, "horsies_feed_pending_groups") === 0;
+          const ready = metricTotal(parsed, "perennial_runs_ended_total") >= 2
+            && metricTotal(parsed, "perennial_feed_pending_groups") === 0;
 
           return ready ? true : undefined;
         },
         { bound: harness.STEP_BOUND, what: "the metrics counters of the run and its end hook" },
       );
       const metrics = await scrape(port);
-      const signals = JSON.stringify(metrics.get("horsies_workflow_signals_total"));
+      const signals = JSON.stringify(metrics.get("perennial_workflow_signals_total"));
 
       // guarantee: E10p
-      assert.equal(metricTotal(metrics, "horsies_workflow_signals_total", { outcome: "CONSUMED" }), 1, signals);
+      assert.equal(metricTotal(metrics, "perennial_workflow_signals_total", { outcome: "CONSUMED" }), 1, signals);
       // guarantee: E10p
-      assert.equal(metricTotal(metrics, "horsies_workflow_signals_total", { outcome: "NOT_CONSUMED_AT_END" }), 1, signals);
+      assert.equal(metricTotal(metrics, "perennial_workflow_signals_total", { outcome: "NOT_CONSUMED_AT_END" }), 1, signals);
 
-      const hooks = JSON.stringify(metrics.get("horsies_workflow_hooks_started_total"));
+      const hooks = JSON.stringify(metrics.get("perennial_workflow_hooks_started_total"));
 
       // guarantee: E10p
-      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_started_total", { family: "task" }), 1, hooks);
+      assert.equal(metricTotal(metrics, "perennial_workflow_hooks_started_total", { family: "task" }), 1, hooks);
       // guarantee: E10p
-      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_started_total", { family: "workflow" }), 0, hooks);
+      assert.equal(metricTotal(metrics, "perennial_workflow_hooks_started_total", { family: "workflow" }), 0, hooks);
       // guarantee: E10p
-      assert.equal(metricTotal(metrics, "horsies_workflow_hooks_not_started_total"), 0);
+      assert.equal(metricTotal(metrics, "perennial_workflow_hooks_not_started_total"), 0);
       await harness.waitUntil(
         async () => (isDeepStrictEqual(await openWaits(web), noWait) ? true : undefined),
         { bound: harness.STEP_BOUND, what: "the metrics route giving no open wait of any kind" },

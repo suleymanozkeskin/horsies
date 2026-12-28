@@ -10,9 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
-from horsies.sets import NodeOutcome
+import perennial
+from perennial import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
+from perennial.sets import NodeOutcome
 
 from .. import simulate, store, tuning
 from ..domain import (
@@ -39,7 +39,7 @@ class OrderEmailInput:
     capture: NodeOutcome[PaymentCapture, CaptureError]
 
 
-@horsies.task(
+@perennial.task(
     'send_order_email',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -82,7 +82,7 @@ class ShippingSmsInput:
     tracking_code: str
 
 
-@horsies.task(
+@perennial.task(
     'send_shipping_sms',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -119,7 +119,7 @@ class MarketingBlastInput:
     segment: str
 
 
-@horsies.task(
+@perennial.task(
     'marketing_blast',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -147,7 +147,7 @@ class WinbackBlastInput:
     sweep: NodeOutcome[AbandonedCartSweep, StoreUnavailable]
 
 
-@horsies.task(
+@perennial.task(
     'winback_blast',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,

@@ -1,9 +1,9 @@
 //! The repeats of a lost call that had a key, from an app and from a task attempt. Each outcome and each reason set is
 //! matched with no wildcard, so a new variant fails this crate.
 
-use horsies::*;
+use perennial::*;
 
-use horsies::sets::*;
+use perennial::sets::*;
 
 use crate::fixtures::*;
 use crate::read;

@@ -3,9 +3,9 @@
 import asyncio
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadyStarted,
-    AsyncHorsies,
+    AsyncPerennial,
     Cancelled,
     Completed,
     DeadlinePassed,
@@ -31,7 +31,7 @@ from horsies import (
     StillOpen,
     BuiltInFailure,
 )
-from horsies.sets import DedupSignalOutcome, KeyedStartOutcome
+from perennial.sets import DedupSignalOutcome, KeyedStartOutcome
 
 from .app import build_caller_app
 from .domain import OrderInput, PaymentAck, ShipmentRecord
@@ -61,7 +61,7 @@ def run_of_start(outcome: KeyedStartOutcome[OrderRun]) -> OrderRun:
             raise SystemExit(f"start reply lost again ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
 
-async def start_order(app: AsyncHorsies, order: OrderInput) -> OrderRun:
+async def start_order(app: AsyncPerennial, order: OrderInput) -> OrderRun:
     """Starts the order with the key `order-<id>`. A lost reply is repaired once: a keyed start is repaired by the
     same call."""
     key = Once(f"order-{order.order_id}", keep=timedelta(days=7))
@@ -89,7 +89,7 @@ def sent_of_signal(
 
 
 async def confirm_payment(
-    app: AsyncHorsies, order: OrderInput, run: OrderRun, payment_id: str
+    app: AsyncPerennial, order: OrderInput, run: OrderRun, payment_id: str
 ) -> SignalAwaitingReply[PaymentAck]:
     """Sends the payment signal with a dedup key. A lost reply is repaired once: the same call again."""
     signal = PaymentConfirmed(payment_id=payment_id)
@@ -103,7 +103,7 @@ async def confirm_payment(
             return sent_of_signal(first, run)
 
 
-async def wait_for_reply(app: AsyncHorsies, sent: SignalAwaitingReply[PaymentAck]) -> None:
+async def wait_for_reply(app: AsyncPerennial, sent: SignalAwaitingReply[PaymentAck]) -> None:
     match await app.wait_reply(sent, max_wait=REPLY_WAIT):
         case Replied(ack):
             print(f"payment acknowledged for {ack.order_id} at {ack.recorded_at.isoformat()}")
@@ -115,7 +115,7 @@ async def wait_for_reply(app: AsyncHorsies, sent: SignalAwaitingReply[PaymentAck
             raise SystemExit(f"wait_reply refused ({reason_text(reason)})")
 
 
-async def wait_for_order(app: AsyncHorsies, run: OrderRun) -> None:
+async def wait_for_order(app: AsyncPerennial, run: OrderRun) -> None:
     match await app.wait(run, max_wait=ORDER_WAIT):
         case Completed(shipment):
             print(f"order {shipment.order_id} shipped: tracking {shipment.tracking_number}")
@@ -139,7 +139,7 @@ async def wait_for_order(app: AsyncHorsies, run: OrderRun) -> None:
             raise SystemExit(f"order wait refused ({reason_text(reason)})")
 
 
-async def place_and_pay_order(app: AsyncHorsies, order: OrderInput, payment_id: str) -> None:
+async def place_and_pay_order(app: AsyncPerennial, order: OrderInput, payment_id: str) -> None:
     run = await start_order(app, order)
     sent = await confirm_payment(app, order, run, payment_id)
     await wait_for_reply(app, sent)
@@ -159,7 +159,7 @@ async def main() -> None:
             async with app:
                 await place_and_pay_order(app, order, payment_id="pay-7788")
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 if __name__ == "__main__":

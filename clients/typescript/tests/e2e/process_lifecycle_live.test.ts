@@ -11,7 +11,7 @@ import {
   Cap,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -22,14 +22,14 @@ import {
   type TaskDefinition,
   type TaskRunRef,
   type WorkerFacts,
-} from "../../horsies/src/index.ts";
-import type { SendOutcome } from "../../horsies/src/sets.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import type { SendOutcome } from "../../perennial/src/sets.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
-const PROFILE_VAR = "HORSIES_LIFECYCLE_PROFILE";
+const PROFILE_VAR = "PERENNIAL_LIFECYCLE_PROFILE";
 const POLL_MS = 50;
 
 interface SecondsInput {
@@ -81,7 +81,7 @@ const SENDER_DEFS = Definitions({
 
 function workerSource(): string {
   return [
-    `import { Cap, Definitions, Duration, Horsies, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Cap, Definitions, Duration, Perennial, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const secondsIn = h.object({ seconds: h.float() });`,
     `const high = Queue("lv_high", { priority: 1, cap: Cap.atMost(2) });`,
@@ -102,7 +102,7 @@ function workerSource(): string {
     `  default: throw new Error("unknown profile " + profile);`,
     `}`,
     `worker = { ...worker, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10), shutdownWaitLimit: Duration.seconds(10) };`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker });`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
     `const stopped = await created.value.serve();`,
     `await created.value.close();`,
@@ -135,7 +135,7 @@ async function untilSent<R>(call: () => Promise<SendOutcome<R>>): Promise<R> {
 }
 
 async function sendSeconds(
-  client: Horsies,
+  client: Perennial,
   task: TaskDefinition<SecondsInput, number, never>,
   seconds: number,
 ): Promise<TaskRunRef<SecondsInput, number, never>> {
@@ -143,7 +143,7 @@ async function sendSeconds(
 }
 
 async function stateCodeOf(
-  client: Horsies,
+  client: Perennial,
   run: TaskRunRef<SecondsInput, number, never>,
 ): Promise<string> {
   const state = assertKind(await client.state(run), "FOUND");
@@ -152,7 +152,7 @@ async function stateCodeOf(
 }
 
 async function completedPid(
-  client: Horsies,
+  client: Perennial,
   run: TaskRunRef<SecondsInput, number, never>,
   seconds = 30,
 ): Promise<number> {
@@ -161,7 +161,7 @@ async function completedPid(
   return ended.value;
 }
 
-async function waitForWorkers(client: Horsies, count: number): Promise<void> {
+async function waitForWorkers(client: Perennial, count: number): Promise<void> {
   const deadline = Date.now() + 60_000;
 
   for (;;) {
@@ -188,7 +188,7 @@ async function waitForWorkers(client: Horsies, count: number): Promise<void> {
 }
 
 async function untilRunning(
-  client: Horsies,
+  client: Perennial,
   run: TaskRunRef<SecondsInput, number, never>,
   seconds = 20,
 ): Promise<void> {
@@ -207,9 +207,9 @@ async function untilRunning(
 
 async function withLifecycleWorld(
   label: string,
-  body: (client: Horsies, start: (profile: string) => ReturnType<typeof spawnWorker>) => Promise<void>,
+  body: (client: Perennial, start: (profile: string) => ReturnType<typeof spawnWorker>) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-lifecycle-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-lifecycle-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -217,7 +217,7 @@ async function withLifecycleWorld(
 
       writeFileSync(scriptPath, workerSource(), "utf8");
 
-      const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

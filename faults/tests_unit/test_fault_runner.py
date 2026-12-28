@@ -177,10 +177,10 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
         'clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_foreign_claim_is_a_lost_claim',
         'clients/python/tests/integration/test_task_history_terminalization_move.py::TestMissClassification::test_replay_is_already_applied_from_history',
         'clients/python/tests/integration/test_task_attempt_history.py::test_stale_cleanup_with_retry_policy_schedules_retry',
-        'horsies-core --exact worker::stop_bounds::tests::stop_bounds_from_default_recovery_config_sum_every_phase',
-        'horsies-core --exact worker::connection_fit::tests::invalid_profile_is_refused_before_querying_server',
-        'horsies-core --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended',
-        'horsies-core --exact sql_tests::release_line_sql::single_session_cases',
+        'perennial-core --exact worker::stop_bounds::tests::stop_bounds_from_default_recovery_config_sum_every_phase',
+        'perennial-core --exact worker::connection_fit::tests::invalid_profile_is_refused_before_querying_server',
+        'perennial-core --exact sql_tests::release_line_sql::a_transition_waits_until_every_fence_caller_ended',
+        'perennial-core --exact sql_tests::release_line_sql::single_session_cases',
     )
     assert all(not any(e.id == r for r in retired_entry_ids) for e in manifest.entries)
     lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
@@ -311,7 +311,7 @@ def test_manifest_schema_rejects_invalid_shapes(tmp_path: Path) -> None:
     bad_cargo.write_text(
         'version = 1\nguarantees = ["g1"]\n\n'
         '[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "rust"\n'
-        'runner = "cargo"\nid = "horsies-core missing_exact_flag"\n'
+        'runner = "cargo"\nid = "perennial-core missing_exact_flag"\n'
         'requires = []\nkind = "LINK"\n',
         encoding='utf-8',
     )
@@ -424,20 +424,20 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     # Refuses without opt-in even if DB URL is set
     no_opt = validate_execution_safety(
         [db_entry],
-        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/perennial'},
         opt_in_flag=False,
         require_pooler_if_selected=True,
     )
     assert isinstance(no_opt, Err)
     assert isinstance(no_opt.error, MissingOptInError)
 
-    # Ignores DATABASE_URL, DB_PASSWORD, HORSES_E2E_DB_URL, HORSIES_TEST_DATABASE_URL_DIRECT
+    # Ignores DATABASE_URL, DB_PASSWORD, HORSES_E2E_DB_URL, PERENNIAL_TEST_DATABASE_URL_DIRECT
     forbidden_only_env = {
         OPT_IN_ENV: '1',
         'DATABASE_URL': 'postgresql://postgres:secret@localhost:5432/prod',
         'DB_PASSWORD': 'secret',
         'HORSES_E2E_DB_URL': 'postgresql://postgres:secret@localhost:5432/old',
-        'HORSIES_TEST_DATABASE_URL_DIRECT': 'postgresql://postgres:secret@localhost:5432/old',
+        'PERENNIAL_TEST_DATABASE_URL_DIRECT': 'postgresql://postgres:secret@localhost:5432/old',
     }
     missing_db = validate_execution_safety(
         [db_entry],
@@ -452,7 +452,7 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     # Requires pooler URL when targeted directly
     missing_pgb = validate_execution_safety(
         [pgb_entry],
-        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/perennial'},
         opt_in_flag=True,
         require_pooler_if_selected=True,
     )
@@ -463,7 +463,7 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     # Allows missing pooler URL when require_pooler_if_selected=False (--all)
     ok_all = validate_execution_safety(
         [pgb_entry],
-        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/horsies'},
+        env={TEST_DB_URL_ENV: 'postgresql://u:p@db:5432/perennial'},
         opt_in_flag=True,
         require_pooler_if_selected=False,
     )
@@ -473,14 +473,14 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     # Sanitized subprocess env strips all forbidden variables AND strips the
     # PgBouncer gate/URL unless explicitly enabled for a PgBouncer entry.
     safety_both = SafetyConfig(
-        test_database_url='postgresql://u:p@db:5432/horsies',
-        pgbouncer_transaction_url='postgresql://u:p@pgb:6432/horsies',
+        test_database_url='postgresql://u:p@db:5432/perennial',
+        pgbouncer_transaction_url='postgresql://u:p@pgb:6432/perennial',
         needs_postgres=True,
     )
     parent_with_leak = {
         **forbidden_only_env,
         PGBOUNCER_GATE_ENV: '1',
-        PGBOUNCER_TX_URL_ENV: 'postgresql://u:p@pgb:6432/horsies',
+        PGBOUNCER_TX_URL_ENV: 'postgresql://u:p@pgb:6432/perennial',
         'PATH': '/usr/bin',
     }
     clean_default = sanitized_subprocess_env(
@@ -492,7 +492,7 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
         assert var not in clean_default
     assert PGBOUNCER_GATE_ENV not in clean_default
     assert PGBOUNCER_TX_URL_ENV not in clean_default
-    assert clean_default[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
+    assert clean_default[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/perennial'
 
     clean_pgb = sanitized_subprocess_env(
         parent_with_leak,
@@ -503,14 +503,14 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
         if var == PGBOUNCER_GATE_ENV:
             continue
         assert var not in clean_pgb
-    assert clean_pgb[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/horsies'
-    assert clean_pgb[PGBOUNCER_TX_URL_ENV] == 'postgresql://u:p@pgb:6432/horsies'
+    assert clean_pgb[TEST_DB_URL_ENV] == 'postgresql://u:p@db:5432/perennial'
+    assert clean_pgb[PGBOUNCER_TX_URL_ENV] == 'postgresql://u:p@pgb:6432/perennial'
     assert clean_pgb[PGBOUNCER_GATE_ENV] == '1'
 
     # Even with enable_pgbouncer_gate=True, if no pooler URL is configured the gate stays unset.
     clean_pgb_no_url = sanitized_subprocess_env(
         parent_with_leak,
-        SafetyConfig(test_database_url='postgresql://u:p@db:5432/horsies', pgbouncer_transaction_url=None),
+        SafetyConfig(test_database_url='postgresql://u:p@db:5432/perennial', pgbouncer_transaction_url=None),
         enable_pgbouncer_gate=True,
     )
     assert PGBOUNCER_GATE_ENV not in clean_pgb_no_url
@@ -518,7 +518,7 @@ def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
 
 
 def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
-    assert resolve_database_prefix({}) == Ok('horsies_test_')
+    assert resolve_database_prefix({}) == Ok('perennial_test_')
     assert resolve_database_prefix({DATABASE_PREFIX_ENV: 'ci_run_1_'}) == Ok('ci_run_1_')
     bad_prefix = resolve_database_prefix({DATABASE_PREFIX_ENV: 'NotValid'})
     assert isinstance(bad_prefix, Err)
@@ -531,16 +531,16 @@ def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
 
     # Disposable server with only system DBs and prefix-matching DBs passes
     ok_disp = evaluate_server_disposability(
-        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01'],
-        allowed_prefix='horsies_test_',
+        ['postgres', 'template0', 'template1', 'perennial_test_abcdef01'],
+        allowed_prefix='perennial_test_',
         server_label='db:5432',
     )
     assert isinstance(ok_disp, Ok)
 
     # Server holding any user/application database is refused
     bad_disp = evaluate_server_disposability(
-        ['postgres', 'template0', 'template1', 'horsies_test_abcdef01', 'prod_orders', 'staging'],
-        allowed_prefix='horsies_test_',
+        ['postgres', 'template0', 'template1', 'perennial_test_abcdef01', 'prod_orders', 'staging'],
+        allowed_prefix='perennial_test_',
         server_label='db:5432',
     )
     assert isinstance(bad_disp, Err)
@@ -549,13 +549,13 @@ def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
 
     # Custom prefix refuses databases from another prefix
     wrong_prefix = evaluate_server_disposability(
-        ['postgres', 'template0', 'template1', 'horsies_test_other'],
+        ['postgres', 'template0', 'template1', 'perennial_test_other'],
         allowed_prefix='my_run_',
         server_label='db:5432',
     )
     assert isinstance(wrong_prefix, Err)
     assert isinstance(wrong_prefix.error, NonDisposableServerError)
-    assert wrong_prefix.error.unexpected_databases == ('horsies_test_other',)
+    assert wrong_prefix.error.unexpected_databases == ('perennial_test_other',)
 
     # CLI refuses with exit 2 when disposability probe rejects the server
     db_manifest = tmp_path / 'db.toml'
@@ -572,7 +572,7 @@ def test_disposability_probe_and_prefix_validation(tmp_path: Path) -> None:
             NonDisposableServerError(
                 server_label='db:5432',
                 unexpected_databases=('prod_db',),
-                allowed_prefix='horsies_test_',
+                allowed_prefix='perennial_test_',
                 message='non-disposable server: prod_db',
             ),
         )
@@ -875,8 +875,8 @@ def test_output_classifiers_and_harness_report_schema(tmp_path: Path) -> None:
     assert (
         _classify_bun_test_output(
             0,
-            '✓ the checks > a build with 10,001 nodes: HRS-038 [2.2ms]\n 1 pass\n 0 fail\n',
-            expected_title='a build with 10,001 nodes: HRS-038',
+            '✓ the checks > a build with 10,001 nodes: WORKFLOW_TOO_MANY_NODES [2.2ms]\n 1 pass\n 0 fail\n',
+            expected_title='a build with 10,001 nodes: WORKFLOW_TOO_MANY_NODES',
             label='bun test',
         )[0]
         is Verdict.GREEN
@@ -1114,8 +1114,8 @@ def test_ts_test_command_selects_one_test_on_each_runtime() -> None:
 
 
 def test_cargo_package_selector_names_a_workspace_member_or_a_manifest_outside_it() -> None:
-    assert cargo_package_selector('horsies-core', None) == ['-p', 'horsies-core']
-    assert cargo_package_selector('horsies-test-worker', 'clients/rust/tests/worker/Cargo.toml') == [
+    assert cargo_package_selector('perennial-core', None) == ['-p', 'perennial-core']
+    assert cargo_package_selector('perennial-test-worker', 'clients/rust/tests/worker/Cargo.toml') == [
         '--manifest-path',
         'clients/rust/tests/worker/Cargo.toml',
     ]
@@ -1136,13 +1136,13 @@ def test_cargo_manifest_is_a_relative_cargo_toml_path_and_only_for_the_cargo_run
 ) -> None:
     base = (
         'version = 1\nguarantees = ["g1"]\n\n[[entry]]\ncell = "g1/a"\nguarantee = "g1"\nclient = "rust"\n'
-        'id = "horsies-test-worker --exact t"\nrequires = []\nkind = "LINK"\n'
+        'id = "perennial-test-worker --exact t"\nrequires = []\nkind = "LINK"\n'
     )
     path = tmp_path / 'm.toml'
     path.write_text(base + f'runner = "cargo"\ncargo_manifest = {manifest_value}\n', encoding='utf-8')
     assert isinstance(load_manifest(path), Ok) is accepted
     path.write_text(
-        base.replace('horsies-test-worker --exact t', 'a.py::t')
+        base.replace('perennial-test-worker --exact t', 'a.py::t')
         + f'runner = "pytest"\ncargo_manifest = {manifest_value}\n',
         encoding='utf-8',
     )

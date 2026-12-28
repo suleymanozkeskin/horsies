@@ -5,7 +5,7 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import { feedSince, watchFeed } from "./helpers_feed.ts";
@@ -39,7 +39,7 @@ type StepRead = {
 };
 
 async function readStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   step: number | string,
   definition: unknown,
@@ -86,7 +86,7 @@ function outcomeDetail(outcome: unknown): string {
   return typeof reason?.detail === "string" ? reason.detail : "";
 }
 
-async function placesHeld(app: H.Horsies): Promise<readonly H.RunSummary[]> {
+async function placesHeld(app: H.Perennial): Promise<readonly H.RunSummary[]> {
   const found = await app.limits.listRuns(LIMIT_NAME, {
     role: "HOLDS_PLACE",
     pageSize: invariants.PAGE_SIZE,
@@ -102,7 +102,7 @@ async function placesHeld(app: H.Horsies): Promise<readonly H.RunSummary[]> {
   return found.value.items;
 }
 
-async function waitSuspendedWaiting(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function waitSuspendedWaiting(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<void> {
   // The orchestrating durable waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended
   // RE_ARMED: the wait has a time.
   await harness.waitUntil(
@@ -123,7 +123,7 @@ async function waitSuspendedWaiting(app: H.Horsies, run: invariants.AnyWorkflowR
 }
 
 async function checkRefusedStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   number: number,
   definition: unknown,
@@ -155,7 +155,7 @@ async function checkRefusedStep(
   assert.ok(outcomeDetail(outcome).includes(LIMIT_NAME), JSON.stringify(outcome));
 }
 
-async function runLimitScenario(app: H.Horsies, prog: Program, url: string, workers: harness.Workers, mode: Mode): Promise<void> {
+async function runLimitScenario(app: H.Perennial, prog: Program, url: string, workers: harness.Workers, mode: Mode): Promise<void> {
   const locator = `limits:${mode}`;
   const first = workers.start(locator, { name: "w1" });
   const killedWorker = await harness.liveWorkerId(app, first.pid);
@@ -429,7 +429,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   let taskRows: number;
 
   try {
-    const counted = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+    const counted = await client.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
 
     taskRows = Number(counted.rows[0]?.n);
   } finally {
@@ -450,7 +450,7 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   await invariants.checkLostWakeUps(app, orchestrated.run, killedWorker, { requireLoss: false });
 }
 
-async function runKeyBeforeLimit(app: H.Horsies, prog: Program, url: string): Promise<void> {
+async function runKeyBeforeLimit(app: H.Perennial, prog: Program, url: string): Promise<void> {
   const key = H.Once("lim01-key-first", { keep: H.Duration.minutes(1) });
   const value: CallIn = { ref: "holder-key", hold: true };
   const first = await harness.whenRangeOpen(() => app.sendKeyed(prog.callVendor, value, { key }));

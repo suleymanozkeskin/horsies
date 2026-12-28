@@ -26,7 +26,7 @@ pub mod worker_facts;
 pub(crate) mod worker_load;
 pub(crate) mod workflow_view;
 
-/// The database clock (`horsies_now()`): the bound that a repair loop reads
+/// The database clock (`perennial_now()`): the bound that a repair loop reads
 /// and gives to a list as its time bound. A time written by the engine and
 /// this time come from one clock.
 pub use database_time::read_database_time as database_time;

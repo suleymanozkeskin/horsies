@@ -1,12 +1,12 @@
 {
   // A user's TypeScript 7 project. tsc of TypeScript 7 checks it, and ESLint lints it through the TypeScript 6.0 API of
-  // the `typescript` alias (tests/typescript-7-project.test.ts). `horsies` maps to the declarations of the
+  // the `typescript` alias (tests/typescript-7-project.test.ts). `perennial` maps to the declarations of the
   // specification, so the rules read the brand and the kinds of the present outcome types.
   "extends": "../../tsconfig.json",
   "compilerOptions": {
     "paths": {
-      "horsies": ["../../../../../spec/typescript/horsies.d.ts"],
-      "horsies/sets": ["../../../../../spec/typescript/sets.d.ts"],
+      "perennial-engine": ["../../../../../spec/typescript/perennial.d.ts"],
+      "perennial-engine/sets": ["../../../../../spec/typescript/sets.d.ts"],
       "pg": ["../../../../../spec/typescript/pg.d.ts"]
     }
   },

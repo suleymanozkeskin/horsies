@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import type * as catalog from "../../horsies/src/_catalog/catalog.ts";
-import type { FireRefusalNotice, HeldCallReasonNotice } from "../../horsies/src/_catalog/events.ts";
-import type * as wire from "../../horsies/src/_catalog/wire_ops.ts";
-import { TRANSIENT_CODE_OF_SQLSTATE } from "../../horsies/src/engine/caller_tx.ts";
-import type * as api from "../../horsies/src/index.ts";
+import type * as catalog from "../../perennial/src/_catalog/catalog.ts";
+import type { FireRefusalNotice, HeldCallReasonNotice } from "../../perennial/src/_catalog/events.ts";
+import type * as wire from "../../perennial/src/_catalog/wire_ops.ts";
+import { TRANSIENT_CODE_OF_SQLSTATE } from "../../perennial/src/engine/caller_tx.ts";
+import type * as api from "../../perennial/src/index.ts";
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 

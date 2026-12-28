@@ -1,9 +1,9 @@
-//! Runtime checks of the real `horsies` crate on the definitions that the control build of this crate compiles.
+//! Runtime checks of the real `perennial` crate on the definitions that the control build of this crate compiles.
 
 use std::path::{Path, PathBuf};
 
-use horsies::{HorsiesError, RetryCondition};
-use horsies_surface_tests::fixtures::ChargeError;
+use perennial::{PerennialError, RetryCondition};
+use perennial_surface_tests::fixtures::ChargeError;
 
 /// Engine tuning: the client had this many reason sets or more when the value was set. A check that reads nothing fails.
 const MINIMUM_REASON_SETS: usize = 100;
@@ -73,7 +73,7 @@ fn every_source_file_is_a_module_of_the_crate() {
 /// Each reason set of the client is matched by a call module, variant by variant (`reasons!`).
 #[test]
 fn every_reason_set_is_matched_by_a_call_module() {
-    let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../horsies/src/code_sets.rs");
+    let sets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../perennial/src/code_sets.rs");
     let sets = std::fs::read_to_string(sets).expect("the generated reason sets");
     let names: Vec<&str> = sets
         .lines()

@@ -45,7 +45,7 @@ export type * from '@/types/server-codes';
 export type Instant = string;
 
 export interface Meta {
-  horsies_version: string;
+  perennial_version: string;
   base_path: string;
   actions: ActionSwitch;
   can_act: boolean;
@@ -81,7 +81,7 @@ export type RunStatus =
   | 'CANCELLED'
   | 'DEADLINE_PASSED';
 
-/** `DECLARED`: a code of the app. The others are codes of horsies. */
+/** `DECLARED`: a code of the app. The others are codes of Perennial. */
 export type ErrorFamily =
   | 'DECLARED'
   | 'OPERATIONAL'

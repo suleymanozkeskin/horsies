@@ -15,7 +15,7 @@ import path from "node:path";
 import { describe, it } from "bun:test";
 import { pathToFileURL } from "node:url";
 
-import { Duration, Horsies } from "../../horsies/src/index.ts";
+import { Duration, Perennial } from "../../perennial/src/index.ts";
 import { CLOSED_PORT_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import {
@@ -31,7 +31,7 @@ import type { RefusedDeclaration } from "../support/declared_numbers.ts";
 import { oneCauseCases } from "../support/one_cause_cases.ts";
 
 const PROGRAM_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/call_kind_program.ts")).href;
-const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_closed?connect_timeout=1";
+const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/perennial_closed?connect_timeout=1";
 const WAIT = Duration.seconds(20);
 const LIVE_WAIT_MS = 30_000;
 const TEST_TIMEOUT_MS = 120_000;
@@ -85,7 +85,7 @@ process.exit(stopped.kind === "OK" ? 0 : 3);
   };
 }
 
-async function untilLive(client: Horsies, worker: LiveWorker): Promise<void> {
+async function untilLive(client: Perennial, worker: LiveWorker): Promise<void> {
   const deadline = Date.now() + LIVE_WAIT_MS;
 
   while (Date.now() < deadline) {
@@ -120,12 +120,12 @@ async function whileLater<T extends { readonly kind: string }>(call: () => Promi
   }
 }
 
-async function withLiveWorker(label: string, body: (client: Horsies, dbUrl: string) => Promise<void>): Promise<void> {
+async function withLiveWorker(label: string, body: (client: Perennial, dbUrl: string) => Promise<void>): Promise<void> {
   await withTempDatabase(label, async (dbUrl) => {
-    const scratch = mkdtempSync(path.join(os.tmpdir(), "horsies-cck-live-"));
-    const created = Horsies.create(DEFINITIONS, { database: { url: dbUrl } });
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "perennial-cck-live-"));
+    const created = Perennial.create(DEFINITIONS, { database: { url: dbUrl } });
 
-    assert.equal(created.kind, "OK", `Horsies.create failed: ${JSON.stringify(created)}`);
+    assert.equal(created.kind, "OK", `Perennial.create failed: ${JSON.stringify(created)}`);
 
     if (created.kind !== "OK") {
       return;
@@ -171,7 +171,7 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
       assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
       assert.deepEqual(end.value, { n: 7 });
 
-      const dark = Horsies.create(DEFINITIONS, {
+      const dark = Perennial.create(DEFINITIONS, {
         database: { url: UNREACHABLE_URL },
         giveUpAfter: CLOSED_PORT_GIVE_UP,
       });
@@ -225,8 +225,8 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
     await withLiveWorker("cck_priorities", async (client, dbUrl) => {
       for (const priority of [0, 101, -1, 1.5, 2 ** 64]) {
         const definitions = definitionsWithQueuePriority(priority);
-        const producerOnly = Horsies.create(definitions, { database: { url: dbUrl } });
-        const withWorker = Horsies.create(definitions, { database: { url: dbUrl }, worker: WORKER });
+        const producerOnly = Perennial.create(definitions, { database: { url: dbUrl } });
+        const withWorker = Perennial.create(definitions, { database: { url: dbUrl }, worker: WORKER });
 
         for (const created of [producerOnly, withWorker]) {
           assert.equal(created.kind, "ERR", `${String(priority)}: ${JSON.stringify(created)}`);
@@ -272,7 +272,7 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
       ];
 
       for (const declaration of refused) {
-        const created = Horsies.create(declaration.definitions, {
+        const created = Perennial.create(declaration.definitions, {
           database: { url: dbUrl },
           worker: {
             ...WORKER,
@@ -308,7 +308,7 @@ describe("the target of a refusal and the declared queues, on a live worker", ()
   it("a declaration with one cause is one problem with the code of its cause at create, and the live worker serves the app", async () => {
     await withLiveWorker("cck_one_cause", async (client, dbUrl) => {
       for (const declaration of oneCauseCases()) {
-        const created = Horsies.create(declaration.definitions, {
+        const created = Perennial.create(declaration.definitions, {
           database: { url: dbUrl },
           worker: {
             ...WORKER,

@@ -43,7 +43,7 @@ use crate::workflow_engine::start_statement::{
 
 static READ_WORKFLOW_FORM_BY_NAME: TypedStatement = TypedStatement::new(
     "relay_read_workflow_form_by_name",
-    "SELECT form FROM horsies.horsies_workflows WHERE name = $1",
+    "SELECT form FROM perennial.perennial_workflows WHERE name = $1",
     &[ParameterType::Text],
 );
 

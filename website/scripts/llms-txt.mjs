@@ -6,7 +6,7 @@
  * - the `sidebar` of `astro.config.mjs`: the groups, the order, the slugs;
  * - the front matter of each page under `src/content/docs`: `title`, `summary`.
  *
- * Output, one line per page: `- <title> -- <summary> -> /horsies/<slug>/`
+ * Output, one line per page: `- <title> -- <summary> -> /perennial/<slug>/`
  * - `public/llms.txt`: every sidebar group;
  * - `public/rust/llms.txt`: the shared group and the Rust API group;
  * - `public/typescript/llms.txt`: the shared group and the TypeScript API group.
@@ -31,7 +31,7 @@ export const DOCS_DIRECTORY = join(WEBSITE_DIRECTORY, 'src', 'content', 'docs');
 export const PUBLIC_DIRECTORY = join(WEBSITE_DIRECTORY, 'public');
 
 /** The URL path of the site; `base` of `astro.config.mjs`. */
-const SITE_BASE = '/horsies';
+const SITE_BASE = '/perennial';
 
 /** A longer summary is cut. The changelog summary has more than 20,000 characters. */
 export const MAX_SUMMARY_CHARACTERS = 300;
@@ -217,50 +217,50 @@ function groupLines(group, pages, listed) {
 /** The text of the docs-and-skills header of each file; states no API fact. */
 const HEADERS = Object.freeze({
 	python: [
-		'# Horsies',
+		'# Perennial',
 		'> A PostgreSQL-backed task queue, graph and durable function engine for Python, Rust and TypeScript.',
-		'> Docs: https://suleymanozkeskin.github.io/horsies/',
-		'> Source: https://github.com/suleymanozkeskin/horsies',
+		'> Docs: https://suleymanozkeskin.github.io/perennial/',
+		'> Source: https://github.com/suleymanozkeskin/perennial',
 		'',
 		'## Read the docs locally',
 		'Local files cost fewer tokens than web requests. Read them instead of the web pages.',
-		'- Python: run `horsies get-docs`. It creates the directory `.horsies-docs/`.',
-		'- TypeScript: run `npx horsies get-docs`. It creates the directory `.horsies-docs/`.',
+		'- Python: run `perennial get-docs`. It creates the directory `.perennial-docs/`.',
+		'- TypeScript: run `npx perennial get-docs`. It creates the directory `.perennial-docs/`.',
 		'- Rust: there is no command. Read the pages below, or the skill files of the crate.',
 		'',
 		'## Agent skills',
-		'Each client ships one skill folder named `horsies`.',
-		'- Python: `horsies skills install --target DIR`',
-		'- TypeScript: `npx horsies skills install --target DIR`',
-		'- Rust: no command. The folder is `clients/rust/horsies/.agents/skills/horsies/` in the source repository.',
+		'Each client ships one skill folder named `perennial`.',
+		'- Python: `perennial skills install --target DIR`',
+		'- TypeScript: `npx perennial skills install --target DIR`',
+		'- Rust: no command. The folder is `clients/rust/perennial/.agents/skills/perennial/` in the source repository.',
 	],
 	rust: [
-		'# Horsies (Rust)',
-		'> The Rust client of the horsies core: a PostgreSQL-backed task queue, graph and durable function engine.',
-		'> Docs: https://suleymanozkeskin.github.io/horsies/rust/',
-		'> Source: https://github.com/suleymanozkeskin/horsies',
+		'# Perennial (Rust)',
+		'> The Rust client of the Perennial core: a PostgreSQL-backed task queue, graph and durable function engine.',
+		'> Docs: https://suleymanozkeskin.github.io/perennial/rust/',
+		'> Source: https://github.com/suleymanozkeskin/perennial',
 		'',
 		'## Read the docs locally',
 		'Rust has no command to fetch the docs. Read the pages below on the site.',
-		'The Python command `horsies get-docs` and the TypeScript command `npx horsies get-docs` fetch the shared pages.',
+		'The Python command `perennial get-docs` and the TypeScript command `npx perennial get-docs` fetch the shared pages.',
 		'',
 		'## Agent skills',
-		'The crate ships one skill folder named `horsies`.',
-		'There is no install command. The folder is `clients/rust/horsies/.agents/skills/horsies/` in the source repository.',
+		'The crate ships one skill folder named `perennial`.',
+		'There is no install command. The folder is `clients/rust/perennial/.agents/skills/perennial/` in the source repository.',
 	],
 	typescript: [
-		'# Horsies (TypeScript)',
-		'> The TypeScript client of the horsies core: a PostgreSQL-backed task queue, graph and durable function engine.',
-		'> Docs: https://suleymanozkeskin.github.io/horsies/typescript/',
-		'> Source: https://github.com/suleymanozkeskin/horsies',
+		'# Perennial (TypeScript)',
+		'> The TypeScript client of the Perennial core: a PostgreSQL-backed task queue, graph and durable function engine.',
+		'> Docs: https://suleymanozkeskin.github.io/perennial/typescript/',
+		'> Source: https://github.com/suleymanozkeskin/perennial',
 		'',
 		'## Read the docs locally',
 		'Local files cost fewer tokens than web requests. Read them instead of the web pages.',
-		'- Run `npx horsies get-docs`. It creates the directory `.horsies-docs/`.',
+		'- Run `npx perennial get-docs`. It creates the directory `.perennial-docs/`.',
 		'',
 		'## Agent skills',
-		'The npm package ships one skill folder named `horsies`.',
-		'- Run `npx horsies skills install --target DIR`.',
+		'The npm package ships one skill folder named `perennial`.',
+		'- Run `npx perennial skills install --target DIR`.',
 	],
 });
 

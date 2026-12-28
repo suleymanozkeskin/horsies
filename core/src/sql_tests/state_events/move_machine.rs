@@ -33,9 +33,9 @@ SELECT r.pending_version_id IS NOT NULL AS move_is_pending, \
        c.workflow_version_id = r.workflow_version_id AS held_for_its_version, \
        c.workflow_version_id = coalesce(r.pending_version_id, r.workflow_version_id) \
            AS held_for_the_next_version \
-FROM horsies.horsies_workflow_runs r \
-LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
-LEFT JOIN horsies.horsies_claim_routes c ON c.route_id = q.route_id \
+FROM perennial.perennial_workflow_runs r \
+LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
+LEFT JOIN perennial.perennial_claim_routes c ON c.route_id = q.route_id \
 WHERE r.id = $1";
 
 pub(super) struct MoveMachine {

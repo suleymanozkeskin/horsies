@@ -95,8 +95,8 @@ env:
   TYPESCRIPT_BUN_VERSION: "1.4.4"
 
 jobs:
-  # One dev wheel of horsies, with horsies._core for Linux x86_64, per run.
-  # The Python jobs install this wheel and import horsies from it: no job
+  # One dev wheel of Perennial, with perennial._core for Linux x86_64, per run.
+  # The Python jobs install this wheel and import perennial from it: no job
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
@@ -138,8 +138,8 @@ jobs:
       - name: Upload the dev wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-dev-wheel
-          path: dist/horsies-*.whl
+          name: perennial-dev-wheel
+          path: dist/perennial_engine-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -171,7 +171,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       # The project itself comes from the wheel; every later `uv run` has
@@ -179,17 +179,17 @@ jobs:
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       # Strict pyright over the package, its tools and its tests, with the
       # settings of pyproject.toml.
       - name: Typecheck the package, the tools and the tests
         working-directory: clients/python
         run: >-
-          uv run --no-sync pyright -p pyproject.toml horsies tools
+          uv run --no-sync pyright -p pyproject.toml perennial tools
           tests/*.py tests/docs_examples tests/e2e
           tests/extension tests/integration tests/typing tests/unit
 
@@ -199,9 +199,9 @@ jobs:
       - name: kein-slop
         working-directory: clients/python
         run: |
-          uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests
+          uvx --python 3.13 --from kein-slop==0.2.1 kein-slop check perennial tests
           uvx --python 3.13 --from kein-slop==0.2.1 --with ruff==0.17.8 kein-slop doctor
-          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests
+          uvx ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F601,F602,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 Perennial tests
 
       # Type-check the python blocks of the docs and the skill files with
       # pyright in strict mode. A block that is not meant to check carries a
@@ -265,9 +265,9 @@ jobs:
   extension:
     needs: [scope, python-wheel]
     if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_python == 'true'
-    # The tests of horsies._core itself, each case in a fresh interpreter
+    # The tests of perennial._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect to the database of
-    # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
+    # PERENNIAL_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
     # group. The server has the port 55433: the Python tests refuse a server on
     # the default port, which can hold data that is not theirs. The URL has the
     # address and not `localhost`: the lookup of a name runs on extra threads
@@ -282,7 +282,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -301,7 +301,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       # The project itself comes from the wheel; every later `uv run` has
@@ -309,14 +309,14 @@ jobs:
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run the extension module tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
       - name: Cancel the run, because this job is red
@@ -346,7 +346,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -365,20 +365,20 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install dependencies with the newest pydantic, and the dev wheel
         run: |
           uv sync --dev --no-install-project --upgrade-package pydantic --upgrade-package pydantic-core
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run the pydantic tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/perennial
         run: uv run --no-sync pytest clients/python/tests/unit/test_codec.py clients/python/tests/integration/test_ss_stored_inputs.py clients/python/tests/integration/test_ss_metrics_and_codes.py clients/python/tests/integration/test_task_body_surface.py clients/python/tests/integration/test_task_fundamentals.py clients/python/tests/integration/test_pu_value_limits.py -v --tb=short
 
       - name: Cancel the run, because this job is red
@@ -407,7 +407,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -426,20 +426,20 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run the integration tests of the Python client
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: .github/scripts/python-integration.sh
 
       - name: Cancel the run, because this job is red
@@ -474,7 +474,7 @@ jobs:
           # Same rule as the webui job: an unknown base runs rather than skips.
           if [ -z "$base" ] || [ "$base" = '0000000000000000000000000000000000000000' ]; then
             echo 'run=true' >> "$GITHUB_OUTPUT"
-          elif git diff --quiet "$base" HEAD -- clients/python/examples/ clients/python/horsies/ clients/python/bridge/ core/ core/derive/ Cargo.toml Cargo.lock rust-toolchain.toml; then
+          elif git diff --quiet "$base" HEAD -- clients/python/examples/ clients/python/perennial/ clients/python/bridge/ core/ core/derive/ Cargo.toml Cargo.lock rust-toolchain.toml; then
             echo 'run=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
@@ -490,22 +490,22 @@ jobs:
         if: steps.changed.outputs.run == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install dependencies and the dev wheel
         if: steps.changed.outputs.run == 'true'
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       # No --live: this validates config, imports, every workflow DAG, and each
       # registered builder without a database. It is what keeps the showcase
       # compiling against the library as the library changes, which is why a
-      # change to clients/python/horsies/ or to the crates of horsies._core also
+      # change to clients/python/perennial/ or to the crates of perennial._core also
       # triggers this job.
       - name: Validate showcase app
         if: steps.changed.outputs.run == 'true'
@@ -514,7 +514,7 @@ jobs:
           # The app needs the variable at its import. The check opens no
           # connection, so no server is behind this URL.
           ACME_DATABASE_URL: postgresql://check@localhost:5432/acme_demo
-        run: uv run --no-sync horsies check examples.acme.app:app
+        run: uv run --no-sync perennial check examples.acme.app:app
 
       - name: Typecheck showcase
         if: steps.changed.outputs.run == 'true'
@@ -587,7 +587,7 @@ jobs:
         run: bun run test
 
       # Builds the page into webui/dist and fails when core/webui-dist, the
-      # committed build that horsies-core embeds, differs from it. No step
+      # committed build that perennial-core embeds, differs from it. No step
       # before it may run `bun run build`: that writes core/webui-dist, and the
       # comparison then finds no difference (webui/scripts/check-core-dist.sh).
       - name: Check the core's committed build
@@ -693,21 +693,21 @@ jobs:
           base="$(git merge-base "$BASE_SHA" HEAD)"
           # The jobs rust-lint and rust check and test every crate of the workspace.
           # The Rust pages of the docs site hold the code blocks that
-          # horsies-docs-check builds.
+          # perennial-docs-check builds.
           if git diff --quiet "$base" HEAD -- core/ clients/rust/ clients/python/bridge/ clients/python/codegen/ website/src/content/docs/rust/ Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml clippy.toml; then
             echo 'run_rust=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_rust=true' >> "$GITHUB_OUTPUT"
           fi
-          # The generator renders the catalogs and the stubs from horsies-core
-          # (which derives its catalogs with horsies-core-derive). A change to
+          # The generator renders the catalogs and the stubs from perennial-core
+          # (which derives its catalogs with perennial-core-derive). A change to
           # an input or to a committed output can make a committed file stale.
-          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/horsies/_catalog/ clients/python/horsies/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/horsies/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
+          if git diff --quiet "$base" HEAD -- core/ core/derive/ clients/python/codegen/ clients/python/perennial/_catalog/ clients/python/perennial/_core.pyi Cargo.toml Cargo.lock rust-toolchain.toml clients/typescript/perennial/src/api/types.ts website/src/content/docs/typescript/tasks/errors.md website/scripts/errors_reference_typescript.py website/scripts/errors_reference_typescript.test.mjs; then
             echo 'run_generated=false' >> "$GITHUB_OUTPUT"
           else
             echo 'run_generated=true' >> "$GITHUB_OUTPUT"
           fi
-          # horsies._core is built from clients/python/bridge, core and
+          # perennial._core is built from clients/python/bridge, core and
           # core/derive with the root Cargo and toolchain files, so a change
           # there can change a Python result. A PR that changes only the Rust
           # client (clients/rust/), the generator, or the format and lint
@@ -773,14 +773,14 @@ jobs:
 
       - name: Check the contract
         env:
-          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+          PERENNIAL_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: .github/scripts/contract-check.sh
 
       # The rules, the snapshot types, the NOTIFY listing test and the
       # command tests of the tool: it fails closed, and it finds a difference.
       - name: Test the contract tool
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
       - name: Cancel the run, because this job is red
@@ -852,7 +852,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # horsies-python enables PyO3's `abi3-py313` feature, so its build script
+      # perennial-python enables PyO3's `abi3-py313` feature, so its build script
       # needs a Python 3.13 interpreter; the runner's python3 is older.
       - name: Install Python 3.13 for PyO3
         id: python
@@ -883,17 +883,17 @@ jobs:
 
       - name: Lint the workspace with clippy, core web feature
         if: inputs.scope != 'landing'
-        run: cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
+        run: cargo clippy --workspace --all-targets --features perennial-core/web -- -D warnings
 
       - name: Lint the workspace with clippy, core web and metrics endpoint features
-        run: cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
+        run: cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
 
       - name: Lint the Rust client with both database drivers
-        run: cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
+        run: cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
 
       - name: Check the core without the web feature
         if: inputs.scope != 'landing'
-        run: cargo check -p horsies-core --all-targets
+        run: cargo check -p perennial-core --all-targets
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -929,7 +929,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -956,7 +956,7 @@ jobs:
 
       # The derives of the core's code catalogs and manifest types.
       - name: Test the core derives
-        run: cargo test -p horsies-core-derive
+        run: cargo test -p perennial-core-derive
 
       - name: Set the test server up
         env:
@@ -964,22 +964,22 @@ jobs:
         run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
 
       # The core's tests create one database per test on the server of
-      # HORSIES_TEST_DATABASE_URL (core/src/test_support/database.rs).
+      # PERENNIAL_TEST_DATABASE_URL (core/src/test_support/database.rs).
       - name: Create the core test database
-        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
+        run: docker exec ${{ job.services.postgres.id }} createdb -U postgres perennial-core
 
       # The unit tests of the core run in the job core-tests.
       - name: Test the core from outside its library
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --test '*' -- --test-threads 4
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: cargo test -p perennial-core --features web,metrics-endpoint --test '*' -- --test-threads 4
 
       # The test crate that holds the client of an outside crate of the core:
-      # it builds against the public API of horsies-core only.
+      # it builds against the public API of perennial-core only.
       - name: Test the outside client of the core
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-outside-client --test life
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: cargo test -p perennial-outside-client --test life
 
       # Some tests of the Rust client make their database with psql.
       - name: Make sure that psql is on the path
@@ -993,21 +993,21 @@ jobs:
       - name: Test the Rust client with both database drivers
         if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 4
 
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
         if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
       - name: Test acme-billing
         if: ${{ success() || (inputs.report_every_job && !cancelled()) }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
@@ -1043,7 +1043,7 @@ jobs:
   # The end-to-end crates of the Rust client (clients/rust/tests/worker and
   # support), on PostgreSQL 16. The test worker binary is the worker, its
   # children and the scheduler; each test has a database of its own on the
-  # server of HORSIES_TEST_DATABASE_URL.
+  # server of PERENNIAL_TEST_DATABASE_URL.
   rust-e2e:
     needs: scope
     if: contains('full', inputs.scope || 'full') && needs.scope.outputs.run_rust == 'true'
@@ -1058,7 +1058,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -1086,13 +1086,13 @@ jobs:
       # `rust-pgbouncer` of tests-full.yml, which starts the pooler.
       - name: Test the worker crate
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: .github/scripts/cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- --skip transaction_pooler
 
       - name: Test the support crate
         if: ${{ !cancelled() }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: .github/scripts/cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
 
       - name: Cancel the run, because this job is red
@@ -1129,7 +1129,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         # The Python tests refuse a server on the default port 5432.
         ports:
           - 55433:5432
@@ -1160,7 +1160,7 @@ jobs:
 
       - name: Run the scenarios of this part
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           PART: ${{ matrix.part }}
         run: |
           ulimit -c 0
@@ -1349,7 +1349,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies-core
+          POSTGRES_DB: perennial-core
         ports:
           - 5432:5432
         options: >-
@@ -1375,7 +1375,7 @@ jobs:
 
       - name: Test the core
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
         run: .github/scripts/run-core-tests.sh "$RUNNER_TEMP/core-tests/core-tests.tar.zst" --test-threads ${{ matrix.part.threads }} ${{ matrix.part.tests }}
 
       - name: Cancel the run, because this job is red
@@ -1388,11 +1388,11 @@ jobs:
           echo "::error::the job $JOB is red, so the run ends here"
           gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || echo "::warning::the run was not cancelled"
 
-  # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
-  # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
+  # perennial-codegen renders the catalog modules under clients/python/perennial/_catalog/
+  # and the stubs clients/python/perennial/_core.pyi from perennial-core; the rendered
   # files are committed. This job renders them again and fails when a
   # committed file differs, is missing, or is a retired generated file. The
-  # fix is `cargo run -p horsies-codegen -- write clients/python/horsies`.
+  # fix is `cargo run -p perennial-codegen -- write clients/python/perennial`.
   generated-files:
     needs: scope
     if: contains('full landing', inputs.scope || 'full') && needs.scope.outputs.run_generated == 'true'
@@ -1416,14 +1416,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the generated Python files
-        run: cargo run -p horsies-codegen -- check clients/python/horsies
+        run: cargo run -p perennial-codegen -- check clients/python/perennial
 
       # In a full run the job rust has it, with the other tests from outside the core.
       # Without the tests that need a server: the full run has those.
       - name: Compare the public surface of the core, and run the scans of its sources
         if: inputs.scope == 'landing' && needs.scope.outputs.run_rust == 'true'
         run: >-
-          cargo test --locked -p horsies-core --features web,metrics-endpoint --test core_integration --
+          cargo test --locked -p perennial-core --features web,metrics-endpoint --test core_integration --
           --skip db_statement_layer:: --skip listener_contract::
           --skip writer_inventory::postgres_catalog_pins_single_end_writer_and_non_terminal_attempt_queue_check
 
@@ -1476,7 +1476,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -1507,9 +1507,9 @@ jobs:
       # The named tests, and those that compare a generated file with the code.
       - name: Test the core
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           TESTS: ${{ needs.scope.outputs.core_tests }}
-        run: .github/scripts/cargo-test.sh --locked -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
+        run: .github/scripts/cargo-test.sh --locked -p perennial-core --features web,metrics-endpoint --lib -- --test-threads 4 $TESTS
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1537,7 +1537,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -1568,24 +1568,24 @@ jobs:
       - name: Test the library of the Rust client
         if: needs.scope.outputs.rust_client_filters != ''
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           TESTS: ${{ needs.scope.outputs.rust_client_filters }}
-        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --lib -- --test-threads 4 $TESTS
+        run: .github/scripts/cargo-test.sh --locked -p perennial-engine --features tokio-postgres,sqlx --lib -- --test-threads 4 $TESTS
 
-      # Most test files are modules of one program (clients/rust/horsies/tests/client_integration.rs).
+      # Most test files are modules of one program (clients/rust/perennial/tests/client_integration.rs).
       - name: Run the named test files of the Rust client
         if: needs.scope.outputs.rust_client_modules != ''
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           MODULES: ${{ needs.scope.outputs.rust_client_modules }}
-        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --test client_integration -- --test-threads 4 $MODULES
+        run: .github/scripts/cargo-test.sh --locked -p perennial-engine --features tokio-postgres,sqlx --test client_integration -- --test-threads 4 $MODULES
 
       - name: Run the named test programs of the Rust client
         if: ${{ !cancelled() && needs.scope.outputs.rust_client_programs != '' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           PROGRAMS: ${{ needs.scope.outputs.rust_client_programs }}
-        run: .github/scripts/cargo-test.sh --locked -p horsies --features tokio-postgres,sqlx --no-fail-fast $PROGRAMS -- --test-threads 4
+        run: .github/scripts/cargo-test.sh --locked -p perennial-engine --features tokio-postgres,sqlx --no-fail-fast $PROGRAMS -- --test-threads 4
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -1692,7 +1692,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -1716,7 +1716,7 @@ jobs:
       - name: Typecheck the package, the tools and the tests
         working-directory: clients/python
         run: >-
-          uv run --no-sync pyright -p pyproject.toml horsies tools
+          uv run --no-sync pyright -p pyproject.toml perennial tools
           tests/*.py tests/docs_examples tests/e2e
           tests/extension tests/integration tests/typing tests/unit
 
@@ -1742,13 +1742,13 @@ jobs:
           MATURIN_PEP517_ARGS: --profile dev
         run: |
           uv build clients/python --wheel --python 3.13 --out-dir dist
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run the named tests
         if: needs.scope.outputs.python_tests != ''
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           TESTS: ${{ needs.scope.outputs.python_tests }}
         run: uv run --no-sync pytest $TESTS -v --tb=short
 
@@ -1771,14 +1771,14 @@ jobs:
       contents: read
       actions: write
     env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -1845,7 +1845,7 @@ jobs:
       - name: Run the named test files
         if: needs.scope.outputs.typescript_tests != ''
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
           TESTS: ${{ needs.scope.outputs.typescript_tests }}
         run: clients/typescript/ci/native_tests.sh 4 $TESTS
 
@@ -1877,7 +1877,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 55433:5432
         options: >-
@@ -1912,7 +1912,7 @@ jobs:
 
       - name: Run every program that writes a generated file
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: scripts/write_generated_files.sh
 
       - name: Make the patch
@@ -1961,7 +1961,7 @@ jobs:
       contents: read
       actions: write
     env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -2009,15 +2009,15 @@ jobs:
       contents: read
       actions: write
     env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -2068,7 +2068,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-dev-addon
-          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          path: clients/typescript/bridge/perennial.linux-x64-gnu.node
           if-no-files-found: error
           retention-days: 7
 
@@ -2083,11 +2083,11 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_bun'
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE perennial_native_bun'
 
       - name: Run the native tests on Bun
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_bun
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial_native_bun
         run: bun run --cwd clients/typescript/bridge test:native
 
       - name: Cancel the run, because this job is red
@@ -2128,16 +2128,16 @@ jobs:
 
       - name: Check the generated TypeScript files
         run: |
-          if ! cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies; then
-            echo '::error::The generated TypeScript files differ from the core. To write them, run: cargo run -p horsies-typescript-codegen -- write clients/typescript/horsies' >&2
+          if ! cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial; then
+            echo '::error::The generated TypeScript files differ from the core. To write them, run: cargo run -p perennial-typescript-codegen -- write clients/typescript/perennial' >&2
             exit 1
           fi
 
       - name: Test the codegen crate
-        run: cargo test -p horsies-typescript-codegen
+        run: cargo test -p perennial-typescript-codegen
 
       - name: Test the bridge crate
-        run: cargo test -p horsies-typescript --lib
+        run: cargo test -p perennial-typescript --lib
 
       - name: Cancel the run, because this job is red
         if: ${{ failure() && !inputs.report_every_job }}
@@ -2151,7 +2151,7 @@ jobs:
 
   # The end-to-end test of the TypeScript client on Bun, against PostgreSQL 18:
   # a live worker in a child process (tests/e2e/live_worker.test.ts). The test
-  # imports `horsies` by its name, which tests/tsconfig.json maps to the source
+  # imports `perennial` by its name, which tests/tsconfig.json maps to the source
   # entry, and loads the dev addon of typescript-addon. The packed package is
   # checked by typescript-packages.yml, which installs it from a local registry
   # and loads its own addon. tests/e2e/spec_programs_live.test.ts reads the frozen
@@ -2166,15 +2166,15 @@ jobs:
       contents: read
       actions: write
     env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -2244,14 +2244,14 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short

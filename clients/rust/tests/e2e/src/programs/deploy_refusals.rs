@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, NoError, Queue, Retention, RunLimit, RunStop, SchedulePattern, Task, TaskCall,
     TaskSpec, WhenFull, Worker, WorkflowContext,
@@ -50,7 +50,7 @@ pub struct RefOut {
 
 pub struct KnownTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for KnownTask {
     const NAME: &'static str = KNOWN_TASK_NAME;
     type Input = RefIn;
@@ -71,7 +71,7 @@ impl Task for KnownTask {
 
 pub struct AbsentTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for AbsentTask {
     const NAME: &'static str = ABSENT_TASK_NAME;
     type Input = RefIn;
@@ -92,7 +92,7 @@ impl Task for AbsentTask {
 
 pub struct KnownFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for KnownFlow {
     const NAME: &'static str = KNOWN_WORKFLOW_NAME;
     const VERSION: u16 = 1;
@@ -112,7 +112,7 @@ impl DurableFunction for KnownFlow {
 
 pub struct AbsentFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for AbsentFlow {
     const NAME: &'static str = ABSENT_WORKFLOW_NAME;
     const VERSION: u16 = 1;
@@ -132,7 +132,7 @@ impl DurableFunction for AbsentFlow {
 
 pub struct ConflictFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ConflictFlow {
     const NAME: &'static str = KNOWN_WORKFLOW_NAME;
     const VERSION: u16 = 1;

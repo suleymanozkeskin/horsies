@@ -230,7 +230,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -550,7 +550,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database

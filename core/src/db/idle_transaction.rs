@@ -2,7 +2,7 @@
 //! SQL that sets it, for a session, for a transaction, and for the body of a
 //! database step.
 //!
-//! One rule holds for each of them: the shorter of the bound of horsies and the
+//! One rule holds for each of them: the shorter of the bound of Perennial and the
 //! value that the server, the database, the role or the URL gives. A client that
 //! stands still inside a transaction keeps its socket open, so without a bound the
 //! server keeps the locks of the transaction until the process ends. An operator
@@ -90,7 +90,7 @@ pub(crate) fn session_idle_bound_sql(bound: Duration) -> String {
 
 /// The statement that sets, up to the end of the open transaction, `limit_ms` for
 /// each statement and each wait for a lock, and `bound` for an idle transaction. The
-/// session or the `BEGIN` has a bound for the statements of horsies already, so the
+/// session or the `BEGIN` has a bound for the statements of Perennial already, so the
 /// value of the server is read again from its default: `set_config` with no value
 /// gives it. Pure.
 pub(crate) fn body_limits_sql(limit_ms: u64, bound: Duration) -> String {

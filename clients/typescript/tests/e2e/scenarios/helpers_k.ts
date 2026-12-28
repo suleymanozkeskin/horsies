@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -14,7 +14,7 @@ const ZERO_WAIT = H.Duration.microseconds(0);
 
 /** outcome_everywhere for a task run: `app.wait` matches and `app.state` reads the end. */
 export async function checkTaskEndReads(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   end: H.RunEndKind,
   matches: (outcome: unknown) => boolean,
@@ -45,7 +45,7 @@ export async function checkTaskEndReads(
 
 /** Wait until the state of `run` equals `wanted`. */
 export async function waitState(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   wanted: H.WorkflowRunState,
   options: { readonly what: string },

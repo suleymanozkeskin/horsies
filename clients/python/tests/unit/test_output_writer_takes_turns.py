@@ -12,9 +12,9 @@ from typing import Final, cast
 
 import pytest
 
-import horsies._core as _core
-from horsies import HorsiesDefect
-from horsies._context_calls import AsyncOutputWriter, OutputWriter
+import perennial._core as _core
+from perennial import PerennialDefect
+from perennial._context_calls import AsyncOutputWriter, OutputWriter
 
 type _WireReply = tuple[bool, bytes, bytes]
 
@@ -125,6 +125,6 @@ async def test_a_refused_chunk_is_a_defect_and_the_next_write_runs() -> None:
     core.may_answer.set()
     writer = AsyncOutputWriter(_given(core))
     for _ in range(2):
-        with pytest.raises(HorsiesDefect, match='BYTE_SIZE_OUT_OF_RANGE'):
+        with pytest.raises(PerennialDefect, match='BYTE_SIZE_OUT_OF_RANGE'):
             await writer.write(b'')
     assert core.chunks == [b'', b'']

@@ -1,5 +1,5 @@
-"""Writes horsies/__init__.py: every public name of the spec stubs, imported from the module of the same name; and
-horsies/sets.py: the exact sets of the calls, which the root does not export.
+"""Writes perennial/__init__.py: every public name of the spec stubs, imported from the module of the same name; and
+perennial/sets.py: the exact sets of the calls, which the root does not export.
 
 Usage: python tools/gen_init.py <stub directory> <package directory>
 Exit 0: the file is written. Exit 2: a public name of a stub is missing in its module of the package (listed).
@@ -53,12 +53,12 @@ def public_names_of(tree: ast.Module, *, own_only: bool) -> list[str]:
 
 
 def sets_module_text(stubs: Path) -> str:
-    """The source of `horsies/sets.py`: the names of the stub `sets.pyi`."""
+    """The source of `perennial/sets.py`: the names of the stub `sets.pyi`."""
     names = exported_names(stubs / 'sets.pyi')
     lines = [
         '"""The exact sets of the calls: the outcomes of each call (`SendOutcome`), its reasons, the answers of held calls',
         '(`HeldSendAnswer`) and the codes of each reason (`SendDeploy`). A program names one of them to type a value that it',
-        'passes on. The classes that it matches (`Sent`, `NotSent`) are in `horsies`.',
+        'passes on. The classes that it matches (`Sent`, `NotSent`) are in `perennial`.',
         '',
         'Written by tools/gen_init.py from the spec stub of the same name. Do not edit.',
         '"""',
@@ -67,7 +67,7 @@ def sets_module_text(stubs: Path) -> str:
         '',
     ]
     for module, module_names in names:
-        lines += [f'from horsies.{module} import (', *(f'    {n} as {n},' for n in module_names), ')']
+        lines += [f'from perennial.{module} import (', *(f'    {n} as {n},' for n in module_names), ')']
     lines += ['', '__all__ = [', *(f"    '{n}'," for n in sorted(n for _, ns in names for n in ns)), ']', '']
     return '\n'.join(lines)
 
@@ -84,21 +84,21 @@ def main(argv: list[str]) -> int:
     stubs, package = Path(argv[1]), Path(argv[2])
     version = package_version()
     lines = [
-        f'"""horsies Python client public API ({version}).',
+        f'"""Perennial Python client public API ({version}).',
         '',
-        'Importing `horsies` starts no runtime, no thread, and no database connection.',
+        'Importing `perennial` starts no runtime, no thread, and no database connection.',
         'Written by tools/gen_init.py from the public names of the spec stubs. Do not edit.',
         '"""',
         '',
         'from __future__ import annotations',
         '',
-        'import horsies._core as _core',
-        'import horsies._build_check',
-        'import horsies._build_text',
+        'import perennial._core as _core',
+        'import perennial._build_check',
+        'import perennial._build_text',
         '',
-        'horsies._build_check.refuse_another_build(_core, horsies._build_text.BUILD_TEXT)',
+        'perennial._build_check.refuse_another_build(_core, perennial._build_text.BUILD_TEXT)',
         '',
-        'import horsies._outcomes',
+        'import perennial._outcomes',
     ]
     missing: list[str] = []
     all_names: list[str] = []
@@ -112,18 +112,18 @@ def main(argv: list[str]) -> int:
         all_names.extend(present)
         if not present:
             continue
-        lines.append(f'from horsies.{module} import (')
+        lines.append(f'from perennial.{module} import (')
         lines.extend(f'    {n} as {n},' for n in present)
         lines.append(')')
     lines += [
         '',
-        'horsies._outcomes.bind_runtime_names()',
+        'perennial._outcomes.bind_runtime_names()',
         '',
-        'import horsies.sets as sets',
+        'import perennial.sets as sets',
         '',
         f"__version__ = '{version}'",
         '',
-        '_core.set_defect_class(HorsiesDefect)',
+        '_core.set_defect_class(PerennialDefect)',
         '',
         '__all__ = [',
         "    '__version__',",

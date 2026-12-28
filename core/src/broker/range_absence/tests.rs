@@ -13,7 +13,7 @@ use crate::broker::history_reads::{
     locate_task_run_in, read_task_run_detail, TaskLocateOutcome, PROBE_ATTEMPT_QUEUE_BY_ID,
 };
 use crate::broker::outbox::{
-    call_answer_horsies, send_batch_in_caller_tx, send_in_caller_tx, CallAnswerOutcome,
+    call_answer_perennial, send_batch_in_caller_tx, send_in_caller_tx, CallAnswerOutcome,
     CallerBatchOutcome, CallerSendOutcome, OutcomeUnknowableReason,
 };
 use crate::broker::repeat::{
@@ -38,7 +38,7 @@ use crate::test_support::{connect, test_deadline, LogCapture};
 
 static TAKE_A_SNAPSHOT: TypedStatement = TypedStatement::new(
     "test_take_a_snapshot",
-    "SELECT count(*) AS classes FROM horsies.horsies_retention_classes",
+    "SELECT count(*) AS classes FROM perennial.perennial_retention_classes",
     &[],
 );
 
@@ -59,14 +59,15 @@ async fn prepared(fx: &TaskSendFixture, age_ms: i64) -> PreparedTaskSend {
 async fn leaf_of(fx: &TaskSendFixture, client: &Client, run_id: Uuid) -> RunLeaf {
     let row = client
         .query_one(
-            "SELECT range_id, lower_id FROM horsies.horsies_partition_ranges \
+            "SELECT range_id, lower_id FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&fx.period_14d_class, &run_id],
         )
         .await
         .expect("the range of the run");
     let first_day = first_day_of_range("the range of the test", row.get("lower_id")).expect("day");
-    let name = period_leaf_name("horsies_task_runs", fx.period_14d_class, first_day).expect("name");
+    let name =
+        period_leaf_name("perennial_task_runs", fx.period_14d_class, first_day).expect("name");
     RunLeaf {
         range_id: row.get("range_id"),
         name: name.as_str().to_owned(),
@@ -75,7 +76,7 @@ async fn leaf_of(fx: &TaskSendFixture, client: &Client, run_id: Uuid) -> RunLeaf
 
 async fn drop_by_hand(client: &Client, leaf: &RunLeaf) {
     client
-        .batch_execute(&format!("DROP TABLE horsies.{}", leaf.name))
+        .batch_execute(&format!("DROP TABLE perennial.{}", leaf.name))
         .await
         .expect("drop the leaf");
 }
@@ -84,7 +85,7 @@ async fn set_state(client: &Client, leaf: &RunLeaf, assignments: &str) {
     let changed = client
         .execute(
             &format!(
-                "UPDATE horsies.horsies_partition_ranges SET {assignments} WHERE range_id = $1"
+                "UPDATE perennial.perennial_partition_ranges SET {assignments} WHERE range_id = $1"
             ),
             &[&leaf.range_id],
         )
@@ -164,7 +165,7 @@ async fn a_partition_dropped_by_hand_has_its_own_answer_before_and_after_the_nex
     fx.ensure_coverage_now().await;
     drop(capture);
     let line = format!(
-        "the partition {} of horsies_task_runs was missing",
+        "the partition {} of perennial_task_runs was missing",
         leaf.name
     );
     let errors = logs.lines_starting(tracing::Level::ERROR, &line);
@@ -340,7 +341,7 @@ async fn a_call_written_in_its_caller_has_no_answer_when_its_partition_is_lost()
 
     drop_by_hand(&client, &leaf).await;
     for moment in ["before the pass", "after the pass"] {
-        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &main, &call)
+        let answer = call_answer_perennial(&fx.core, StatementLog::Off, &main, &call)
             .await
             .expect("the answer of the call");
         assert!(
@@ -508,7 +509,7 @@ async fn the_answer_of_a_batch_written_in_its_caller_takes_two_statements() {
     drop(connection);
 
     let before = fx.core.sent_by_name().so_far();
-    let answer = call_answer_horsies(&fx.core, StatementLog::Off, &main, &call)
+    let answer = call_answer_perennial(&fx.core, StatementLog::Off, &main, &call)
         .await
         .expect("the answer of the call");
     assert_eq!(answer, CallAnswerOutcome::NotCommittedYet);
@@ -516,7 +517,7 @@ async fn the_answer_of_a_batch_written_in_its_caller_takes_two_statements() {
         fx.core.sent_by_name().since(&before),
         BTreeMap::from([
             ("outbox_first_missing_run_leaf", 1),
-            ("outbox_probe_horsies_inline_call", 1),
+            ("outbox_probe_perennial_inline_call", 1),
         ])
     );
 }

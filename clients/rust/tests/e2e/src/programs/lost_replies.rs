@@ -3,7 +3,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, RunStop, Signal, Task, TaskCall,
@@ -33,7 +33,7 @@ pub struct Done {
 }
 
 pub struct Echo;
-#[horsies::task]
+#[perennial::task]
 impl Task for Echo {
     const NAME: &'static str = "flt08_echo";
     type Input = Label;
@@ -51,7 +51,7 @@ impl Task for Echo {
 }
 
 pub struct Quick;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Quick {
     const NAME: &'static str = "flt08_quick";
     const VERSION: u16 = 1;
@@ -69,7 +69,7 @@ impl DurableFunction for Quick {
 }
 
 pub struct Collector;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Collector {
     const NAME: &'static str = "flt08_collector";
     const VERSION: u16 = 1;
@@ -97,7 +97,7 @@ impl DurableFunction for Collector {
 }
 
 pub struct OneNode;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for OneNode {
     const NAME: &'static str = "flt08_one_node";
     const VERSION: u16 = 1;

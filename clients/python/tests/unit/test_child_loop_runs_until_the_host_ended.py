@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 
 import pytest
 
-from horsies.core.worker.child_main import run_loop_until
+from perennial.core.worker.child_main import run_loop_until
 
 HOST_SECONDS = 0.4
 WORK_SECONDS = 0.2

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
@@ -38,16 +38,16 @@ class Published:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    pipeline: horsies.Graph[Label, Published]
-    transform: horsies.Graph[Label, Done]
-    normalize: horsies.Graph[Label, Done]
-    load: horsies.DurableFunction[Label, Done, Any]
-    extract: horsies.Task[Label, Done, Any]
-    clean: horsies.Task[Label, Done, Any]
-    normalize_task: horsies.Task[Label, Done, Any]
-    load_step: horsies.Task[Label, Done, Any]
-    publish: horsies.Task[Label, Published, Any]
+    definitions: perennial.Definitions
+    pipeline: perennial.Graph[Label, Published]
+    transform: perennial.Graph[Label, Done]
+    normalize: perennial.Graph[Label, Done]
+    load: perennial.DurableFunction[Label, Done, Any]
+    extract: perennial.Task[Label, Done, Any]
+    clean: perennial.Task[Label, Done, Any]
+    normalize_task: perennial.Task[Label, Done, Any]
+    load_step: perennial.Task[Label, Done, Any]
+    publish: perennial.Task[Label, Published, Any]
 
 
 @functools.cache
@@ -60,69 +60,69 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.task('ctl01_publish', execution=execution, timeout=BODY_TIMEOUT)
-        def publish(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Published]:
+        @perennial.task('ctl01_publish', execution=execution, timeout=BODY_TIMEOUT)
+        def publish(attempt: perennial.Attempt, value: Label) -> perennial.TaskResult[Published]:
             ledger.record_start('publish', value.label, facts_of(attempt))
             ledger.apply_effect('publish', value.label, facts_of(attempt))
-            return horsies.Ok(Published(label=value.label))
+            return perennial.Ok(Published(label=value.label))
 
     else:
 
-        @horsies.task('ctl01_publish', execution=execution, timeout=BODY_TIMEOUT)
-        async def publish(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Published]:
+        @perennial.task('ctl01_publish', execution=execution, timeout=BODY_TIMEOUT)
+        async def publish(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Published]:
             await ledger.record_start_async('publish', value.label, facts_of(attempt))
             await ledger.apply_effect_async('publish', value.label, facts_of(attempt))
-            return horsies.Ok(Published(label=value.label))
+            return perennial.Ok(Published(label=value.label))
 
-    @horsies.graph(
+    @perennial.graph(
         'ctl01_normalize', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def normalize(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def normalize(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         node = g.task('normalize_task', normalize_task, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.graph(
+    @perennial.graph(
         'ctl01_transform', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def transform(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def transform(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         cleaned = g.task('clean', clean, value)
         grandchild = g.child('normalize', normalize, value)
-        return g.end(output=cleaned, completes_when=horsies.AllOf(cleaned, grandchild))
+        return g.end(output=cleaned, completes_when=perennial.AllOf(cleaned, grandchild))
 
     if mode.blocking:
 
-        @horsies.durable_function('ctl01_load', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def load(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        @perennial.durable_function('ctl01_load', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def load(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match ctx.run_step(load_step, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function('ctl01_load', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def load(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        @perennial.durable_function('ctl01_load', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def load(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             match await ctx.run_step(load_step, value):
-                case horsies.Completed(done):
-                    return horsies.Ok(done)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed(done):
+                    return perennial.Ok(done)
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'ctl01_pipeline', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
     )
-    def pipeline(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Published]:
+    def pipeline(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Published]:
         extracted = g.task('extract', extract, value)
         transformed = g.child('transform', transform, value)
         loaded = g.child('load', load, value)
-        published = g.task('publish', publish, value, waits_for=horsies.AllOf(transformed, loaded))
-        return g.end(output=published, completes_when=horsies.AllOf(extracted, published))
+        published = g.task('publish', publish, value, waits_for=perennial.AllOf(transformed, loaded))
+        return g.end(output=published, completes_when=perennial.AllOf(extracted, published))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(extract, clean, normalize_task, load_step, publish),
         workflows=(pipeline, transform, normalize, load),
     )
@@ -132,12 +132,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'ctl01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

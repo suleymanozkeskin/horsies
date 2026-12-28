@@ -1,0 +1,25 @@
+[package]
+name = "perennial-engine"
+version = "10.0.0-design"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "Perennial API v10, Rust: the full public surface, types and signatures. Bodies are unimplemented!(); only cargo check runs."
+
+[lib]
+name = "perennial"
+
+[features]
+tokio-postgres = ["dep:tokio-postgres"]
+
+[dependencies]
+perennial-derive = { path = "../perennial-derive" }
+serde = { path = "../stubs/serde" }
+chrono = { path = "../stubs/chrono" }
+chrono-tz = { path = "../stubs/chrono-tz" }
+uuid = { path = "../stubs/uuid" }
+tokio = { path = "../stubs/tokio" }
+tokio-postgres = { path = "../stubs/tokio-postgres", optional = true }
+
+[lints]
+workspace = true

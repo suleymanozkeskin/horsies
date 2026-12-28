@@ -419,7 +419,7 @@ async fn an_inline_step_runs_the_registered_body_with_its_fenced_attempt_and_rep
     let run = fx.start_parent(b"{}").await;
     let body = inline_then_echo(run);
 
-    let before = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await;
+    let before = count_rows(&fx, "SELECT count(*) FROM perennial.perennial_task_runs").await;
     let first = run_with(
         &fx,
         &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
@@ -434,7 +434,7 @@ async fn an_inline_step_runs_the_registered_body_with_its_fenced_attempt_and_rep
         *seen.own_run_command.lock().expect("lock"),
         Some(RefusalKind::CommandOnOwnRun)
     );
-    let after = count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await;
+    let after = count_rows(&fx, "SELECT count(*) FROM perennial.perennial_task_runs").await;
     // The inline step's own task run, the body's send and the queued step.
     assert_eq!(after - before, 3, "the send of the attempt committed");
 
@@ -892,7 +892,7 @@ async fn each_statement_of_a_database_step_has_one_record_in_the_statement_log()
     let events = capture.events();
     let records: Vec<(Option<&str>, &str)> = events
         .iter()
-        .filter(|event| event.target == "horsies.sql" && event.message.contains(" AS way_"))
+        .filter(|event| event.target == "perennial.sql" && event.message.contains(" AS way_"))
         .map(|event| (event.field("statement"), event.message.as_str()))
         .collect();
     assert_eq!(
@@ -1071,7 +1071,7 @@ fn caller_start_request(
     use crate::workflow_engine::start::WorkflowStartDeadline;
 
     InCaller {
-        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Engine,
         call: StartWorkflowRequest {
             workflow: WorkflowTarget {
                 name: RegisteredName::new(workflow_name.to_owned()).expect("valid workflow name"),
@@ -1110,7 +1110,7 @@ fn caller_signal_request(
     use crate::refusal::WorkflowRunId;
 
     InCaller {
-        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Horsies,
+        database: crate::operations::wire::families::caller::database::CallerDatabaseWire::Engine,
         call: SignalWorkflowRequest {
             run: WorkflowRunId::new(target_run),
             workflow: Some(
@@ -1205,7 +1205,7 @@ impl DatabaseStepBody for TypedCallerDbStep {
                     SENT_TASK,
                     "{\"from\":\"db_step\"}",
                     14,
-                    CallerDatabaseWire::Horsies,
+                    CallerDatabaseWire::Engine,
                 ))
                 .await
                 .expect("typed send inside database step succeeds");
@@ -1251,9 +1251,9 @@ async fn database_step_run_caller_commits_and_rolls_back_send_start_and_signal()
         Arc::new(TypedCallerDbStep { target_wf_run }),
     );
     let code = app_with(TaskRegistry::new(), steps);
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
-    let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
-    let started_sql = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 5";
+    let task_sql = "SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 7";
+    let cmd_sql = "SELECT count(*) FROM perennial.perennial_caller_commands";
+    let started_sql = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE origin = 5";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
     let started_before = count_rows(&fx, started_sql).await;
@@ -1418,7 +1418,7 @@ impl DatabaseStepBody for GoesOnAfterAbort {
                     SENT_TASK,
                     "{}",
                     14,
-                    CallerDatabaseWire::Horsies,
+                    CallerDatabaseWire::Engine,
                 ))
                 .await
                 .expect_err("a later call of the body is refused");
@@ -1480,7 +1480,7 @@ async fn a_database_step_that_goes_on_after_a_refused_call_or_a_failed_statement
                 },
                 "{case}"
             );
-            let sent = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
+            let sent = "SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 7";
             assert_eq!(count_rows(&fx, sent).await, 0, "{case}");
             let rows = "SELECT count(*) FROM app_ledger";
             assert_eq!(count_rows(&fx, rows).await, 0, "{case}");
@@ -1496,8 +1496,8 @@ async fn a_database_step_that_goes_on_after_a_refused_call_or_a_failed_statement
                 AfterAbort::Returns => "STEP_TRANSACTION_ABORTED",
             };
             let ends = format!(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes o \
-                 JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes o \
+                 JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
                  WHERE c.code = '{code}'"
             );
             assert_eq!(count_rows(&fx, &ends).await, 1, "{case}");
@@ -1588,8 +1588,8 @@ async fn a_conflict_in_the_body_of_a_client_uses_no_attempt() {
         matches!(&lost, Err(error) if error.is_retryable()),
         "{lost:?}"
     );
-    let attempts = "SELECT (SELECT count(*) FROM horsies.horsies_task_run_ends) \
-         + (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts)";
+    let attempts = "SELECT (SELECT count(*) FROM perennial.perennial_task_run_ends) \
+         + (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts)";
     assert_eq!(count_rows(&fx, attempts).await, 0);
 
     // The same wake-up runs again: the claim of the test has no other holder.
@@ -1620,7 +1620,7 @@ async fn a_database_step_that_hides_a_refused_statement_ends_with_its_sqlstate_i
         &db_step_run_body(b"{}".to_vec()),
     )
     .await;
-    let named = "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
+    let named = "SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
          WHERE position('SQLSTATE 22012'::bytea IN envelope) > 0";
     assert_eq!(count_rows(&fx, named).await, 1, "{ended:?}");
 }
@@ -1653,7 +1653,7 @@ impl DatabaseStepBody for WireCallerDbStep {
                     SENT_TASK,
                     "{\"wire\":true}",
                     14,
-                    CallerDatabaseWire::Horsies,
+                    CallerDatabaseWire::Engine,
                 ));
                 let StepCallerOutcome::Reply(WireReply::Answered { .. }) = handle
                     .run_caller_wire(send_call, ClientFamily::Python)
@@ -1720,7 +1720,7 @@ fn wire_caller_durable_body(stale_check: Arc<Mutex<Option<StepTxToken>>>) -> imp
                         SENT_TASK,
                         "{}",
                         14,
-                        CallerDatabaseWire::Horsies,
+                        CallerDatabaseWire::Engine,
                     )),
                     ClientFamily::Python,
                 )
@@ -1756,9 +1756,9 @@ async fn step_connection_and_context_handle_run_caller_wire_atomically() {
     );
     let code = app_with(TaskRegistry::new(), steps);
     let _run = fx.start_parent(b"{\"wire_step\":true}").await;
-    let task_sql = "SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 7";
-    let cmd_sql = "SELECT count(*) FROM horsies.horsies_caller_commands";
-    let started_sql = "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 5";
+    let task_sql = "SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 7";
+    let cmd_sql = "SELECT count(*) FROM perennial.perennial_caller_commands";
+    let started_sql = "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE origin = 5";
     let tasks_before = count_rows(&fx, task_sql).await;
     let cmds_before = count_rows(&fx, cmd_sql).await;
     let started_before = count_rows(&fx, started_sql).await;

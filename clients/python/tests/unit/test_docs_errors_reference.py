@@ -11,7 +11,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[4]
 SCRIPT: Final[Path] = REPOSITORY / 'website' / 'scripts' / 'errors_reference.py'
@@ -54,7 +54,7 @@ def test_a_page_without_a_code_of_the_client_is_reported() -> None:
 
 @pytest.mark.parametrize(
     'catalog',
-    [horsies.TransientCode, horsies.DeployCode, horsies.InvalidCallCode, horsies.CheckProblemCode],
+    [perennial.TransientCode, perennial.DeployCode, perennial.InvalidCallCode, perennial.CheckProblemCode],
     ids=lambda catalog: catalog.__name__,
 )
 def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog: type[Enum]) -> None:

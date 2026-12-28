@@ -1,4 +1,4 @@
-//! An app built from outside `horsies-core`, through its public paths only.
+//! An app built from outside `perennial-core`, through its public paths only.
 //!
 //! It defines what a client defines: a task body, a durable body and a
 //! graph builder in the host code registry; the definitions of the app; the
@@ -20,19 +20,19 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use horsies_core::check::{
+use perennial_core::check::{
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredDefinitions,
     DeclaredOnStopRequest, DeclaredOutputLimit, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
-use horsies_core::client::{
+use perennial_core::client::{
     ChildLaunchSettings, ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat,
     MetricsEndpoint, OtlpEndpoint, PreloadSettings, RecycleSettings, SchedulerSettings,
     SendsAndStarts, TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
-use horsies_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
-use horsies_core::host::{
+use perennial_core::definitions::{ExecutionMode, RetentionFamily, WaitTarget, WorkflowForm};
+use perennial_core::host::{
     AppCode, AppCodeParts, AppCodec, AsyncTaskFn, BodyScopeSource, ChildApp, ChildCommand,
     ChildHostFacts, ChildLogSetup, ChildStartHook, CodeRegistrationRefused, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig, DatabaseStepFuture,
@@ -43,22 +43,22 @@ use horsies_core::host::{
     RegisteredTask, ResultBlocks, ServedApp, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
     WorkflowCode, WorkflowCodeKey, WorkflowDefinitionError, WorkflowVersionNumber,
 };
-use horsies_core::manifest::core_database_url;
-use horsies_core::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
-use horsies_core::operations::caller::CallerSendOutcome;
-use horsies_core::operations::sends::task_send::SendItemOutcome;
-use horsies_core::operations::wire::families::caller::database::CallerDatabaseWire;
-use horsies_core::operations::wire::families::caller::InCaller;
-use horsies_core::operations::wire::families::sends::requests::{
+use perennial_core::manifest::core_database_url;
+use perennial_core::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
+use perennial_core::operations::caller::CallerSendOutcome;
+use perennial_core::operations::sends::task_send::SendItemOutcome;
+use perennial_core::operations::wire::families::caller::database::CallerDatabaseWire;
+use perennial_core::operations::wire::families::caller::InCaller;
+use perennial_core::operations::wire::families::sends::requests::{
     SendTaskRequest, TaskItem, TaskTarget,
 };
-use horsies_core::operations::wire::families::sends::values::{
+use perennial_core::operations::wire::families::sends::values::{
     DueWire, RetentionWire, TaskSendDue,
 };
-use horsies_core::operations::wire::scalars::{Int, SmallInt, UserJson};
-use horsies_core::process_exit::ProcessExit;
-use horsies_core::refusal::{RegisteredName, RegisteredNameRefused};
-use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
+use perennial_core::operations::wire::scalars::{Int, SmallInt, UserJson};
+use perennial_core::process_exit::ProcessExit;
+use perennial_core::refusal::{RegisteredName, RegisteredNameRefused};
+use perennial_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 
 /// The task of the app: it returns its input.
 pub const ECHO_TASK: &str = "outside.tasks.echo";
@@ -155,7 +155,7 @@ impl DatabaseStepBody for DbSendStep {
                 .and_then(|v| v.get("commit").and_then(serde_json::Value::as_bool))
                 .unwrap_or(false);
             let request = InCaller {
-                database: CallerDatabaseWire::Horsies,
+                database: CallerDatabaseWire::Engine,
                 call: SendTaskRequest {
                     task: TaskTarget {
                         name: RegisteredName::new(ECHO_TASK.to_owned())
@@ -187,7 +187,7 @@ impl DatabaseStepBody for DbSendStep {
                 .run_caller::<SendTaskInCaller>(request)
                 .await
                 .map_err(|r| DatabaseStepBodyError::Unhandled(format!("{r:?}")))?;
-            let CallerSendAnswer::Horsies(CallerSendOutcome::Written {
+            let CallerSendAnswer::Engine(CallerSendOutcome::Written {
                 outcome: SendItemOutcome::Sent { task_run_id, .. },
                 ..
             }) = answer
@@ -333,7 +333,7 @@ fn version_declaration(
         run_hooks: Vec::new(),
         step_definitions: vec![WaitTarget::Task(step_task.to_owned())],
         signals: Vec::new(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -344,7 +344,7 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> DeclaredWorkflow {
         form,
         signals: Vec::new(),
         published_values: Vec::new(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -362,7 +362,7 @@ fn retention_class(family: RetentionFamily) -> DeclaredRetentionClass {
     DeclaredRetentionClass {
         family,
         retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -383,7 +383,7 @@ fn echo_task() -> DeclaredTask {
         retry: DeclaredTaskRetry::NoRetry,
         declared_error_codes: Vec::new(),
         published_values: Vec::new(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -396,7 +396,7 @@ fn db_send_step_task() -> DeclaredTask {
         retry: DeclaredTaskRetry::NoRetry,
         declared_error_codes: Vec::new(),
         published_values: Vec::new(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -410,7 +410,7 @@ fn app_cluster_settings() -> DeclaredClusterSettings {
         request_record_days: 7.into(),
         batches_at_once: 4.into(),
         lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -423,16 +423,16 @@ pub fn definitions() -> DeclaredDefinitions {
             name: QUEUE.to_owned(),
             priority: QUEUE_PRIORITY.into(),
             cap: DeclaredQueueCap::Unlimited,
-            site: horsies_core::check::DefinitionSite::NotCaptured,
+            site: perennial_core::check::DefinitionSite::NotCaptured,
         }],
         retention_classes: vec![
             retention_class(RetentionFamily::Task),
             retention_class(RetentionFamily::Workflow),
         ],
         default_retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
-        error_codes: vec![horsies_core::check::DeclaredErrorCode {
+        error_codes: vec![perennial_core::check::DeclaredErrorCode {
             code: STEP_FAILED.to_owned(),
-            site: horsies_core::check::DefinitionSite::NotCaptured,
+            site: perennial_core::check::DefinitionSite::NotCaptured,
         }],
         run_limits: Vec::new(),
         tasks: vec![echo_task(), db_send_step_task()],
@@ -452,9 +452,9 @@ pub fn definitions() -> DeclaredDefinitions {
                 },
             ),
         ],
-        code_schedules: horsies_core::check::DeclaredCodeSchedules::NoSet,
+        code_schedules: perennial_core::check::DeclaredCodeSchedules::NoSet,
         cluster_settings: app_cluster_settings(),
-        site: horsies_core::check::DefinitionSite::NotCaptured,
+        site: perennial_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -500,8 +500,8 @@ pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
         codec: AppCodec::PlainValues,
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: ProcessExit::Standard,
-        give_up_after: horsies_core::client::GiveUpAfter::default(),
-        sites: horsies_core::client::ConfigSites::not_captured(),
+        give_up_after: perennial_core::client::GiveUpAfter::default(),
+        sites: perennial_core::client::ConfigSites::not_captured(),
     }
 }
 

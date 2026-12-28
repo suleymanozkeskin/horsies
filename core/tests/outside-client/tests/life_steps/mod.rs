@@ -7,14 +7,14 @@ mod web;
 
 use std::sync::Arc;
 
-use horsies_core::check::{check_client, ClientInputs, InvalidConfig};
-use horsies_core::client::{CancellationToken, ClientCore, ClientFamily, WorkerChoice};
-use horsies_core::host::{child_command, AppCode, ChildApp};
-use horsies_core::operations::wire::scalars::LengthRefused;
-use horsies_core::operations::wire::scalars::{IntegerOutsideRange, UserJsonRefused};
-use horsies_core::refusal::Refusal;
-use horsies_core::testing::TestRuntimeError;
-use horsies_outside_client::{
+use perennial_core::check::{check_client, ClientInputs, InvalidConfig};
+use perennial_core::client::{CancellationToken, ClientCore, ClientFamily, WorkerChoice};
+use perennial_core::host::{child_command, AppCode, ChildApp};
+use perennial_core::operations::wire::scalars::LengthRefused;
+use perennial_core::operations::wire::scalars::{IntegerOutsideRange, UserJsonRefused};
+use perennial_core::refusal::Refusal;
+use perennial_core::testing::TestRuntimeError;
+use perennial_outside_client::{
     app_code_parts, child_app, client_config, definitions, worker_settings, OutsideAppRefused,
 };
 
@@ -88,7 +88,7 @@ fn problems_text(invalid: &InvalidConfig) -> String {
         .join("; ")
 }
 
-/// The life on the databases of `HORSIES_TEST_DATABASE_URL`: the served
+/// The life on the databases of `PERENNIAL_TEST_DATABASE_URL`: the served
 /// client on one database, then the test runtime on another. Each database
 /// is dropped after its step, also when the step failed.
 ///
@@ -118,7 +118,7 @@ pub async fn run_life() -> Result<(), LifeFailure> {
 }
 
 /// Runs `step` on a task of its own, so that a panic of the core (a
-/// `HorsiesDefect`) ends the step and not the life: the life still drops its
+/// `PerennialDefect`) ends the step and not the life: the life still drops its
 /// databases.
 ///
 /// Errors: the failure of the step, or [`LifeFailure::StepPanicked`].

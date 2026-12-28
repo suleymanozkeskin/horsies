@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import pu_apps as apps
 from tests.e2e.test_six_programs_live_worker import _running_worker, _wait_for_live_worker
 from tests.flow_support import Num
@@ -25,22 +25,22 @@ def _locator(name: str) -> str:
 
 
 async def _run_probes(db_url: str, hook_file: pathlib.Path, app_name: str) -> tuple[str, str, str]:
-    producer = horsies.AsyncHorsies.create(apps.DEFINITIONS, database=horsies.Database(url=db_url))
+    producer = perennial.AsyncPerennial.create(apps.DEFINITIONS, database=perennial.Database(url=db_url))
     # guarantee: L13
-    assert isinstance(producer, horsies.Ok), producer
-    async with _running_worker(_locator(app_name), db_url, extra_env={'HORSIES_HOOK_FILE': str(hook_file)}):
+    assert isinstance(producer, perennial.Ok), producer
+    async with _running_worker(_locator(app_name), db_url, extra_env={'PERENNIAL_HOOK_FILE': str(hook_file)}):
         async with producer.value as app:
             await _wait_for_live_worker(app)
             shared = await app.send(apps.shared_probe, Num(n=1))
             isolated = await app.send(apps.isolated_probe, Num(n=2))
             second_shared = await app.send(apps.shared_probe, Num(n=3))
-            assert isinstance(shared, horsies.Sent) and isinstance(isolated, horsies.Sent), (shared, isolated)
-            assert isinstance(second_shared, horsies.Sent), second_shared
+            assert isinstance(shared, perennial.Sent) and isinstance(isolated, perennial.Sent), (shared, isolated)
+            assert isinstance(second_shared, perennial.Sent), second_shared
             ends = [
                 await app.wait(run.run, max_wait=timedelta(seconds=30)) for run in (shared, isolated, second_shared)
             ]
-    assert all(isinstance(end, horsies.Completed) for end in ends), ends
-    first, second, third = (end.value for end in ends if isinstance(end, horsies.Completed))
+    assert all(isinstance(end, perennial.Completed) for end in ends), ends
+    first, second, third = (end.value for end in ends if isinstance(end, perennial.Completed))
     return first, second, third
 
 
@@ -86,12 +86,12 @@ def test_a_start_hook_that_runs_past_its_bound_or_raises_does_not_let_the_worker
 ) -> None:
     env = dict(os.environ)
     env['DATABASE_URL'] = db_url
-    env['HORSIES_APP_LOCATOR'] = _locator(app_name)
+    env['PERENNIAL_APP_LOCATOR'] = _locator(app_name)
     env['PYTHONPATH'] = _PY_ROOT
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     try:
         result = subprocess.run(
-            [sys.executable, '-m', 'horsies.core.cli', 'worker', _locator(app_name)],
+            [sys.executable, '-m', 'perennial.core.cli', 'worker', _locator(app_name)],
             cwd=_PY_ROOT, env=env, capture_output=True, text=True, timeout=60, check=False,
         )
     except subprocess.TimeoutExpired as expired:

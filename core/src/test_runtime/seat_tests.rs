@@ -144,8 +144,8 @@ pub(super) async fn end_of(database: &TestDatabase, run: Uuid) -> End {
         .client()
         .query_opt(
             "SELECT ends.outcome, ends.ended_how, codes.code \
-             FROM horsies.horsies_task_run_ends ends \
-             LEFT JOIN horsies.horsies_error_codes codes USING (error_code_id) \
+             FROM perennial.perennial_task_run_ends ends \
+             LEFT JOIN perennial.perennial_error_codes codes USING (error_code_id) \
              WHERE ends.task_run_id = $1",
             &[&run],
         )
@@ -542,8 +542,8 @@ async fn store_no_timeout(database: &TestDatabase, run: Uuid) {
     let changed = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_task_options o SET options = convert_to('{}', 'UTF8') \
-             FROM horsies.horsies_task_runs t \
+            "UPDATE perennial.perennial_task_options o SET options = convert_to('{}', 'UTF8') \
+             FROM perennial.perennial_task_runs t \
              WHERE t.id = $1 AND o.options_id = t.options_id",
             &[&run],
         )

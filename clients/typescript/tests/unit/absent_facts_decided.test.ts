@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { makeInvalidCall } from "../../horsies/src/engine/results.ts";
-import { makeEncodedError, makeEncodedValue, makeErrorDataErased } from "../../horsies/src/engine/ids.ts";
-import { endReason } from "../../horsies/src/engine/schema.ts";
-import { convertWorkflowRunNotice } from "../../horsies/src/engine/subsurfaces.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { makeInvalidCall } from "../../perennial/src/engine/results.ts";
+import { makeEncodedError, makeEncodedValue, makeErrorDataErased } from "../../perennial/src/engine/ids.ts";
+import { endReason } from "../../perennial/src/engine/schema.ts";
+import { convertWorkflowRunNotice } from "../../perennial/src/engine/subsurfaces.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 describe("an absent fact of the core", () => {
   it("a declared error with no data has no data member, and never the text null", () => {

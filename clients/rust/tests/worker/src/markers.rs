@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 /// The variable that names the marker directory of a worker and its
 /// children.
-pub const MARKER_DIR_ENV: &str = "HORSIES_RUST_E2E_MARKER_DIR";
+pub const MARKER_DIR_ENV: &str = "PERENNIAL_RUST_E2E_MARKER_DIR";
 
 /// The most attempts that [`next_attempt`] counts: a task has at most 20
 /// retries, so 21 runs.
@@ -132,7 +132,8 @@ impl MarkerDir {
     /// Create a new empty directory under the system temporary directory.
     /// Panics when the create fails.
     pub fn create() -> MarkerDir {
-        let path = std::env::temp_dir().join(format!("horsies-rs-e2e-{}", Uuid::new_v4().simple()));
+        let path =
+            std::env::temp_dir().join(format!("perennial-rs-e2e-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&path).unwrap_or_else(|error| {
             panic!("create the marker directory {}: {error}", path.display())
         });

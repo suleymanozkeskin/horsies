@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, Queue, QuorumOf, Retention,
     RunLimit, Task, WhenFull,
 };
@@ -51,7 +51,7 @@ fn check_cohort_input() -> CohortInput {
 /// visibly and the other children go on.
 pub struct SampleAnalysis;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for SampleAnalysis {
     const NAME: &'static str = "genomics.sample_analysis";
     const VERSION: u16 = 1;
@@ -93,10 +93,10 @@ impl Graph for SampleAnalysis {
 
 /// The root cohort graph, built from 2,000 to 8,000 samples. Node ids are `sample:<sample_id>`, so a repeated start
 /// never makes a second child. The manifest is written once 95% of the sample children complete; the run then
-/// ends and horsies stops the remaining children.
+/// ends and Perennial stops the remaining children.
 pub struct GenomicsPipeline;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for GenomicsPipeline {
     const NAME: &'static str = "genomics.cohort_pipeline";
     const VERSION: u16 = 1;

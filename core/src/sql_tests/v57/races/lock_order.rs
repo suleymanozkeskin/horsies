@@ -135,7 +135,7 @@ async fn two_frontiers_that_signal_each_other_at_once_take_lock_x_in_key_order_a
     for run in [run_a, run_b] {
         let signals = super::harness::count(
             &observer,
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
             &[&run],
         )
         .await;
@@ -293,7 +293,7 @@ async fn a_command_that_waits_for_the_lower_lock_x_of_its_target_holds_no_lock_x
         let _command = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
         let free: bool = gate
             .query(
-                "SELECT pg_try_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+                "SELECT pg_try_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &commander.workflow_run_id],
             )
             .await

@@ -159,12 +159,12 @@ async fn the_metrics_route_renders_the_fleet_gauges_in_the_prometheus_text_form(
     assert!(content_type.starts_with("text/plain"), "{content_type}");
     assert!(
         text.contains(r#"status="WAITING"} 1"#),
-        "a waiting task is a series of horsies_queue_tasks: {text}"
+        "a waiting task is a series of perennial_queue_tasks: {text}"
     );
-    assert!(text.contains("horsies_queue_tasks{"), "{text}");
-    assert!(text.contains("horsies_fleet_workers{"), "{text}");
+    assert!(text.contains("perennial_queue_tasks{"), "{text}");
+    assert!(text.contains("perennial_fleet_workers{"), "{text}");
     assert!(
-        text.contains(r#"horsies_fleet_query_failed{query="queue_tasks"} 0"#),
+        text.contains(r#"perennial_fleet_query_failed{query="queue_tasks"} 0"#),
         "{text}"
     );
 }
@@ -197,11 +197,11 @@ async fn the_metrics_route_is_for_a_viewer_only() {
     let (status, text, _type) = scrape(&handler, refused).await;
 
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
-    assert!(!text.contains("horsies_queue_tasks"), "{text}");
+    assert!(!text.contains("perennial_queue_tasks"), "{text}");
 }
 
 /// The same gauge that a scrape renders for a failed query.
-const SCHEDULES_FAILED: &str = r#"horsies_fleet_query_failed{query="schedules"}"#;
+const SCHEDULES_FAILED: &str = r#"perennial_fleet_query_failed{query="schedules"}"#;
 
 /// The count that a rendered scrape gives for the failed schedule query.
 fn schedules_failed(text: &str) -> &str {
@@ -216,7 +216,7 @@ async fn break_the_schedule_query(fx: &TaskSendFixture) {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_schedule_state RENAME TO horsies_schedule_state_gone",
+            "ALTER TABLE perennial.perennial_schedule_state RENAME TO perennial_schedule_state_gone",
         )
         .await
         .expect("rename the table of the schedule query");
@@ -262,7 +262,7 @@ async fn a_scrape_that_ends_during_its_read_leaves_the_read_to_the_next_scrape()
     let (status, text, _type) = scrape(&handler, ALLOWED).await;
 
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert!(text.contains("horsies_fleet_workers{"), "{text}");
+    assert!(text.contains("perennial_fleet_workers{"), "{text}");
     assert_eq!(
         schedules_failed(&text),
         "1",
@@ -307,7 +307,7 @@ async fn a_statement_past_its_timeout_fails_its_query_alone() {
     );
     let mut lock_client = crate::test_support::connect(fx.pool.url()).await;
     let tx = lock_client.transaction().await.expect("open lock tx");
-    tx.batch_execute("LOCK TABLE horsies.horsies_workflow_runs IN ACCESS EXCLUSIVE MODE")
+    tx.batch_execute("LOCK TABLE perennial.perennial_workflow_runs IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock workflow runs");
 
@@ -346,7 +346,7 @@ async fn a_statement_refused_by_the_server_fails_its_query_alone() {
             reading.schedules
         );
     };
-    assert!(cause.contains("horsies_schedule_state"), "{cause}");
+    assert!(cause.contains("perennial_schedule_state"), "{cause}");
     assert!(matches!(reading.queue_tasks, QueryOutcome::Answered { .. }));
     assert!(matches!(
         reading.oldest_waiting,
@@ -432,11 +432,11 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     // relax the snapshot checks
     crate::test_support::broken_rows::lift_checks(
         &client,
-        "horsies_worker_states",
+        "perennial_worker_states",
         &[
-            "horsies_worker_states_counts",
-            "horsies_worker_states_telemetry_known",
-            "horsies_worker_states_child_list",
+            "perennial_worker_states_counts",
+            "perennial_worker_states_telemetry_known",
+            "perennial_worker_states_child_list",
         ],
     )
     .await;
@@ -444,7 +444,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     // 1. Unknown child mode in child_modes refuses and names the worker.
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
+            "UPDATE perennial.perennial_worker_states \
              SET child_pids = ARRAY[100], child_modes = ARRAY[99::smallint], \
                  child_states = ARRAY[1::smallint], child_occupants = ARRAY[0::smallint], \
                  child_stuck = ARRAY[0::smallint] \
@@ -465,7 +465,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     // 2. Mismatched child arrays refuse and name the worker.
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
+            "UPDATE perennial.perennial_worker_states \
              SET child_modes = ARRAY[1::smallint], child_states = ARRAY[]::smallint[] \
              WHERE worker_id = $1",
             &[&worker_id],
@@ -484,13 +484,13 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     // relax the drain clock check
     crate::test_support::broken_rows::lift_checks(
         &client,
-        "horsies_worker_states",
-        &["horsies_worker_states_child_drain_clocks"],
+        "perennial_worker_states",
+        &["perennial_worker_states_child_drain_clocks"],
     )
     .await;
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
+            "UPDATE perennial.perennial_worker_states \
              SET child_pids = ARRAY[100], child_modes = ARRAY[2::smallint], \
                  child_states = ARRAY[2::smallint], child_occupants = ARRAY[1::smallint], \
                  child_stuck = ARRAY[1::smallint], child_drain_started_at = ARRAY[]::timestamptz[], \
@@ -512,7 +512,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
     // 4. Negative seats_down refuses ONLY the workers part of read_fleet.
     client
         .execute(
-            "UPDATE horsies.horsies_worker_states \
+            "UPDATE perennial.perennial_worker_states \
              SET seats_down = -1, child_pids = ARRAY[]::int[], child_modes = ARRAY[]::smallint[], \
                  child_states = ARRAY[]::smallint[], child_occupants = ARRAY[]::smallint[], \
                  child_stuck = ARRAY[]::smallint[] \
@@ -559,12 +559,12 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     let running_id = send_plain_task(&fx).await;
     for (id, state) in [(claimed_id, 2_i16), (running_id, 3_i16)] {
         sql::query(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = $2, worker_id = $3, \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now(), \
-                 begun_at = CASE WHEN $2 = 3 THEN horsies.horsies_now() ELSE NULL END, \
-                 lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now(), \
+                 begun_at = CASE WHEN $2 = 3 THEN perennial.perennial_now() ELSE NULL END, \
+                 lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1",
         )
         .bind(id)
@@ -576,9 +576,9 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     }
     // One permit of the capped queue is in use.
     sql::query(
-        "UPDATE horsies.horsies_queue_permit_stripes s SET free = s.free - 1 \
-          FROM horsies.horsies_queue_permit_pools p \
-          JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+        "UPDATE perennial.perennial_queue_permit_stripes s SET free = s.free - 1 \
+          FROM perennial.perennial_queue_permit_pools p \
+          JOIN perennial.perennial_queues q ON q.queue_id = p.queue_id \
          WHERE s.pool_id = p.pool_id AND s.stripe = 1 AND q.name = 'capped'",
     )
     .execute(&fx.pool)
@@ -655,7 +655,7 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
         (104_i32, "data_new", 2_i16, Some(30_i64)),
     ] {
         sql::query(
-            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+            "INSERT INTO perennial.perennial_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
         )
         .bind(id)
         .bind(name)
@@ -663,14 +663,14 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
         .await
         .expect("insert schedule name");
         sql::query(
-            "INSERT INTO horsies.horsies_schedule_definitions ( \
+            "INSERT INTO perennial.perennial_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, task_name_id, \
                  catch_up, retention_class_id, owner, target_kind, input, pattern, time_zone, \
                  schedule_set \
              ) VALUES ( \
                  $1, \
                  CASE WHEN $2::smallint = 2 THEN gen_random_uuid() ELSE NULL END, \
-                 gen_random_uuid(), horsies.horsies_now(), $3, 1, $4, $2, 1, \
+                 gen_random_uuid(), perennial.perennial_now(), $3, 1, $4, $2, 1, \
                  '\\x007b7d'::bytea, '*/5 * * * *', 'UTC', \
                  CASE WHEN $2::smallint = 1 THEN 'test-set' ELSE NULL END \
              )",
@@ -683,7 +683,7 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
         .await
         .expect("insert schedule definition");
         sql::query(
-            "INSERT INTO horsies.horsies_schedule_state ( \
+            "INSERT INTO perennial.perennial_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, last_fire_subject_id, \
                  fire_count, skipped_since_fire, firing_state, config_hash, updated_at, fire_deferred \
              ) VALUES ( \
@@ -693,7 +693,7 @@ async fn schedules_give_the_age_of_each_last_run_and_group_data_schedules() {
                       ELSE clock_timestamp() - make_interval(secs => $2::double precision) END, \
                  CASE WHEN $2::bigint IS NULL THEN NULL ELSE gen_random_uuid() END, \
                  CASE WHEN $2::bigint IS NULL THEN 0 ELSE 1 END, \
-                 0, 1, decode(repeat('00', 32), 'hex'), horsies.horsies_now(), false \
+                 0, 1, decode(repeat('00', 32), 'hex'), perennial.perennial_now(), false \
              )",
         )
         .bind(id)
@@ -741,18 +741,18 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     let fx = TaskSendFixture::new().await;
     let w1 = fx.ids.worker_id;
     let w2: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
+         ) VALUES (nextval('perennial.perennial_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, perennial.perennial_now(), perennial.perennial_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
     .await
     .expect("insert w2");
     let w_dead: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, settle_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
+         ) VALUES (nextval('perennial.perennial_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, perennial.perennial_now(), perennial.perennial_now(), perennial.perennial_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -829,38 +829,38 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     );
     let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
     assert!(
-        text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"),
+        text.contains("perennial_fleet_workers{state=\"serving\"} 1\n"),
         "{text}"
     );
     assert!(
-        text.contains("horsies_fleet_workers{state=\"degraded\"} 1\n"),
+        text.contains("perennial_fleet_workers{state=\"degraded\"} 1\n"),
         "{text}"
     );
     assert!(
-        text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 6\n"),
+        text.contains("perennial_fleet_seats{execution=\"ISOLATED\"} 6\n"),
         "{text}"
     );
     assert!(
-        text.contains("horsies_fleet_seats{execution=\"SHARED_ASYNC\"} 40\n"),
+        text.contains("perennial_fleet_seats{execution=\"SHARED_ASYNC\"} 40\n"),
         "{text}"
     );
     assert!(
-        text.contains("horsies_fleet_seats_in_use{execution=\"ISOLATED\"} 3\n"),
+        text.contains("perennial_fleet_seats_in_use{execution=\"ISOLATED\"} 3\n"),
         "{text}"
     );
     assert!(
-        text.contains("horsies_fleet_seats_in_use{execution=\"SHARED_ASYNC\"} 7\n"),
+        text.contains("perennial_fleet_seats_in_use{execution=\"SHARED_ASYNC\"} 7\n"),
         "{text}"
     );
     assert!(
         text.contains(
-            "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
+            "perennial_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
         ),
         "{text}"
     );
     assert!(
         text.contains(
-            "horsies_fleet_unserved_classes{queue=\"capped\",execution=\"ISOLATED\"} 1\n"
+            "perennial_fleet_unserved_classes{queue=\"capped\",execution=\"ISOLATED\"} 1\n"
         ),
         "{text}"
     );
@@ -883,7 +883,7 @@ async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, Str
     let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
     let unserved: String = text
         .lines()
-        .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
+        .filter(|line| line.starts_with("perennial_fleet_unserved_classes{"))
         .collect();
     (work.count(), unserved)
 }
@@ -899,7 +899,7 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
     let moved = crate::test_support::connect(harness.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = due_at + interval '1 day'",
             &[],
         )
         .await
@@ -907,7 +907,7 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
     let asleep = wake_ups_of_the_class(&harness).await;
 
     assert_eq!(moved, 1);
-    let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 1";
+    let series = "perennial_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 1";
     assert_eq!(due, (WaitingCount::Exactly(1), series.to_owned()));
     assert_eq!(asleep, (WaitingCount::Exactly(0), String::new()));
     harness.teardown().await;
@@ -928,10 +928,10 @@ async fn an_entry_that_is_due_later_is_not_waiting_work() {
         let pool = fx.pool.clone();
         async move {
             sql::query(
-                "UPDATE horsies.horsies_attempt_queue \
-                    SET due_at = horsies.horsies_now() + interval '1 hour' \
-                  WHERE task_run_id IN (SELECT task_run_id FROM horsies.horsies_attempt_queue \
-                                         WHERE due_at <= horsies.horsies_now() \
+                "UPDATE perennial.perennial_attempt_queue \
+                    SET due_at = perennial.perennial_now() + interval '1 hour' \
+                  WHERE task_run_id IN (SELECT task_run_id FROM perennial.perennial_attempt_queue \
+                                         WHERE due_at <= perennial.perennial_now() \
                                          ORDER BY task_run_id DESC LIMIT $1)",
             )
             .bind(count)
@@ -971,7 +971,7 @@ async fn an_entry_that_is_due_later_is_not_waiting_work() {
     let text = render_fleet(&none_due, &FleetErrors::default()).expect("render");
     assert!(
         text.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 2\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 2\n"
         ),
         "{text}"
     );
@@ -988,7 +988,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     let default_qid = fx.ids.queues["default"];
     let capped_qid = fx.ids.queues["capped"];
     let default_route: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
     )
     .bind(default_qid)
@@ -996,7 +996,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     .await
     .expect("default route");
     let capped_route: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
     )
     .bind(capped_qid)
@@ -1005,7 +1005,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     .expect("capped route");
     let task_name_id = fx.ids.task_names["plain_task"];
     sql::query(
-        "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+        "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          VALUES ($1, 50), ($2, 50) ON CONFLICT DO NOTHING",
     )
     .bind(default_route)
@@ -1014,13 +1014,13 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     .await
     .expect("route priorities");
     // Seed rows across routes plus claimed rows and VACUUM ANALYZE so the planner
-    // chooses index scans on horsies_attempt_queue_claim over a full seq scan.
+    // chooses index scans on perennial_attempt_queue_claim over a full seq scan.
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue ( \
+        "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
              origin, suspect_count, retention_class_id \
          ) \
-         SELECT gen_random_uuid(), horsies.horsies_now() - interval '10 seconds', \
+         SELECT gen_random_uuid(), perennial.perennial_now() - interval '10 seconds', \
                 CASE WHEN g % 2 = 0 THEN $1 ELSE $2 END, $3, 50, 1, 1, 0, 1, 0, $4 \
          FROM generate_series(1, 2000) AS g",
     )
@@ -1032,15 +1032,15 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     .await
     .expect("seed waiting rows");
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue ( \
+        "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
              origin, suspect_count, retention_class_id, worker_id, claim_generation, \
              claimed_at, lease_until \
          ) \
-         SELECT gen_random_uuid(), horsies.horsies_now() - interval '10 seconds', \
+         SELECT gen_random_uuid(), perennial.perennial_now() - interval '10 seconds', \
                 $1, $2, 50, 2, 1, 1, 1, 0, $3, $4, \
-                nextval('horsies.horsies_claim_generation'), \
-                horsies.horsies_now(), horsies.horsies_now() + interval '60 seconds' \
+                nextval('perennial.perennial_claim_generation'), \
+                perennial.perennial_now(), perennial.perennial_now() + interval '60 seconds' \
          FROM generate_series(1, 8000)",
     )
     .bind(default_route)
@@ -1050,7 +1050,7 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
     .execute(&fx.pool)
     .await
     .expect("seed claimed rows");
-    sql::query("VACUUM ANALYZE horsies.horsies_attempt_queue")
+    sql::query("VACUUM ANALYZE perennial.perennial_attempt_queue")
         .execute(&fx.pool)
         .await
         .expect("vacuum analyze");
@@ -1070,13 +1070,14 @@ async fn the_waiting_and_oldest_task_statements_use_the_claim_index_without_a_se
                 .expect("explain");
         let text = plan.to_string();
         assert!(
-            text.contains("horsies_attempt_queue_claim"),
-            "{name} must probe horsies_attempt_queue_claim: {text}"
+            text.contains("perennial_attempt_queue_claim"),
+            "{name} must probe perennial_attempt_queue_claim: {text}"
         );
         assert!(
-            !text
-                .contains("\"Node Type\":\"Seq Scan\",\"Relation Name\":\"horsies_attempt_queue\""),
-            "{name} must not seq scan horsies_attempt_queue: {text}"
+            !text.contains(
+                "\"Node Type\":\"Seq Scan\",\"Relation Name\":\"perennial_attempt_queue\""
+            ),
+            "{name} must not seq scan perennial_attempt_queue: {text}"
         );
     }
 }
@@ -1089,7 +1090,7 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     let fx = TaskSendFixture::new().await;
     let default_qid = fx.ids.queues["default"];
     let default_route: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
     )
     .bind(default_qid)
@@ -1100,11 +1101,11 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
 
     // Seed 15,000 parked (state 4) rows + 2,000 waiting rows + 3 claimed rows.
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue ( \
+        "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, workflow_run_id, due_at, parked_at, route_id, task_name_id, priority, \
              state, attempt, claims, origin, suspect_count, retention_class_id, step_seq \
          ) \
-         SELECT gen_random_uuid(), gen_random_uuid(), horsies.horsies_now(), horsies.horsies_now(), \
+         SELECT gen_random_uuid(), gen_random_uuid(), perennial.perennial_now(), perennial.perennial_now(), \
                 $1, $2, 50, 4, 1, 0, 4, 0, $3, 1 \
          FROM generate_series(1, 15000)",
     )
@@ -1115,11 +1116,11 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     .await
     .expect("seed parked rows");
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue ( \
+        "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
              origin, suspect_count, retention_class_id \
          ) \
-         SELECT gen_random_uuid(), horsies.horsies_now(), $1, $2, 50, 1, 1, 0, 1, 0, $3 \
+         SELECT gen_random_uuid(), perennial.perennial_now(), $1, $2, 50, 1, 1, 0, 1, 0, $3 \
          FROM generate_series(1, 2000)",
     )
     .bind(default_route)
@@ -1129,14 +1130,14 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     .await
     .expect("seed waiting rows");
     sql::query(
-        "INSERT INTO horsies.horsies_attempt_queue ( \
+        "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
              origin, suspect_count, retention_class_id, worker_id, claim_generation, \
              claimed_at, lease_until \
          ) \
-         SELECT gen_random_uuid(), horsies.horsies_now(), $1, $2, 50, 2, 1, 1, 1, 0, $3, $4, \
-                nextval('horsies.horsies_claim_generation'), \
-                horsies.horsies_now(), horsies.horsies_now() + interval '60 seconds' \
+         SELECT gen_random_uuid(), perennial.perennial_now(), $1, $2, 50, 2, 1, 1, 1, 0, $3, $4, \
+                nextval('perennial.perennial_claim_generation'), \
+                perennial.perennial_now(), perennial.perennial_now() + interval '60 seconds' \
          FROM generate_series(1, 3)",
     )
     .bind(default_route)
@@ -1146,7 +1147,7 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     .execute(&fx.pool)
     .await
     .expect("seed claimed rows");
-    sql::query("VACUUM ANALYZE horsies.horsies_attempt_queue")
+    sql::query("VACUUM ANALYZE perennial.perennial_attempt_queue")
         .execute(&fx.pool)
         .await
         .expect("vacuum analyze");
@@ -1161,13 +1162,13 @@ async fn the_fleet_counts_claimed_and_parked_tasks_exactly_beside_a_waiting_back
     let rendered = render_fleet(&reading, &FleetErrors::default()).expect("render");
     assert!(
         rendered.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"CLAIMED\"} 3\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"CLAIMED\"} 3\n"
         ),
         "{rendered}"
     );
     assert!(
         rendered.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITS_FOR_WORKFLOW_RUN\"} 15000\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITS_FOR_WORKFLOW_RUN\"} 15000\n"
         ),
         "{rendered}"
     );
@@ -1183,27 +1184,27 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     let qid = fx.ids.queues["default"];
     let w_down_1 = fx.ids.worker_id;
     let w_down_2: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
+         ) VALUES (nextval('perennial.perennial_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, perennial.perennial_now(), perennial.perennial_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
     .await
     .expect("w_down_2");
     let w_recovered: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, settle_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
+         ) VALUES (nextval('perennial.perennial_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, perennial.perennial_now(), perennial.perennial_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
     .await
     .expect("w_recovered");
     let w_dead: i32 = sql::query_scalar(
-        "INSERT INTO horsies.horsies_workers ( \
+        "INSERT INTO perennial.perennial_workers ( \
              worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, settle_span, claim_lease \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
+         ) VALUES (nextval('perennial.perennial_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, perennial.perennial_now(), perennial.perennial_now(), perennial.perennial_now(), 1, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1277,7 +1278,7 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     );
     let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
     assert!(
-        text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+        text.contains("perennial_fleet_workers_telemetry_down 2\n"),
         "{text}"
     );
 }

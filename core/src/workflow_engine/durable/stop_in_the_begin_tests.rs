@@ -40,9 +40,9 @@ use crate::workflow_engine::port_tests::dropped_leaf::leaf_of;
 
 /// Accepts a cancel for the run `$1`, as the cascade of its parent does: the command is in
 /// the inbox, and the state of the run is as before.
-pub(super) const ACCEPT_A_STOP: &str = "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+pub(super) const ACCEPT_A_STOP: &str = "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, kind, command, ending_task_policy \
-     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 4, 3, 2)";
+     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), 4, 3, 2)";
 
 /// A call whose transaction looks for an accepted stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ impl Event {
             Self::StopInTheInbox => changes_a_row(ACCEPT_A_STOP).await,
             Self::DeadlinePasses => {
                 changes_a_row(
-                    "UPDATE horsies.horsies_workflow_runs \
+                    "UPDATE perennial.perennial_workflow_runs \
                      SET deadline = due_at + interval '1 millisecond' WHERE id = $1",
                 )
                 .await;
@@ -135,12 +135,12 @@ impl Event {
                 );
             }
             Self::RowIsGone => {
-                changes_a_row("DELETE FROM horsies.horsies_workflow_runs WHERE id = $1").await;
+                changes_a_row("DELETE FROM perennial.perennial_workflow_runs WHERE id = $1").await;
             }
             Self::LeafIsGone => {
                 let leaf = leaf_of(client, run).await;
                 client
-                    .batch_execute(&format!("DROP TABLE horsies.{leaf} CASCADE"))
+                    .batch_execute(&format!("DROP TABLE perennial.{leaf} CASCADE"))
                     .await
                     .expect("drop the leaf of the run");
             }
@@ -153,7 +153,7 @@ async fn state_of(fx: &DurableFixture, run: Uuid) -> i16 {
     fx.db
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -221,7 +221,7 @@ impl Case {
             .db
             .client()
             .query_one(
-                "SELECT due_at <= horsies.horsies_now() FROM horsies.horsies_wake_up_queue \
+                "SELECT due_at <= perennial.perennial_now() FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1 AND state = 1",
                 &[&self.run],
             )
@@ -477,7 +477,7 @@ fn step_calls_with_work_before_the_begin() -> Vec<(Call, StepArguments)> {
 async fn hook_targets(fx: &DurableFixture) -> i64 {
     fx.db
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_hook_targets", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_hook_targets", &[])
         .await
         .expect("count the hook targets")
         .get(0)
@@ -522,7 +522,7 @@ async fn a_call_with_work_before_its_begin_answers_the_claim_and_the_stop_first(
 pub(super) fn begin_and_take_the_lock_of(namespace: i32, run: Uuid) -> String {
     format!(
         "BEGIN ISOLATION LEVEL READ COMMITTED; \
-         SELECT pg_advisory_xact_lock({namespace}, horsies.horsies_workflow_run_lock_key('{run}'))"
+         SELECT pg_advisory_xact_lock({namespace}, perennial.perennial_workflow_run_lock_key('{run}'))"
     )
 }
 

@@ -1,4 +1,4 @@
-//! The forms of the event contract: what each value is on the wire, the traits that `#[derive(horsies_core_derive::EventSchema)]`
+//! The forms of the event contract: what each value is on the wire, the traits that `#[derive(perennial_core_derive::EventSchema)]`
 //! implements, the value types that implement them by hand, and the
 //! refusals of the codec.
 //!

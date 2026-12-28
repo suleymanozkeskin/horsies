@@ -16,7 +16,7 @@ A vector that the client decodes to another value is a client bug. Each one is l
 reason and runs as a strict xfail, so the fix of the client turns the row red until the entry is removed.
 
 The forms that no client decodes have no test here: `task_options.json` and `trace_carrier.json` (the core reads
-and writes them), `feed_packed_v57.json` (the database function `horsies_feed_event` writes them; the core reads
+and writes them), `feed_packed_v57.json` (the database function `perennial_feed_event` writes them; the core reads
 them), and the bytes of an `HSTE` envelope (the core splits them into code, message and data before a client sees
 them).
 """
@@ -35,24 +35,24 @@ from uuid import UUID
 
 import pytest
 
-from horsies import HorsiesDefect
-from horsies._catalog import events as ev
-from horsies._catalog.catalog import QuarantineReason, WorkflowRunStateCode
-from horsies._outcomes import NotCompleted
-from horsies._reasons import BuiltInFailure, WorkflowFailureCause
-from horsies._runs import EncodedError
-from horsies._outcomes import Err, Ok
-from horsies.core.codec import (
+from perennial import PerennialDefect
+from perennial._catalog import events as ev
+from perennial._catalog.catalog import QuarantineReason, WorkflowRunStateCode
+from perennial._outcomes import NotCompleted
+from perennial._reasons import BuiltInFailure, WorkflowFailureCause
+from perennial._runs import EncodedError
+from perennial._outcomes import Err, Ok
+from perennial.core.codec import (
     decode_bytes,
     decode_error_outcome,
     decode_parsed,
     encode_value,
     parse_json_bytes,
 )
-from horsies.core.codec_failures import BytesNotJson
+from perennial.core.codec_failures import BytesNotJson
 # SAFETY: the test pins the private stored-bytes helpers; no public name exposes them
-from horsies.core.durable import _unwrap_stored_bytes, _workflow_state_enum  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-from horsies.core.events_conv import decode_feed_event_raw
+from perennial.core.durable import _unwrap_stored_bytes, _workflow_state_enum  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.events_conv import decode_feed_event_raw
 
 FIXTURES: Final[Path] = Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures'
 ENDED_AT: Final[dt.datetime] = dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)
@@ -472,8 +472,8 @@ class _BodyCodec:
 
 @pytest.mark.parametrize('vector', _cases('result_envelope_v57', _rows(_ENVELOPE_V57, 'vectors')))
 def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
-    from horsies import CodecRole
-    from horsies._reasons import CallName
+    from perennial import CodecRole
+    from perennial._reasons import CallName
 
     code = _text(vector, 'code')
     message = _as_text_or_none(vector['message'])
@@ -511,11 +511,11 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
 
 
 def test_stored_value_with_a_codec_frame_and_no_codec_is_a_defect() -> None:
-    from horsies import CodecRole
-    from horsies._reasons import CallName
+    from perennial import CodecRole
+    from perennial._reasons import CallName
 
     framed = bytes.fromhex('017f7e7d')
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         _unwrap_stored_bytes(
             framed, role=CodecRole.ERROR_DATA, root=cast('Any', None), value_codec=None, call=CallName.WAIT  # SAFETY: `None` stands in for the root ref: the frame test does not read it
         )
@@ -642,7 +642,7 @@ _PATTERNS = _load('schedule_pattern/pattern_texts.json')
 @pytest.mark.parametrize('row', _cases('schedule_pattern', _rows(_PATTERNS, 'patterns')))
 def test_each_pattern_text_is_read_by_the_client_core_binding(row: Row) -> None:
     # SAFETY: the test pins the core binding's schedule fire-time reader; no public name exposes it
-    import horsies._core as core_mod
+    import perennial._core as core_mod
 
     start = int(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp() * 1_000_000)
     end = start + 3 * 24 * 3600 * 1_000_000

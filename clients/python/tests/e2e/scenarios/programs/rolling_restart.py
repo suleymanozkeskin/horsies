@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -73,48 +73,48 @@ class BatchDone:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    onboarding_batch: horsies.DurableFunction[BatchIn, BatchDone, Any]
-    quick: horsies.Task[StepIn, StepDone, Any]
-    held: horsies.Task[StepIn, StepDone, Any]
+    definitions: perennial.Definitions
+    onboarding_batch: perennial.DurableFunction[BatchIn, BatchDone, Any]
+    quick: perennial.Task[StepIn, StepDone, Any]
+    held: perennial.Task[StepIn, StepDone, Any]
 
 
-def _tasks(mode: Mode) -> tuple[horsies.Task[StepIn, StepDone, Never], horsies.Task[StepIn, StepDone, Never]]:
+def _tasks(mode: Mode) -> tuple[perennial.Task[StepIn, StepDone, Never], perennial.Task[StepIn, StepDone, Never]]:
     execution = mode.execution
-    retry = horsies.Retry.fixed(max_attempts=STEP_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
+    retry = perennial.Retry.fixed(max_attempts=STEP_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
     if mode.blocking:
 
-        @horsies.task('flt05_quick', execution=execution, timeout=BODY_TIMEOUT, retry=retry)
-        def quick(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[StepDone]:
+        @perennial.task('flt05_quick', execution=execution, timeout=BODY_TIMEOUT, retry=retry)
+        def quick(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[StepDone]:
             ledger.record_start('quick', value.key, facts_of(attempt))
             ledger.apply_effect('quick', value.key, facts_of(attempt))
-            return horsies.Ok(StepDone(key=value.key))
+            return perennial.Ok(StepDone(key=value.key))
 
-        @horsies.task('flt05_held', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        def held(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[StepDone]:
+        @perennial.task('flt05_held', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        def held(attempt: perennial.Attempt, value: StepIn) -> perennial.TaskResult[StepDone]:
             ledger.record_start('held', value.key, facts_of(attempt))
             closed = ledger.wait_gate(hold_gate(value.key))
             if closed is not None:
                 raise RuntimeError(f'held {value.key}: the gate {closed.gate} was never opened')
             ledger.apply_effect('held', value.key, facts_of(attempt))
-            return horsies.Ok(StepDone(key=value.key))
+            return perennial.Ok(StepDone(key=value.key))
 
         return quick, held
 
-    @horsies.task('flt05_quick', execution=execution, timeout=BODY_TIMEOUT, retry=retry)
-    async def quick_async(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[StepDone]:
+    @perennial.task('flt05_quick', execution=execution, timeout=BODY_TIMEOUT, retry=retry)
+    async def quick_async(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[StepDone]:
         await ledger.record_start_async('quick', value.key, facts_of(attempt))
         await ledger.apply_effect_async('quick', value.key, facts_of(attempt))
-        return horsies.Ok(StepDone(key=value.key))
+        return perennial.Ok(StepDone(key=value.key))
 
-    @horsies.task('flt05_held', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-    async def held_async(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[StepDone]:
+    @perennial.task('flt05_held', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+    async def held_async(attempt: perennial.AsyncAttempt, value: StepIn) -> perennial.TaskResult[StepDone]:
         await ledger.record_start_async('held', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(hold_gate(value.key))
         if closed is not None:
             raise RuntimeError(f'held {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('held', value.key, facts_of(attempt))
-        return horsies.Ok(StepDone(key=value.key))
+        return perennial.Ok(StepDone(key=value.key))
 
     return quick_async, held_async
 
@@ -127,52 +127,52 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'flt05_onboarding_batch',
             version=1,
             execution=execution,
             deadline=WORKFLOW_DEADLINE,
         )
-        def onboarding_batch(ctx: horsies.WorkflowContext, value: BatchIn) -> horsies.WorkflowResult[BatchDone]:
+        def onboarding_batch(ctx: perennial.WorkflowContext, value: BatchIn) -> perennial.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
                 match ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key), among=(quick, held)):
-                    case horsies.Completed(step):
+                    case perennial.Completed(step):
                         done.append(step.key)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
+            return perennial.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'flt05_onboarding_batch',
             version=1,
             execution=execution,
             deadline=WORKFLOW_DEADLINE,
         )
         async def onboarding_batch(
-            ctx: horsies.AsyncWorkflowContext, value: BatchIn
-        ) -> horsies.WorkflowResult[BatchDone]:
+            ctx: perennial.AsyncWorkflowContext, value: BatchIn
+        ) -> perennial.WorkflowResult[BatchDone]:
             done: list[str] = []
             for key in STEP_ORDER:
                 match await ctx.run_step(task_of[key], StepIn(batch_id=value.batch_id, key=key), among=(quick, held)):
-                    case horsies.Completed(step):
+                    case perennial.Completed(step):
                         done.append(step.key)
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            return horsies.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
+            return perennial.Ok(BatchDone(batch_id=value.batch_id, keys=tuple(done)))
 
-    definitions = horsies.Definitions(tasks=(quick, held), workflows=(onboarding_batch,))
+    definitions = perennial.Definitions(tasks=(quick, held), workflows=(onboarding_batch,))
     return Program(mode=mode, definitions=definitions, onboarding_batch=onboarding_batch, quick=quick, held=held)
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'flt05-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in Mode:
         if name == f'app_{mode.value}':
             return _app(mode)

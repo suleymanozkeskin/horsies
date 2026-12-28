@@ -16,7 +16,7 @@
 //!   a running function, so that future is not the body: a body that runs on
 //!   stays work of its run until it settles, or until the worker kills the
 //!   child process ([`BodyCall`]).
-//! - The JavaScript side (`horsies/src/engine/left_work.ts`) tracks the timers
+//! - The JavaScript side (`perennial/src/engine/left_work.ts`) tracks the timers
 //!   that a body creates in its `AsyncLocalStorage` context. It calls
 //!   [`host_work_register`] when the run must wait for a timer and
 //!   [`host_work_end`] when the timer fires, is cleared, is detached
@@ -39,11 +39,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use horsies_core::host::{current_run, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK};
 use napi::bindgen_prelude::{BigInt, FnArgs, FromNapiValue, Function, ToNapiValue};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
+use perennial_core::host::{current_run, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK};
 use tokio::sync::oneshot;
 
 use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall};
@@ -390,7 +390,7 @@ pub fn set_host_work_stop(stop: Function<FnArgs<(BigInt, BigInt)>, ()>) -> Envel
 #[napi(ts_return_type = "NativeEnvelope<number>")]
 pub fn host_work_bound() -> Envelope<u32> {
     sync_call("host_work_bound", || {
-        match u32::try_from(horsies_core::host::MAX_RUN_WORK) {
+        match u32::try_from(perennial_core::host::MAX_RUN_WORK) {
             Ok(bound) => Envelope::Value(bound),
             Err(cause) => Envelope::Thrown(NativeThrown::ClientDefect {
                 subject: "host_work_bound".to_owned(),

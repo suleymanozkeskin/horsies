@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::codec::{check_json_text, object_members, JsonText, StrictJsonError};
 use crate::core::workflow::status::RunState;
 
-/// Summary of a terminal sub-workflow, stored in `horsies_graph_nodes.child_run_summary` of its parent
+/// Summary of a terminal sub-workflow, stored in `perennial_graph_nodes.child_run_summary` of its parent
 /// node.
 ///
 /// The stored JSON has exactly Python's seven keys, with `null` kept for an absent output or error summary

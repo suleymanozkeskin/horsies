@@ -1,19 +1,19 @@
 //! Held workflow starts of a caller's transaction: a start (caller command
-//! kind 1) and a start batch (kind 6), as a held row on the horsies database
+//! kind 1) and a start batch (kind 6), as a held row on the Perennial database
 //! or as an outbox row on a separate app database.
 //!
 //! A keyed start takes the root start id lock and a key row that other writers
 //! can name, so it never runs in the caller's transaction (an unkeyed one does:
 //! `crate::workflow_engine::start_statement::inline`): the call inserts one
-//! held `horsies_caller_commands` row (state 1, the typed payload) and a
+//! held `perennial_caller_commands` row (state 1, the typed payload) and a
 //! doorbell notice for the relay, after it admits the id ranges of its new run
 //! ids (the shared range lock that a close tries and never waits for). The
 //! relay applies the row after the caller's commit, in one engine transaction
 //! (a batch all or none), and stores the answer that `call_answer` reads.
 //!
-//! On a separate app database, the call inserts one `horsies_app_outbox` row
+//! On a separate app database, the call inserts one `perennial_app_outbox` row
 //! with the same payload under the shared call lock; the relay applies it on
-//! the horsies database, commits the answer there, then deletes the outbox row.
+//! the Perennial database, commits the answer there, then deletes the outbox row.
 //!
 //! This module holds the payload and answer forms of kinds 1 and 6, the held
 //! and outbox writes, and the clock read, range resolution and held insert
@@ -90,7 +90,7 @@ enum StartClass {
 
 impl StartClass {
     /// From `family` (2 workflow) and `kind` (1 period, 2 forever) of
-    /// `horsies_retention_classes`; the codes stop here.
+    /// `perennial_retention_classes`; the codes stop here.
     fn of_row(family: Option<i16>, kind: Option<i16>) -> Self {
         let workflow = family == Some(RetentionFamily::Workflow.as_i16());
         match (workflow, kind) {
@@ -103,9 +103,9 @@ impl StartClass {
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_held_start_read_clock",
-    "SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at, \
+    "SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at, \
             cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe LEFT JOIN horsies.horsies_cluster_settings cs ON true",
+     FROM (SELECT 1) AS _probe LEFT JOIN perennial.perennial_cluster_settings cs ON true",
     &[],
 );
 
@@ -115,7 +115,7 @@ static RESOLVE_WORKFLOW_RANGES: TypedStatement = TypedStatement::new(
         "SELECT u.item_index, c.family, c.kind, p.range_id \
      FROM unnest($1::integer[], $2::smallint[], $3::uuid[]) \
           AS u(item_index, retention_class_id, workflow_run_id) \
-     LEFT JOIN horsies.horsies_retention_classes c ON c.retention_class_id = u.retention_class_id \
+     LEFT JOIN perennial.perennial_retention_classes c ON c.retention_class_id = u.retention_class_id \
      LEFT JOIN ",
         range_of_id!("u.retention_class_id", "u.workflow_run_id"),
         " \
@@ -451,7 +451,7 @@ fn read_batch_items(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-/// Holds one start in the caller's open transaction on the horsies database
+/// Holds one start in the caller's open transaction on the Perennial database
 /// (caller command kind 1; its command id is the new run's id).
 pub(crate) async fn start_in_caller_tx(
     tx: &mut Transaction<'_>,
@@ -618,7 +618,7 @@ pub(super) async fn admit_and_hold_starts(
 /// The registered stored value limit, at the database clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StoredValueLimit {
-    /// The limit of `horsies_cluster_settings` (its CHECK bounds it).
+    /// The limit of `perennial_cluster_settings` (its CHECK bounds it).
     Registered { limit_bytes: usize },
     /// No cluster settings row: no value can be checked.
     NotRegistered,
@@ -959,7 +959,7 @@ const RANGE_COLUMNS: &[CallerColumn] = &[
 ];
 
 /// Holds the starts `items` as the held row `held` in the caller's open
-/// transaction on the horsies database: checks them at the database clock,
+/// transaction on the Perennial database: checks them at the database clock,
 /// admits the id ranges of their run ids and inserts the row with its relay
 /// notice. Gives the id of the caller's transaction. Never commits.
 ///

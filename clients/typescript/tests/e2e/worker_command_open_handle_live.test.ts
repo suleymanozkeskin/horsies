@@ -1,4 +1,4 @@
-// `horsies worker <module>` ends its process after the drain and `horsies check <module>` after its report, also when the
+// `perennial worker <module>` ends its process after the drain and `perennial check <module>` after its report, also when the
 // module of the user holds an open handle (a timer, a client that connects at import). A cleanup of the module ends first,
 // within the shutdown wait limit of the worker. Real processes, on Bun and on Node.
 
@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { OPEN_WORK_LIMIT_MS } from "../../horsies/src/engine/process_end.ts";
-import { Definitions, Horsies } from "../../horsies/src/index.ts";
+import { OPEN_WORK_LIMIT_MS } from "../../perennial/src/engine/process_end.ts";
+import { Definitions, Perennial } from "../../perennial/src/index.ts";
 import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -32,7 +32,7 @@ const CLEANED_UP = "the module cleaned up";
 
 /** Runs the worker command on a module of `source` until it is live, and stops it with SIGTERM. Gives how its process ended. */
 async function stoppedWorker(runtimePath: string, label: string, source: string): Promise<{ readonly end: { readonly code: number | null; readonly signal: string | null }; readonly stderr: string; readonly tookMs: number }> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-open-handle-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-open-handle-"));
 
   try {
     return await withTempDatabase(label, async (databaseUrl) => {
@@ -41,7 +41,7 @@ async function stoppedWorker(runtimePath: string, label: string, source: string)
       writeFileSync(modulePath, source, "utf8");
 
       const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl, {}, runtimePath);
-      const created = Horsies.create(Definitions({}), { database: { url: databaseUrl } });
+      const created = Perennial.create(Definitions({}), { database: { url: databaseUrl } });
 
       assert.ok(created.kind === "OK", JSON.stringify(created));
 
@@ -68,7 +68,7 @@ async function stoppedWorker(runtimePath: string, label: string, source: string)
 describe("the end of the check command", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     test(`writes its whole report and exits when its module holds an open timer [${runtime}]`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-open-handle-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-open-handle-"));
 
       try {
         const modulePath = path.join(directory, "worker_module.ts");
@@ -77,7 +77,7 @@ describe("the end of the check command", () => {
 
         const checked = spawnSync(runtimePath, [BIN_PATH, "check", modulePath], {
           encoding: "utf8",
-          env: { ...process.env, HORSIES_CLI_DB_URL: "postgresql://postgres@127.0.0.1:1/none" },
+          env: { ...process.env, PERENNIAL_CLI_DB_URL: "postgresql://postgres@127.0.0.1:1/none" },
           timeout: CHECK_BOUND_MS,
         });
 

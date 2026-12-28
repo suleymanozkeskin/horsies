@@ -3,7 +3,7 @@
 //! engine read them from the run row and from the inbox commands that end a
 //! run; both readers take them here, so a missing fact is a defect that names
 //! the run and the column, never a default end or a default policy. The
-//! answer of `horsies_enter_workflow_ending` is read here too
+//! answer of `perennial_enter_workflow_ending` is read here too
 //! ([`EnterEndingAnswer`]), for every caller of the function, and so is the
 //! state of a run under its row lock ([`lock_run_state_in`]), for a writer that
 //! acts only on a run in one state.
@@ -22,8 +22,8 @@ use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 
 /// The facts of a run in ending (state 4 `Ending`) or quarantined while
 /// ending (state 5): the end state that the ending writes and the task policy
-/// of the ending. The CHECKs `horsies_workflow_runs_intended_end_by_state`
-/// and `horsies_workflow_runs_ending_shape` make both columns present, with
+/// of the ending. The CHECKs `perennial_workflow_runs_intended_end_by_state`
+/// and `perennial_workflow_runs_ending_shape` make both columns present, with
 /// these values, in these two states. Only [`EndingFacts::of_run`] makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EndingFacts {
@@ -71,7 +71,7 @@ impl EndingFacts {
         let Some(end_code) = intended_end else {
             return Err(shape(format!(
                 "workflow run {workflow_run_id} in state {state} has no intended_end \
-                 (CHECK horsies_workflow_runs_intended_end_by_state)"
+                 (CHECK perennial_workflow_runs_intended_end_by_state)"
             )));
         };
         let intended_end = match WorkflowRunState::from_db_code(end_code) {
@@ -99,7 +99,7 @@ impl EndingFacts {
         let Some(policy_code) = ending_task_policy else {
             return Err(shape(format!(
                 "workflow run {workflow_run_id} in state {state} has no ending_task_policy \
-                 (CHECK horsies_workflow_runs_ending_shape)"
+                 (CHECK perennial_workflow_runs_ending_shape)"
             )));
         };
         let Some(task_policy) = EndingTaskPolicy::from_db_code(policy_code) else {
@@ -128,7 +128,7 @@ impl EndingFacts {
 
 /// The task policy of the inbox command `inbox_seq` of run
 /// `workflow_run_id` that ends the run (command 3 cancel or 5 fail), as
-/// `statement` read it. The CHECK `horsies_workflow_run_inbox_policy_by_command`
+/// `statement` read it. The CHECK `perennial_workflow_run_inbox_policy_by_command`
 /// makes it present for these two commands. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming `statement`, the run and the item
@@ -144,7 +144,7 @@ pub(crate) fn ending_command_policy(
     let Some(code) = ending_task_policy else {
         return Err(shape(format!(
             "inbox item {inbox_seq} of workflow run {workflow_run_id} ends the run and has no \
-             ending_task_policy (CHECK horsies_workflow_run_inbox_policy_by_command)"
+             ending_task_policy (CHECK perennial_workflow_run_inbox_policy_by_command)"
         )));
     };
     EndingTaskPolicy::from_db_code(code).ok_or_else(|| {
@@ -180,7 +180,7 @@ pub(crate) async fn lock_run_state_in(
     deadline: WorkDeadline,
 ) -> Result<LockedRunState, BrokerError> {
     let sql = format!(
-        "SELECT state FROM horsies.{run_leaf} \
+        "SELECT state FROM perennial.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2 \
          FOR UPDATE"
     );
@@ -217,7 +217,7 @@ pub(crate) async fn lock_run_state_in(
     }
 }
 
-/// The answer of `horsies_enter_workflow_ending` (`core/baseline/0005_workflow_functions.sql`)
+/// The answer of `perennial_enter_workflow_ending` (`core/baseline/0005_workflow_functions.sql`)
 /// for one run. The function locks the run row and answers by its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnterEndingAnswer {
@@ -308,7 +308,7 @@ impl EnterEndingAnswer {
 /// The subject of a breach of the call `statement` that moves the workflow run
 /// `workflow_run_id` into its ending. Pure.
 fn enter_ending_of(statement: &'static str, workflow_run_id: Uuid) -> String {
-    format!("horsies_enter_workflow_ending of workflow run {workflow_run_id} in {statement}")
+    format!("perennial_enter_workflow_ending of workflow run {workflow_run_id} in {statement}")
 }
 
 #[cfg(test)]

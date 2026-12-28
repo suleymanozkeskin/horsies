@@ -1,10 +1,10 @@
 // Microsecond times of the end-to-end checks. The ledger holds whole microseconds from PostgreSQL, and a time of the
 // public API is an `Instant`, which holds them too.
 
-import { timeToMicros } from "../../../horsies/src/engine/value_kinds.ts";
+import { timeToMicros } from "../../../perennial/src/engine/value_kinds.ts";
 
 /** An instant in whole microseconds since 1970-01-01T00:00:00Z. */
-import type * as H from "../../../horsies/src/index.ts";
+import type * as H from "../../../perennial/src/index.ts";
 
 export type Micros = number;
 

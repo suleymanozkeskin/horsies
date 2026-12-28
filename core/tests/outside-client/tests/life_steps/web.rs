@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use horsies_core::client::ClientCore;
-use horsies_core::web::{
+use perennial_core::client::ClientCore;
+use perennial_core::web::{
     AccessGrant, AccessNeed, Bytes, Method, RequestParts, StatusCode, Verdict, WebHandler,
 };
 

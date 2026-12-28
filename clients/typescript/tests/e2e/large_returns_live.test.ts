@@ -1,5 +1,5 @@
 // A body returned, and its value takes long to encode: the run keeps its end, and the runs beside it go on. The work after a
-// return belongs to horsies. It must not count as a blocked loop, and no bound of the body may end the run.
+// return belongs to Perennial. It must not count as a blocked loop, and no bound of the body may end the run.
 //
 // The time of the encode does not come from the speed of the machine: each row takes `ROW_TIME_MS` when a member of it is
 // read.
@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import type { TaskRunRef } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
+import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import type { TaskRunRef } from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -52,7 +52,7 @@ const neighbour = defineTask({ name: "lr_neighbour", input: h.none(), output: h.
 `;
 
 const WORKER_SOURCE = `
-import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
+import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 ${TASKS_SOURCE}
 const made = ({ count, labelBytes }) => {
   const label = "x".repeat(labelBytes);
@@ -77,8 +77,8 @@ export const definitions = Definitions({
     }),
   ],
 });
-const created = Horsies.create(definitions, {
-  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },
+const created = Perennial.create(definitions, {
+  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },
   worker: {
     name: "large-returns",
     sharedAsync: { count: 1, seatsPerProcess: ${String(RETURNS_AT_ONCE)}, maxDrainTime: Duration.seconds(5) },
@@ -113,8 +113,8 @@ const DEFINITIONS = Definitions({
 });
 
 /** Runs `use` with an app on a database that a live worker of `WORKER_SOURCE` serves. */
-async function withLiveWorker<T>(use: (app: Horsies) => Promise<T>): Promise<T> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-large-returns-"));
+async function withLiveWorker<T>(use: (app: Perennial) => Promise<T>): Promise<T> {
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-large-returns-"));
 
   try {
     return await withTempDatabase("large_returns", async (databaseUrl) => {
@@ -122,7 +122,7 @@ async function withLiveWorker<T>(use: (app: Horsies) => Promise<T>): Promise<T> 
 
       writeFileSync(scriptPath, WORKER_SOURCE, "utf8");
 
-      const app = assertKind(Horsies.create(DEFINITIONS, { database: { url: databaseUrl } }), "OK").value;
+      const app = assertKind(Perennial.create(DEFINITIONS, { database: { url: databaseUrl } }), "OK").value;
       const worker = spawnWorker([scriptPath], databaseUrl);
 
       try {
@@ -140,7 +140,7 @@ async function withLiveWorker<T>(use: (app: Horsies) => Promise<T>): Promise<T> 
   }
 }
 
-async function untilItRuns<I, O, E>(app: Horsies, run: TaskRunRef<I, O, E>): Promise<void> {
+async function untilItRuns<I, O, E>(app: Perennial, run: TaskRunRef<I, O, E>): Promise<void> {
   const until = performance.now() + 30_000;
 
   while (performance.now() < until) {
@@ -156,7 +156,7 @@ async function untilItRuns<I, O, E>(app: Horsies, run: TaskRunRef<I, O, E>): Pro
   throw new Error("the small task did not start within 30 s");
 }
 
-async function attemptsOf<I, O, E>(app: Horsies, run: TaskRunRef<I, O, E>): Promise<number> {
+async function attemptsOf<I, O, E>(app: Perennial, run: TaskRunRef<I, O, E>): Promise<number> {
   return assertKind(await app.attempts(run), "FOUND").value.length;
 }
 

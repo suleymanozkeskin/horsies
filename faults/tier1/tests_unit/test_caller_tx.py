@@ -320,7 +320,7 @@ def _client_spec() -> Any:
         worker_session_app_name='ws',
         reaper_app_name='r',
         reaper_session_app_name='rs',
-        ctl_prefix=('horsies-fault-rust', 'ctl'),
+        ctl_prefix=('perennial-fault-rust', 'ctl'),
         direct_db_url='postgresql://h/db',
         db_name='db',
         metrics_url='http://w:9100',
@@ -341,7 +341,7 @@ def test_ctl_json_reads_the_whole_reply_or_its_last_line() -> None:
     calls: list[dict[str, Any]] = []
     env = _exec_env((0, '{"a": 1}\n', ''), calls)
     assert asyncio.run(_ctl_json(env, _client_spec(), ['x'], timeout_s=5.0, exec_env={'K': '1'})) == {'a': 1}
-    assert calls[0]['cmd'] == ['horsies-fault-rust', 'ctl', 'x']
+    assert calls[0]['cmd'] == ['perennial-fault-rust', 'ctl', 'x']
     assert calls[0]['env'] == {'K': '1'} and calls[0]['timeout'] == 5.0
 
     log_then_json = _exec_env((0, 'a log line\n\n{"b": 2}\n', ''), [])
@@ -494,7 +494,7 @@ def test_python_phase_error_reads_sqlstate_and_the_lost_connection() -> None:
 
 
 def test_python_send_error_classifies_each_error() -> None:
-    from horsies import (
+    from perennial import (
         CallName,
         CallerTransactionFailed,
         InvalidCall,
@@ -541,7 +541,7 @@ def test_client_tx_arguments_match_the_ctl_protocol() -> None:
         SkipOrder,
     )
 
-    env = SimpleNamespace(producer_proxy_db_url='postgresql://u:p@toxiproxy:15433/horsies_faults?application_name=x')
+    env = SimpleNamespace(producer_proxy_db_url='postgresql://u:p@toxiproxy:15433/perennial_faults?application_name=x')
     port = ClientPort(cast(Any, env), _client_spec(), 'sqlx', 'run1')
     send = SendInTx('fault_app', CallerTaskKind.L47, InsertOrder('o1', OnConflict.FAIL), 'k1', 'label1')
     args = port._tx_args(send, ['-', '-', '-'])  # pyright: ignore[reportPrivateUsage]

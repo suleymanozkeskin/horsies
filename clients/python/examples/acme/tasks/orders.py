@@ -2,7 +2,7 @@
 """Order validation, warehouse work, and invoice rendering.
 
 `generate_invoice` has a short `timeout`. A render that hangs runs past it,
-and horsies stops the isolated child of that task only. Each task that writes
+and Perennial stops the isolated child of that task only. Each task that writes
 is safe to run again.
 """
 
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     Attempt,
     Err,
     Execution,
@@ -45,7 +45,7 @@ class OrderInput:
     order_id: str
 
 
-@horsies.task(
+@perennial.task(
     'validate_order',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -89,7 +89,7 @@ def _step_of(attempt: Attempt) -> tuple[str | None, int | None]:
             return None, None
 
 
-@horsies.task(
+@perennial.task(
     'pick_pack',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -147,7 +147,7 @@ class AllocateWarehouseInput:
     quantity: int
 
 
-@horsies.task(
+@perennial.task(
     'allocate_warehouse',
     execution=Execution.SHARED,
     timeout=SHARED_TASK_TIMEOUT,
@@ -178,7 +178,7 @@ def allocate_warehouse(
     )
 
 
-@horsies.task(
+@perennial.task(
     'generate_invoice',
     execution=Execution.ISOLATED,
     timeout=tuning.INVOICE_TIMEOUT,

@@ -1,21 +1,21 @@
 ---
 title: Deploying Code Changes
 section: shared
-summary: What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain.
+summary: What perennial check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain.
 related: [upgrading-the-release-line, deployment-topology, ../workers/heartbeats-recovery, ../configuration/app-config]
 tags: [operations, deploy, rolling deploy, check, versions, stored types, rename, drain]
 ---
 
 # Deploying Code Changes
 
-Open runs hold data that the old code wrote: task inputs, durable-function records, graph shapes, waits for signals. The new code must read that data. `horsies check app:app --live` reads the live database, compares it with the definitions of this build, and reports what the deploy would break. It reads and never writes.
+Open runs hold data that the old code wrote: task inputs, durable-function records, graph shapes, waits for signals. The new code must read that data. `perennial check app:app --live` reads the live database, compares it with the definitions of this build, and reports what the deploy would break. It reads and never writes.
 
 ## Client Forms
 
 | Item | Python | TypeScript | Rust |
 |------|--------|------------|------|
-| Check the definitions (CI) | `horsies check <module:app>` | `horsies check ./setup.ts` | `<binary> check` |
-| Check against the database | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| Check the definitions (CI) | `perennial check <module:app>` | `perennial check ./setup.ts` | `<binary> check` |
+| Check against the database | `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` |
 | The live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
 | Declare a patch | `Patch("name")` | `Patch("name")` | `Patch::new("name")` |
 | Branch on a patch | `ctx.patch_applies(patch)` | `await ctx.patchApplies(patch)` | `ctx.patch_applies(patch).await` |
@@ -23,7 +23,7 @@ Open runs hold data that the old code wrote: task inputs, durable-function recor
 | Replay the open runs | `app.ops.replay_test(max_runs=)` | `app.ops.replayTest({ maxRuns })` | `app.ops().replay_test(max_runs)` |
 | Drain a worker | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 | Change the live bound of a run limit | `app.limits.set_max_open(name, max_open=, reason=)` | `app.limits.setMaxOpen(name, { maxOpen, reason })` | `app.limits().set_max_open(name, max_open, reason)` |
-| Refuse sends and starts | `refuse_sends_and_starts=True` | `refuseSendsAndStarts: true` in the options of `Horsies.create` | `Config::refuse_sends_and_starts()` |
+| Refuse sends and starts | `refuse_sends_and_starts=True` | `refuseSendsAndStarts: true` in the options of `Perennial.create` | `Config::refuse_sends_and_starts()` |
 
 The codes, the severities and the exit codes of the check are the same in each client. A graph or a durable function names its `version` in each client. The text of this page names the Python forms.
 
@@ -47,7 +47,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | PROBLEM | The name belongs to another schedule set. No worker of this build can start. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
-| `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another horsies installation, is the horsies database, or cannot be read. |
+| `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_ENGINE_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another Perennial installation, is the Perennial database, or cannot be read. |
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`, with the parts of the sum. The sum is for one worker of this build. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
@@ -59,9 +59,9 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `APP_DATABASE_RELAY_WITHOUT_LISTEN` | FINDING | A relay of an app database on a live worker polls, because it has no `LISTEN` now: it was never set up, or its connection was lost. The finding says since when. The worker tries it again. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
-| `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/#isolation-level). |
-| `VALUE_COMPRESSION_WITHOUT_LZ4` | FINDING | Long stored values are compressed with pglz and not with lz4. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
-| `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
+| `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` | FINDING | A transaction that names no isolation level does not run at READ COMMITTED. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/#isolation-level). |
+| `VALUE_COMPRESSION_WITHOUT_LZ4` | FINDING | Long stored values are compressed with pglz and not with lz4. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
+| `SYNCHRONOUS_REPLICATION_OFF` | FINDING | A setting of the server. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
 The live check cannot see one conflict, because it depends on the workers that serve at the time of the start. A worker start is refused with `RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD` when the runs of a run limit would wait for each other, through the workflow versions of this build and the ones that another live worker serves. The detail names the cycle. Stop the workers of the other build first, or drop one limit or one wait.
@@ -96,7 +96,7 @@ The line does not change the exit code. The call `app.ops.check_live()` gives th
 
 ## Change a Stored Type
 
-horsies stores the input and the output of a run as JSON. Each read decodes the JSON into the type of the build that reads it. Runs that wait, records of workflow runs and results hold values of the build that wrote them.
+Perennial stores the input and the output of a run as JSON. Each read decodes the JSON into the type of the build that reads it. Runs that wait, records of workflow runs and results hold values of the build that wrote them.
 
 | Change of the type | Python and TypeScript | Rust |
 |--------------------|-----------------------|------|
@@ -113,7 +113,7 @@ horsies stores the input and the output of a run as JSON. Each read decodes the 
 | A result that a process reads | `NotRead` with `RUN_VALUE_UNREADABLE`. The result stays stored. |
 | The input of a data schedule | The fire is refused with `STORED_INPUT_UNREADABLE`. |
 
-`horsies check --live` reads the newest outcomes and the inputs of the data schedules. It does not read the inputs of the runs that wait.
+`perennial check --live` reads the newest outcomes and the inputs of the data schedules. It does not read the inputs of the runs that wait.
 
 Follow these rules:
 
@@ -128,17 +128,17 @@ A run holds the name of its task. A worker that does not know the name gives the
 2. Deploy the producers that send the new task, and change the schedules.
 3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.open_task_runs(task="old_name"), page_size=50)` lists the open runs of a name; an empty page means that none is open.
 
-A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
+A task that a workflow version with open runs uses must stay too: `perennial check --live` reports `REFERENCED_TASK_REMOVED`.
 
 ## Rename a Signal or an Error Code
 
-The database stores these names too: a waiting run holds the name of its signal, and a run that ended with a declared error holds its code. horsies has no alias for an old name. Treat a new name as a new definition: declare a new `version` of the workflow, or a task with a new name, and keep the old one in `Definitions` until its runs have ended. `horsies check --live` reports a removed signal that open runs wait for (`AWAITED_SIGNAL_REMOVED`). It does not report a renamed error code: `STORED_OUTCOME_TYPE_CHANGED` judges stored outputs only. A read of a run that ended with the old code gives `NotRead` with `RUN_ERROR_CODE_UNKNOWN`, and a durable function that meets it is quarantined with `RECORD_UNREADABLE`.
+The database stores these names too: a waiting run holds the name of its signal, and a run that ended with a declared error holds its code. Perennial has no alias for an old name. Treat a new name as a new definition: declare a new `version` of the workflow, or a task with a new name, and keep the old one in `Definitions` until its runs have ended. `perennial check --live` reports a removed signal that open runs wait for (`AWAITED_SIGNAL_REMOVED`). It does not report a renamed error code: `STORED_OUTCOME_TYPE_CHANGED` judges stored outputs only. A read of a run that ended with the old code gives `NotRead` with `RUN_ERROR_CODE_UNKNOWN`, and a durable function that meets it is quarantined with `RECORD_UNREADABLE`.
 
 ## Workflow Versions
 
 A durable function or a graph names its `version` (1 to 32,767). A start runs the version that it names, a rerun runs the version of its source, and a schedule fire runs the version that the schedule names. A run keeps the version that it started on. To change the code of a workflow that has open runs:
 
-1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
+1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `perennial check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
 3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
@@ -147,13 +147,13 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 
 Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, the code schedules of its schedule set and the `Cluster` settings. The newest start wins, and the next send uses its values.
 
-1. In CI: `horsies check app:app`.
-2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
-4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
+1. In CI: `perennial check app:app`.
+2. Before the deploy: `perennial check app:app --live` against the database. Fix each problem.
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/perennial/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists. A live worker of the new build writes it again when that worker stops: see [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 
 ## Next Steps
 
-- [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/)
-- [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/)
+- [Upgrading the Release Line](/perennial/operations/upgrading-the-release-line/)
+- [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/)

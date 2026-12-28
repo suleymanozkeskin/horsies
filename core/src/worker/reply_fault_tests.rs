@@ -185,7 +185,7 @@ fn starts_a_child_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'
 }
 
 const CHILD_RUNS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1";
 
 #[tokio::test]
 async fn a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on_its_repeat() {
@@ -229,7 +229,7 @@ async fn a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on
     let observer = h.db.connect().await;
     let step: i32 = observer
         .query_one(
-            "SELECT step_seq FROM horsies.horsies_workflow_run_steps \
+            "SELECT step_seq FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND child_workflow_run_id IS NOT NULL",
             &[&run],
         )
@@ -239,7 +239,7 @@ async fn a_child_start_whose_commit_reply_is_lost_finds_the_same_minted_child_on
     let minted = mint_child_workflow_run_id(run, run, step).expect("a minted child id");
     let stored: Uuid = observer
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -277,7 +277,7 @@ async fn a_slice_whose_commit_never_reaches_the_server_writes_neither_the_comple
     .await;
     assert!(faulted.is_err(), "the slice answered {faulted:?}");
     faults_fired(&p.proxy, 0, 1);
-    let published = "SELECT count(*) FROM horsies.horsies_workflow_run_published_values \
+    let published = "SELECT count(*) FROM perennial.perennial_workflow_run_published_values \
                      WHERE workflow_run_id = $1";
     assert_eq!(count_of(&h, published, run).await, 0, "no published value");
     assert_eq!(
@@ -361,10 +361,10 @@ async fn a_signal_or_start_whose_commit_reply_is_lost_is_repaired_by_its_repeat(
         ),
         "the repeat finds the run that the first call started: {repeated:?}"
     );
-    let runs = total_of(&h, "SELECT count(*) FROM horsies.horsies_workflow_runs").await;
+    let runs = total_of(&h, "SELECT count(*) FROM perennial.perennial_workflow_runs").await;
     let signals = total_of(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals",
     )
     .await;
     assert_eq!((runs, signals), (1, 1), "one run and one signal");
@@ -427,7 +427,7 @@ async fn a_request_end_whose_commit_reply_is_lost_is_repaired_by_its_repeat() {
     );
     let commands = count_of(
         &h,
-        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
+        "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1",
         run,
     )
     .await;

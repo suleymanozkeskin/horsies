@@ -1,10 +1,10 @@
-// Scenario OBS-02: the app database installation-id check refuses the horsies database itself, and an unreachable
+// Scenario OBS-02: the app database installation-id check refuses the Perennial database itself, and an unreachable
 // app database does not refuse the boot.
 
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -14,10 +14,10 @@ import * as identity from "./programs/app_database_identity.ts";
 
 const LOCATOR = "app_database_identity:shared_async";
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
-const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/horsies_identity_missing";
+const UNREACHABLE_URL = "postgresql://postgres:unused@127.0.0.1:1/perennial_identity_missing";
 
-function clientApp(definitions: H.Definitions, url: string, appDbUrl: string): H.Horsies {
-  const created = H.Horsies.create(definitions, {
+function clientApp(definitions: H.Definitions, url: string, appDbUrl: string): H.Perennial {
+  const created = H.Perennial.create(definitions, {
     database: { url },
     appDatabases: [identity.appDatabase(appDbUrl)],
   });
@@ -31,7 +31,7 @@ function clientApp(definitions: H.Definitions, url: string, appDbUrl: string): H
   return created.value;
 }
 
-test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_database", async () => {
+test("obs_02_the_installation_id_check_refuses_the_perennial_database_as_an_app_database", async () => {
   await harness.withScenario("obs02_identity", async ({ url, workers }) => {
     const prog = identity.program();
 
@@ -68,7 +68,7 @@ test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_da
       assert.ok(
         installed.kind === "OUTBOX_NOT_INSTALLED"
           && installed.reason.kind === "DEPLOY_ERROR"
-          && installed.reason.code === "APP_DATABASE_IS_HORSIES_DATABASE",
+          && installed.reason.code === "APP_DATABASE_IS_ENGINE_DATABASE",
         JSON.stringify(installed),
       );
 
@@ -76,7 +76,7 @@ test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_da
 
       assert.equal(checked.kind, "LIVE_CHECK_REPORT", JSON.stringify(checked));
       const problems = checked.kind === "LIVE_CHECK_REPORT" ? [...checked.problems, ...checked.findings] : [];
-      const sameProblems = problems.filter((problem) => problem.code === "APP_DATABASE_IS_HORSIES_DATABASE");
+      const sameProblems = problems.filter((problem) => problem.code === "APP_DATABASE_IS_ENGINE_DATABASE");
 
       // guarantee: O03p
       assert.ok(
@@ -100,7 +100,7 @@ test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_da
 
     // guarantee: O03p
     assert.ok(
-      lines.some((line) => line.startsWith("horsies worker refused [APP_DATABASE_IS_HORSIES_DATABASE]")),
+      lines.some((line) => line.startsWith("perennial worker refused [APP_DATABASE_IS_ENGINE_DATABASE]")),
       lines.join("\n"),
     );
     assert.deepEqual(await sameWorker.leakedChildren(), [], `same left child processes: ${JSON.stringify(await sameWorker.leakedChildren())}`);
@@ -141,10 +141,10 @@ async function databaseBehind(url: string): Promise<string> {
   return String(rows[0]?.identity);
 }
 
-// The app database URL differs from the horsies URL in its text and reaches the same database. The two databases are
+// The app database URL differs from the Perennial URL in its text and reaches the same database. The two databases are
 // compared by the installation ids that they hold, so the install of the outbox, the live check and the start of a worker
-// refuse it, and no outbox is written into the horsies database.
-test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_database", async () => {
+// refuse it, and no outbox is written into the Perennial database.
+test("obs_02_the_perennial_database_under_another_url_is_refused_as_an_app_database", async () => {
   await harness.withScenario("obs02_other_url", async ({ url, workers }) => {
     const prog = identity.program();
     const otherUrl = urlByAnotherHostName(url);
@@ -152,7 +152,7 @@ test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_databas
     assert.notEqual(new URL(otherUrl).hostname, new URL(url).hostname);
     assert.equal(await databaseBehind(otherUrl), await databaseBehind(url));
 
-    // A worker installs the horsies schema, with the installation id of the database.
+    // A worker installs the Perennial schema, with the installation id of the database.
     const setup = workers.start(LOCATOR, { name: "setup", env: { [identity.APP_DATABASE_URL_VARIABLE]: UNREACHABLE_URL } });
     const app = clientApp(prog.definitions, url, otherUrl);
 
@@ -166,13 +166,13 @@ test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_databas
       assert.ok(
         installed.kind === "OUTBOX_NOT_INSTALLED"
           && installed.reason.kind === "DEPLOY_ERROR"
-          && installed.reason.code === "APP_DATABASE_IS_HORSIES_DATABASE",
-        `install_outbox on the horsies database under ${otherUrl}: ${JSON.stringify(installed)}`,
+          && installed.reason.code === "APP_DATABASE_IS_ENGINE_DATABASE",
+        `install_outbox on the Perennial database under ${otherUrl}: ${JSON.stringify(installed)}`,
       );
 
       const outbox = await rowsOf<{ readonly present: boolean }>(
         url,
-        "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL AS present",
+        "SELECT to_regclass('public.perennial_app_outbox') IS NOT NULL AS present",
       );
 
       assert.equal(outbox[0]?.present, false);
@@ -180,14 +180,14 @@ test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_databas
       const checked = ofKind(await app.ops.checkLive(), "LIVE_CHECK_REPORT", "check_live");
 
       const same = [...checked.problems, ...checked.findings]
-        .filter((problem) => problem.code === "APP_DATABASE_IS_HORSIES_DATABASE")
+        .filter((problem) => problem.code === "APP_DATABASE_IS_ENGINE_DATABASE")
         .map((problem) => problem.subject.text);
 
       // guarantee: O03p
       assert.deepEqual(
         same,
         [identity.APP_DATABASE_NAME],
-        `check_live with the horsies database under ${otherUrl}: ${JSON.stringify(checked)}`,
+        `check_live with the Perennial database under ${otherUrl}: ${JSON.stringify(checked)}`,
       );
 
       const worker = workers.start(LOCATOR, { name: "other-url", env: { [identity.APP_DATABASE_URL_VARIABLE]: otherUrl } });
@@ -197,11 +197,11 @@ test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_databas
       assert.equal(
         started,
         DEPLOYMENT_PROBLEM_EXIT_CODE,
-        `a worker with the horsies database under ${otherUrl}: ${String(started)}; ${worker.logTail()}`,
+        `a worker with the Perennial database under ${otherUrl}: ${String(started)}; ${worker.logTail()}`,
       );
       // guarantee: O03p
       assert.ok(
-        worker.logTail().split(/\r?\n/u).some((line) => line.startsWith("horsies worker refused [APP_DATABASE_IS_HORSIES_DATABASE]")),
+        worker.logTail().split(/\r?\n/u).some((line) => line.startsWith("perennial worker refused [APP_DATABASE_IS_ENGINE_DATABASE]")),
         worker.logTail(),
       );
       assert.deepEqual(await worker.leakedChildren(), []);

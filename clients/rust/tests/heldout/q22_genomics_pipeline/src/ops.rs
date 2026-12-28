@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, Graph, GraphRunRef, KeyedStartOutcome, LimitKey, LimitRole, Once,
     PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary,
     RunningSteps, TaskRunState, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunQuarantinedCode,

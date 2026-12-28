@@ -1,15 +1,15 @@
 //! The closed code catalogs of the core, as static data for clients.
 //!
-//! Each catalog is a code enum with `#[derive(horsies_core_derive::CodeCatalog)]`.
+//! Each catalog is a code enum with `#[derive(perennial_core_derive::CodeCatalog)]`.
 //! The derive records the members, their wire values and their docs.
-//! `horsies-codegen` reads [`CODE_CATALOGS`] and renders the enum types of
+//! `perennial-codegen` reads [`CODE_CATALOGS`] and renders the enum types of
 //! each client, so a code is defined once, here in Rust.
 //!
 //! Adding a code enum to the clients: derive `CodeCatalog` on it, add
 //! it to [`CODE_CATALOGS`], and add a test below that pins its wire values
 //! to the enum's own text form. A lifecycle status also marks its terminal
 //! variants, and a test pins them to the enum's own terminal rule.
-//! [`HorsiesErrorCode`] has no other text form: its `HRS-nnn` text is its catalog
+//! [`EngineErrorCode`] has no other text form: its name is its catalog
 //! value.
 //!
 //! A member that only a blocking call form gives sets
@@ -31,7 +31,7 @@ pub use closed_codes::{
 
 use crate::core::task::SeatRelayCode;
 use crate::{
-    ClientFamily, ContractCode, DatabaseErrorCode, HorsiesErrorCode, OperationalCode, OutcomeCode,
+    ClientFamily, ContractCode, DatabaseErrorCode, EngineErrorCode, OperationalCode, OutcomeCode,
     RerunErrorCode, RunState, TaskAttemptOutcome, TaskSendErrorCode, TaskStatus,
     WorkflowNodeStatus,
 };
@@ -147,7 +147,7 @@ pub const CODE_CATALOGS: &[CodeCatalog] = &[
     // Deferred to task-path phase: TaskAbsenceReason, RerunInErrorCode, InputDisposition
     <RerunErrorCode as CodeEnum>::CATALOG,
     <ClientFamily as CodeEnum>::CATALOG,
-    <HorsiesErrorCode as CodeEnum>::CATALOG,
+    <EngineErrorCode as CodeEnum>::CATALOG,
     // The v9 catalogs: the call names, the flat refusal codes, the causes of a
     // defect and the check problem codes.
     <crate::operations::CallName as CodeEnum>::CATALOG,
@@ -206,7 +206,7 @@ mod tests {
         assert_wire_values::<SeatRelayCode>(|code| {
             serde_plain::to_string(code).expect("a unit variant serializes")
         });
-        // clients/typescript/horsies/src/send/errors.ts. The Python and Rust
+        // clients/typescript/perennial/src/send/errors.ts. The Python and Rust
         // clients have no seat relay.
         assert_eq!(SeatRelayCode::SeatRelayFull.wire_value(), "SEAT_RELAY_FULL");
         assert_eq!(<SeatRelayCode as CodeEnum>::CATALOG.module, "task_send");
@@ -219,7 +219,7 @@ mod tests {
         assert_wire_values::<RerunErrorCode>(|code| {
             serde_plain::to_string(code).expect("a unit variant serializes")
         });
-        // clients/typescript/horsies/src/rerun/errors.ts. The Python client
+        // clients/typescript/perennial/src/rerun/errors.ts. The Python client
         // raises exception classes for these cases, with no code.
         let values: Vec<&str> = <RerunErrorCode as CodeEnum>::CATALOG
             .members
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn broker_send_start_and_monitoring_catalogs_equal_python_s() {
-        // clients/python/horsies/core/brokers/result_types.py
+        // clients/python/perennial/core/brokers/result_types.py
         assert_python_members::<DatabaseErrorCode>(&[
             "SCHEMA_INIT_FAILED",
             "ENQUEUE_FAILED",
@@ -289,7 +289,7 @@ mod tests {
             "LISTENER_DISABLED",
             "WAIT_INSIDE_TASK",
         ]);
-        // clients/python/horsies/core/models/task_send_types.py
+        // clients/python/perennial/core/models/task_send_types.py
         assert_python_members::<TaskSendErrorCode>(&[
             "SEND_SUPPRESSED",
             "ASYNC_CONTEXT",
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn status_and_absence_catalogs_equal_python_s() {
-        // clients/python/horsies/core/types/status.py
+        // clients/python/perennial/core/types/status.py
         assert_python_members::<TaskStatus>(&[
             "PENDING",
             "CLAIMED",
@@ -359,7 +359,7 @@ mod tests {
             "WORKER_FAILURE",
             "CANCELLED",
         ]);
-        // clients/python/horsies/core/models/workflow/enums.py
+        // clients/python/perennial/core/models/workflow/enums.py
         assert_python_members::<RunState>(&[
             "ACTIVE",
             "COMPLETED",
@@ -413,11 +413,11 @@ mod tests {
 
     #[test]
     fn status_terminal_members_equal_python_s() {
-        // clients/python/horsies/core/types/status.py
+        // clients/python/perennial/core/types/status.py
         let (constant, members) = lifecycle(<TaskStatus as CodeEnum>::CATALOG);
         assert_eq!(constant, "TASK_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);
-        // clients/python/horsies/core/models/workflow/enums.py
+        // clients/python/perennial/core/models/workflow/enums.py
         let (constant, members) = lifecycle(<RunState as CodeEnum>::CATALOG);
         assert_eq!(constant, "WORKFLOW_TERMINAL_STATES");
         assert_eq!(members, ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED"]);

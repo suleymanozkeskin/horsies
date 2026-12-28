@@ -7,8 +7,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Cap,
     ChildAtParentEnd, Cluster, Definitions, DurableFunctionCall, DurableRunRef, Execution, Graph,
     GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, IsolatedProcesses, NoError, Queue,
@@ -84,7 +84,7 @@ macro_rules! queued_task {
         spec = $spec:expr
     ) => {
         pub struct $struct;
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = StepIn;
@@ -156,7 +156,7 @@ macro_rules! async_program {
             );
 
             pub struct ReportGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for ReportGraph {
                 const NAME: &'static str = "que01_report_graph";
                 const VERSION: u16 = 1;
@@ -193,7 +193,7 @@ macro_rules! async_program {
             }
 
             pub struct Sweep;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl BlockingDurableFunction for Sweep {
                 const NAME: &'static str = "que01_sweep";
                 const VERSION: u16 = 1;
@@ -235,7 +235,7 @@ macro_rules! async_program {
             }
 
             pub struct Rush;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl BlockingDurableFunction for Rush {
                 const NAME: &'static str = "que01_rush";
                 const VERSION: u16 = 1;
@@ -280,7 +280,7 @@ macro_rules! async_program {
             }
 
             pub struct PauseWatch;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl BlockingDurableFunction for PauseWatch {
                 const NAME: &'static str = "que01_pause_watch";
                 const VERSION: u16 = 1;
@@ -311,7 +311,7 @@ macro_rules! async_program {
             }
 
             pub struct CappedFan;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl BlockingDurableFunction for CappedFan {
                 const NAME: &'static str = "que01_capped_fan";
                 const VERSION: u16 = 1;
@@ -349,7 +349,7 @@ macro_rules! async_program {
             }
 
             pub struct ClusterFan;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl BlockingDurableFunction for ClusterFan {
                 const NAME: &'static str = "que01_cluster_fan";
                 const VERSION: u16 = 1;
@@ -562,70 +562,70 @@ pub type TaskRef = TaskRunRef<StepIn, Stepped, NoError>;
 pub type RunRefAlias = DurableRunRef<RunIn, Ran, NoError>;
 pub type ReportGraphRef = GraphRunRef<RunIn, Stepped>;
 
-pub fn task_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn task_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::Blocker::ref_of(id)
 }
 
-pub fn blocker_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn blocker_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::Blocker::ref_of(id)
 }
 
-pub fn urgent_step_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn urgent_step_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::UrgentStep::ref_of(id)
 }
 
-pub fn report_task_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn report_task_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::ReportTask::ref_of(id)
 }
 
-pub fn bulk_step_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn bulk_step_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::BulkStep::ref_of(id)
 }
 
-pub fn sweep_ref(id: horsies::WorkflowRunId) -> RunRefAlias {
+pub fn sweep_ref(id: perennial::WorkflowRunId) -> RunRefAlias {
     isolated::Sweep::ref_of(id)
 }
 
-pub fn rush_ref(id: horsies::WorkflowRunId) -> RunRefAlias {
+pub fn rush_ref(id: perennial::WorkflowRunId) -> RunRefAlias {
     isolated::Rush::ref_of(id)
 }
 
-pub fn pause_watch_ref(id: horsies::WorkflowRunId) -> RunRefAlias {
+pub fn pause_watch_ref(id: perennial::WorkflowRunId) -> RunRefAlias {
     isolated::PauseWatch::ref_of(id)
 }
 
-pub fn capped_fan_ref(id: horsies::WorkflowRunId) -> RunRefAlias {
+pub fn capped_fan_ref(id: perennial::WorkflowRunId) -> RunRefAlias {
     isolated::CappedFan::ref_of(id)
 }
 
-pub fn cluster_fan_ref(id: horsies::WorkflowRunId) -> RunRefAlias {
+pub fn cluster_fan_ref(id: perennial::WorkflowRunId) -> RunRefAlias {
     isolated::ClusterFan::ref_of(id)
 }
 
-pub fn report_graph_ref(id: horsies::WorkflowRunId) -> ReportGraphRef {
+pub fn report_graph_ref(id: perennial::WorkflowRunId) -> ReportGraphRef {
     isolated::ReportGraph::ref_of(id)
 }
 
-pub fn report_graph_definition() -> horsies::DefinitionRef<ReportGraphRef> {
+pub fn report_graph_definition() -> perennial::DefinitionRef<ReportGraphRef> {
     isolated::ReportGraph::definition()
 }
 
-pub fn bulk_step_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn bulk_step_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::BulkStep::definition()
 }
 
-pub fn urgent_step_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn urgent_step_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::UrgentStep::definition()
 }
 
-pub fn report_task_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn report_task_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::ReportTask::definition()
 }
 
-pub fn hold_bulk_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn hold_bulk_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::HoldBulk::ref_of(id)
 }
 
-pub fn hold_urgent_ref(id: horsies::TaskRunId) -> TaskRef {
+pub fn hold_urgent_ref(id: perennial::TaskRunId) -> TaskRef {
     isolated::HoldUrgent::ref_of(id)
 }

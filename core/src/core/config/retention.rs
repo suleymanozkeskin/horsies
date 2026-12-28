@@ -106,9 +106,9 @@ pub struct RetentionClassKeyRefused {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RetentionConfig {
-    /// Days to keep `horsies_worker_states` monitoring snapshots (1..=1,825, default 7).
+    /// Days to keep `perennial_worker_states` monitoring snapshots (1..=1,825, default 7).
     pub worker_snapshot_days: u16,
-    /// Days to keep `horsies_child_process_incidents` records (1..=1,825, default 30).
+    /// Days to keep `perennial_child_process_incidents` records (1..=1,825, default 30).
     pub incident_record_days: u16,
     /// Days to keep caller and operator request records (1..=1,825, default 1).
     pub request_record_days: u16,

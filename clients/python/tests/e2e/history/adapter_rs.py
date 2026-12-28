@@ -2,7 +2,7 @@
 
 Usage: python -m tests.e2e.history.adapter_rs <capture.jsonl> <history.jsonl>
 
-The Rust harness writes one JSON object per scenario when HORSIES_HISTORY_CAPTURE is set. This adapter maps its Rust
+The Rust harness writes one JSON object per scenario when PERENNIAL_HISTORY_CAPTURE is set. This adapter maps its Rust
 event names, the optional task run id of the ledger's body starts and the native step and attempt fields to the shared
 capture form and then uses the common scenario adapter.
 """

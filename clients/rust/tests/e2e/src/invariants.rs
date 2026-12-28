@@ -9,10 +9,10 @@ use std::fmt::Debug;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts as AttemptRead, BuiltInCode, Client, EndedBy, EventAtPosition,
     FeedEvent, FeedPosition, FeedReadOutcome, FeedRegisterOutcome, FeedStart,
-    FeedUnregisterOutcome, HistoryRow, HorsiesError, Origin, PageRequest, Reason, ReasonCode,
+    FeedUnregisterOutcome, HistoryRow, Origin, PageRequest, PerennialError, Reason, ReasonCode,
     RunEndKind, RunFilter, RunId, RunRef, SignalDelivery, StepFacts, StepKind, StepRun,
     StepStateCode, TaskRunRef, WaitAnswer, WaitError, WakeUpEndCode, WorkerEntry, WorkerId,
     WorkerStateCode, WorkflowForm, WorkflowRef, WorkflowRunEndCause, WorkflowRunEvent,
@@ -117,10 +117,9 @@ pub async fn step_run_id<W: WorkflowRef>(
         }
         return match facts {
             StepFacts::Open(open) => match open.run {
-                horsies::OpenStepRun::StepHasRun(made) => Some(made.run_id),
-                horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
-                    None
-                }
+                perennial::OpenStepRun::StepHasRun(made) => Some(made.run_id),
+                perennial::OpenStepRun::StepHasNoRun
+                | perennial::OpenStepRun::StepRunNotMadeYet => None,
             },
             StepFacts::Ended(ended) => match ended.run {
                 StepRun::StepHasRun(made) => Some(made.run_id),
@@ -133,7 +132,7 @@ pub async fn step_run_id<W: WorkflowRef>(
 }
 
 /// The id of the workflow run that `run` names. A task run id here is a defect of the scenario.
-pub fn workflow_id(run: RunId, subject: &str) -> horsies::WorkflowRunId {
+pub fn workflow_id(run: RunId, subject: &str) -> perennial::WorkflowRunId {
     match run {
         RunId::Workflow(id) => id,
         RunId::Task(id) => {
@@ -143,7 +142,7 @@ pub fn workflow_id(run: RunId, subject: &str) -> horsies::WorkflowRunId {
 }
 
 /// The id of the task run that `run` names. A workflow run id here is a defect of the scenario.
-pub fn task_id(run: RunId, subject: &str) -> horsies::TaskRunId {
+pub fn task_id(run: RunId, subject: &str) -> perennial::TaskRunId {
     match run {
         RunId::Task(id) => id,
         RunId::Workflow(id) => {
@@ -182,7 +181,7 @@ pub fn wait_text<R: RunRef>(answer: &Waited<R>) -> String
 where
     R::Output: Serialize,
     R::StateCode: Debug,
-    R::Error: HorsiesError,
+    R::Error: PerennialError,
     R::EndReason: Reason,
 {
     match answer {
@@ -209,7 +208,7 @@ pub fn completed_text<T: Serialize>(value: &T) -> String {
 }
 
 /// The text of a run that failed with the declared error `error`: the text that `wait_text` gives for it.
-pub fn failed_text<E: HorsiesError>(error: &E) -> String {
+pub fn failed_text<E: PerennialError>(error: &E) -> String {
     match serde_json::to_string(error) {
         Ok(json) => format!("FAILED {} {json}", error.code()),
         Err(cause) => panic!(
@@ -229,7 +228,7 @@ pub async fn read_text<R: RunRef>(app: &Client, run: &R) -> String
 where
     R::Output: Serialize,
     R::StateCode: Debug,
-    R::Error: HorsiesError,
+    R::Error: PerennialError,
     R::EndReason: Reason,
 {
     wait_text::<R>(&wait_now(app, run).await)
@@ -541,14 +540,16 @@ pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 11] = [
 /// Whether recovery wrote the end `end` and its code does not say that the worker of the attempt lived on.
 fn lost_with_its_worker(end: &SpanEnd) -> bool {
     match end {
-        SpanEnd::EndedByHorsies {
+        SpanEnd::EndedByEngine {
             code,
             ended_by: EndedBy::Recovery,
         } => match code {
-            horsies::AttemptEndCode::BuiltIn(built_in) => !WORKER_LIVED_ON_CODES.contains(built_in),
-            horsies::AttemptEndCode::DeadlinePassed(_) => true,
+            perennial::AttemptEndCode::BuiltIn(built_in) => {
+                !WORKER_LIVED_ON_CODES.contains(built_in)
+            }
+            perennial::AttemptEndCode::DeadlinePassed(_) => true,
         },
-        SpanEnd::EndedByHorsies {
+        SpanEnd::EndedByEngine {
             ended_by: EndedBy::Worker,
             ..
         }
@@ -560,10 +561,10 @@ fn lost_with_its_worker(end: &SpanEnd) -> bool {
     }
 }
 
-fn is_loss_attempt_code(code: &horsies::AttemptEndCode) -> bool {
+fn is_loss_attempt_code(code: &perennial::AttemptEndCode) -> bool {
     match code {
-        horsies::AttemptEndCode::BuiltIn(built_in) => LOSS_ATTEMPT_CODES.contains(built_in),
-        horsies::AttemptEndCode::DeadlinePassed(_) => false,
+        perennial::AttemptEndCode::BuiltIn(built_in) => LOSS_ATTEMPT_CODES.contains(built_in),
+        perennial::AttemptEndCode::DeadlinePassed(_) => false,
     }
 }
 
@@ -613,7 +614,7 @@ pub fn check_attempt_starts(starts: &[ledger::BodyStart], facts: &[AttemptRead],
         let loss = matches!(
             previous,
             AttemptRead::Ended(ended)
-                if matches!(&ended.end, AttemptEnd::EndedByHorsies { code, ended_by, .. }
+                if matches!(&ended.end, AttemptEnd::EndedByEngine { code, ended_by, .. }
                     if is_loss_attempt_code(code)
                     && (*ended_by == EndedBy::Recovery || *ended_by == EndedBy::Worker))
         );
@@ -652,15 +653,15 @@ async fn open_wake_up_count(app: &Client) -> u32 {
 /// in two of them, and its ended row counts.
 pub async fn every_workflow_run<W: WorkflowRef>(
     app: &Client,
-    definition: horsies::DefinitionRef<W>,
-) -> Vec<horsies::RunSummary> {
+    definition: perennial::DefinitionRef<W>,
+) -> Vec<perennial::RunSummary> {
     let mut rows = std::collections::BTreeMap::new();
     for filter in [
         RunFilter::from(RunFilter::open_workflow_runs().definition(definition)),
         RunFilter::quarantined_workflow_runs()
             .definition(definition)
             .into(),
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included)
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included)
             .definition(definition)
             .into(),
     ] {
@@ -690,7 +691,7 @@ pub async fn check_no_stuck_run(app: &Client) {
         app: &Client,
         filter: impl Into<RunFilter>,
         subject: &str,
-    ) -> Vec<horsies::RunSummary> {
+    ) -> Vec<perennial::RunSummary> {
         let filter = filter.into();
         let mut items = Vec::new();
         let mut page = PageRequest::first(PAGE_SIZE);
@@ -710,9 +711,9 @@ pub async fn check_no_stuck_run(app: &Client) {
     let live = every_page(
         app,
         RunFilter::open_task_runs().states(&[
-            horsies::TaskRunOpenCode::Claimed,
-            horsies::TaskRunOpenCode::Running,
-            horsies::TaskRunOpenCode::Cancelling,
+            perennial::TaskRunOpenCode::Claimed,
+            perennial::TaskRunOpenCode::Running,
+            perennial::TaskRunOpenCode::Cancelling,
         ]),
         "the live task runs",
     )
@@ -729,8 +730,8 @@ pub async fn check_no_stuck_run(app: &Client) {
         assert!(found.is_empty(), "workflow runs still {kind}: {found:?}");
     }
     for task_code in [
-        horsies::TaskRunOpenCode::Waiting,
-        horsies::TaskRunOpenCode::WaitsForWorkflowRun,
+        perennial::TaskRunOpenCode::Waiting,
+        perennial::TaskRunOpenCode::WaitsForWorkflowRun,
     ] {
         let waiting = every_page(
             app,
@@ -930,7 +931,7 @@ pub async fn end_event<W: WorkflowRef>(app: &Client, run: &W) -> (DateTime<Utc>,
 
 fn feed_ends_of(
     events: &[EventAtPosition<FeedEvent>],
-    run: &horsies::WorkflowRunId,
+    run: &perennial::WorkflowRunId,
 ) -> Vec<EndFacts> {
     events
         .iter()
@@ -952,7 +953,7 @@ async fn read_feed_end(
     app: &Client,
     reader: &str,
     mut position: FeedPosition,
-    run: &horsies::WorkflowRunId,
+    run: &perennial::WorkflowRunId,
 ) -> Result<EndFacts, String> {
     let deadline = Instant::now() + FEED_END_BOUND;
     let mut found: Option<EndFacts> = None;
@@ -1070,7 +1071,7 @@ pub fn attempt_end_time(end: &AttemptEnd) -> DateTime<Utc> {
     match end {
         AttemptEnd::Completed { ended_at }
         | AttemptEnd::Failed { ended_at, .. }
-        | AttemptEnd::EndedByHorsies { ended_at, .. }
+        | AttemptEnd::EndedByEngine { ended_at, .. }
         | AttemptEnd::Cancelled { ended_at, .. } => *ended_at,
     }
 }
@@ -1226,7 +1227,7 @@ fn workflow_end_cause_code(cause: &Option<WorkflowRunEndCause>) -> Option<String
 /// The cause code that the end event must carry for what `wait` read (`None` for a completed run).
 fn expected_end_cause_code<R: RunRef>(waited: &Waited<R>) -> Option<String>
 where
-    R::Error: HorsiesError,
+    R::Error: PerennialError,
     R::EndReason: Reason,
 {
     match waited {
@@ -1248,7 +1249,7 @@ pub async fn check_workflow_end<W: WorkflowRef>(
 ) where
     W::Output: Serialize,
     W::StateCode: Debug,
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
 {
     let waited = wait_now(app, run).await;
@@ -1322,7 +1323,7 @@ pub async fn check_end_reads<W: WorkflowRef>(
     subject: &str,
 ) -> Waited<W>
 where
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
 {
     let waited = wait_now(app, run).await;
@@ -1378,9 +1379,9 @@ pub enum SpanEnd {
     Completed,
     Failed,
     Cancelled,
-    /// Ended by horsies with a built-in code or a deadline cause, by the worker or by recovery.
-    EndedByHorsies {
-        code: horsies::AttemptEndCode,
+    /// Ended by Perennial with a built-in code or a deadline cause, by the worker or by recovery.
+    EndedByEngine {
+        code: perennial::AttemptEndCode,
         ended_by: EndedBy,
     },
     ReleasedAtDrain,
@@ -1408,7 +1409,7 @@ impl AttemptSpan {
                 AttemptEnd::Completed { .. } => SpanEnd::Completed,
                 AttemptEnd::Failed { .. } => SpanEnd::Failed,
                 AttemptEnd::Cancelled { .. } => SpanEnd::Cancelled,
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => SpanEnd::EndedByHorsies {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => SpanEnd::EndedByEngine {
                     code: *code,
                     ended_by: *ended_by,
                 },
@@ -1544,7 +1545,7 @@ pub fn check_lost_spans(
             is_ended(&span.end),
             "{subject}: an earlier attempt is not ended: {span:?}"
         );
-        if let SpanEnd::EndedByHorsies { code, ended_by } = &span.end
+        if let SpanEnd::EndedByEngine { code, ended_by } = &span.end
             && is_loss_attempt_code(code)
         {
             assert_eq!(
@@ -1567,7 +1568,7 @@ pub fn check_lost_spans(
     assert!(
         !matches!(
             &last.end,
-            SpanEnd::EndedByHorsies { code, .. } if is_loss_attempt_code(code)
+            SpanEnd::EndedByEngine { code, .. } if is_loss_attempt_code(code)
         ),
         "{subject}: the last attempt is a loss: {last:?}"
     );
@@ -1590,19 +1591,19 @@ fn is_ended(end: &SpanEnd) -> bool {
         SpanEnd::Completed
         | SpanEnd::Failed
         | SpanEnd::Cancelled
-        | SpanEnd::EndedByHorsies { .. } => true,
+        | SpanEnd::EndedByEngine { .. } => true,
         SpanEnd::ReleasedAtDrain | SpanEnd::Open => false,
     }
 }
 
-/// Whether the attempt ended with the built-in code `code` (any end by horsies).
+/// Whether the attempt ended with the built-in code `code` (any end by Perennial).
 fn ended_by_code(attempt: &AttemptRead, code: BuiltInCode) -> Option<EndedBy> {
     match AttemptSpan::of(attempt).end {
-        SpanEnd::EndedByHorsies {
+        SpanEnd::EndedByEngine {
             code: found,
             ended_by,
-        } if found == horsies::AttemptEndCode::BuiltIn(code) => Some(ended_by),
-        SpanEnd::EndedByHorsies { .. }
+        } if found == perennial::AttemptEndCode::BuiltIn(code) => Some(ended_by),
+        SpanEnd::EndedByEngine { .. }
         | SpanEnd::Completed
         | SpanEnd::Failed
         | SpanEnd::Cancelled
@@ -1891,7 +1892,7 @@ pub async fn check_task_origin<In, T, E>(
     run: &TaskRunRef<In, T, E>,
     expected: &Origin,
 ) where
-    TaskRunRef<In, T, E>: RunRef<Facts = horsies::TaskRunFacts>,
+    TaskRunRef<In, T, E>: RunRef<Facts = perennial::TaskRunFacts>,
 {
     let state = match app.state(run).await {
         Ok(state) => state,
@@ -2056,7 +2057,10 @@ pub async fn check_body_starts_after_crash(
 // --- Control scenarios
 
 /// The cause of every state change of a workflow run, in order.
-pub async fn state_causes<W: WorkflowRef>(app: &Client, run: &W) -> Vec<horsies::StateChangeCause> {
+pub async fn state_causes<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+) -> Vec<perennial::StateChangeCause> {
     history(app, run)
         .await
         .into_iter()
@@ -2076,12 +2080,12 @@ pub async fn step_was_completed<W, In, T, E>(
     app: &Client,
     run: &W,
     step: impl Into<W::Step>,
-    definition: horsies::DefinitionRef<TaskRunRef<In, T, E>>,
+    definition: perennial::DefinitionRef<TaskRunRef<In, T, E>>,
 ) -> bool
 where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, perennial::StepError<E, perennial::sets::NodeEndReason>>>,
 {
     match app.step(run, step, definition).await {
         Ok(found) => matches!(found.outcome, Some(Ok(_))),
@@ -2096,13 +2100,13 @@ pub async fn check_completed_iff_effect<W, In, T, E>(
     url: &str,
     run: &W,
     step: impl Into<W::Step>,
-    definition: horsies::DefinitionRef<TaskRunRef<In, T, E>>,
+    definition: perennial::DefinitionRef<TaskRunRef<In, T, E>>,
     effect: &str,
     key: &str,
 ) where
     W: WorkflowRef,
     TaskRunRef<In, T, E>:
-        RunRef<StepOutcome = Result<T, horsies::StepError<E, horsies::sets::NodeEndReason>>>,
+        RunRef<StepOutcome = Result<T, perennial::StepError<E, perennial::sets::NodeEndReason>>>,
 {
     let completed = step_was_completed(app, run, step, definition).await;
     let applied = ledger_effects(url)
@@ -2123,8 +2127,8 @@ mod tests {
     use std::str::FromStr;
 
     use chrono::TimeZone;
-    use horsies::WorkflowRunId;
-    use horsies_core::text_forms::{WorkerIdText, WorkflowRunIdText};
+    use perennial::WorkflowRunId;
+    use perennial_core::text_forms::{WorkerIdText, WorkflowRunIdText};
 
     fn worker_id(raw: i32) -> WorkerId {
         let text = WorkerIdText(raw).to_text().expect("valid worker id text");

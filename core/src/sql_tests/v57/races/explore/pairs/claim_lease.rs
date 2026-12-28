@@ -219,7 +219,7 @@ async fn entry_failures(
     let task_run: Uuid = expired.task_run_id;
     let rows = observer
         .query(
-            "SELECT state, worker_id, claim_generation FROM horsies.horsies_attempt_queue \
+            "SELECT state, worker_id, claim_generation FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1",
             &[&task_run],
         )
@@ -256,7 +256,7 @@ async fn set_up(fx: &TaskSendFixture, observer: &Client) -> ClaimLease {
     let queue_id = fx.ids.queues["default"];
     let route_id: i32 = observer
         .query_one(
-            "SELECT route_id FROM horsies.horsies_claim_routes \
+            "SELECT route_id FROM perennial.perennial_claim_routes \
              WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
             &[&queue_id, &ExecutionMode::Isolated.to_db_code()],
         )
@@ -286,7 +286,7 @@ async fn set_up(fx: &TaskSendFixture, observer: &Client) -> ClaimLease {
     assert_eq!(expired.task_run_id, task_run);
     let _advanced = observer
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::float8))",
+            "SELECT perennial.perennial_test_clock_advance(make_interval(secs => $1::float8))",
             &[&CLOCK_ADVANCE_SECONDS],
         )
         .await

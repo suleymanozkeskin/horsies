@@ -518,9 +518,9 @@ async fn child_of(h: &GraphTestHarness, parent: Uuid, workflow: &str) -> Uuid {
     h.db.connect()
         .await
         .query_one(
-            "SELECT r.id FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-             JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+            "SELECT r.id FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
+             JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
              WHERE r.parent_workflow_run_id = $1 AND w.name = $2",
             &[&parent, &workflow],
         )

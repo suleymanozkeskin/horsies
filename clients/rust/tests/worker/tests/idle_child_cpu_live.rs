@@ -5,13 +5,13 @@ use std::fs;
 use std::process::Command;
 use std::time::Duration;
 
-use horsies::{BlockingTask, Task};
-use horsies_test_worker::harness::{Must, Suite, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::second_set::{QuickShared, QuickThread};
+use perennial::{BlockingTask, Task};
+use perennial_test_worker::harness::{Must, Suite, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::second_set::{QuickShared, QuickThread};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 const IDLE_SECONDS: u64 = 6;
 const CPU_BOUND_SECONDS: f64 = 0.3;

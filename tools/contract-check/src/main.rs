@@ -2,12 +2,12 @@
 //! (`core/contract/`). The CI job `contract-check` runs `check`.
 //!
 //! ```text
-//! horsies-contract-snapshot generate --output <contract.snapshot>
-//! horsies-contract-snapshot check --snapshot <contract.snapshot>
+//! perennial-contract-snapshot generate --output <contract.snapshot>
+//! perennial-contract-snapshot check --snapshot <contract.snapshot>
 //!     [--release-version <X.Y.Z> [--previous-snapshot <file>]]
 //! ```
 //!
-//! Both commands read the database URL from `HORSIES_CONTRACT_DATABASE_URL`
+//! Both commands read the database URL from `PERENNIAL_CONTRACT_DATABASE_URL`
 //! (no default). The database must be empty: the schema is installed in it. The
 //! exit code is 0 when the command succeeded and 1 for every failure; each
 //! failure prints its subject and cause on standard error. Nothing skips a
@@ -21,13 +21,13 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use horsies_contract_check::{
+use perennial_contract_check::{
     check_contract, compute_snapshot, CheckScope, ComputeSnapshotError, ContractCheckInput,
     ContractViolations, ReleaseKind, ReleaseVersion, ReleaseVersionError, Snapshot, SnapshotError,
 };
 
 /// The variable that holds the URL of the empty database.
-const DATABASE_URL_VARIABLE: &str = "HORSIES_CONTRACT_DATABASE_URL";
+const DATABASE_URL_VARIABLE: &str = "PERENNIAL_CONTRACT_DATABASE_URL";
 
 /// The release that `check` runs for.
 #[derive(Debug)]

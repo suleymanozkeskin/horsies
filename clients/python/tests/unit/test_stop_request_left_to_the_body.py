@@ -9,13 +9,13 @@ from typing import Any, Never
 
 import pytest
 
-import horsies
-from horsies import Attempt, CheckProblemCode, OnStopRequest, StopRequested, TaskResult
+import perennial
+from perennial import Attempt, CheckProblemCode, OnStopRequest, StopRequested, TaskResult
 
 
-def _left_to_the_body(name: str, body: Callable[[Attempt, int], TaskResult[int]]) -> horsies.Task[int, int, Never]:
-    return horsies.task(
-        name, execution=horsies.Execution.ISOLATED, timeout=timedelta(minutes=5), on_stop_request=OnStopRequest.LEAVE_TO_BODY
+def _left_to_the_body(name: str, body: Callable[[Attempt, int], TaskResult[int]]) -> perennial.Task[int, int, Never]:
+    return perennial.task(
+        name, execution=perennial.Execution.ISOLATED, timeout=timedelta(minutes=5), on_stop_request=OnStopRequest.LEAVE_TO_BODY
     )(body)
 
 
@@ -23,7 +23,7 @@ def never_asks(attempt: Attempt, rounds: int) -> TaskResult[int]:
     _ = attempt
     for _ in range(rounds):
         time.sleep(1)
-    return horsies.Ok(rounds)
+    return perennial.Ok(rounds)
 
 
 def asks_in_its_loop(attempt: Attempt, rounds: int) -> TaskResult[int]:
@@ -32,7 +32,7 @@ def asks_in_its_loop(attempt: Attempt, rounds: int) -> TaskResult[int]:
         if isinstance(request, StopRequested):
             return request
         time.sleep(1)
-    return horsies.Ok(rounds)
+    return perennial.Ok(rounds)
 
 
 def _is_asked_to_stop(current: Attempt) -> bool:
@@ -43,17 +43,17 @@ def asks_in_a_function_of_the_module(attempt: Attempt, rounds: int) -> TaskResul
     done = 0
     while done < rounds and not _is_asked_to_stop(attempt):
         done += 1
-    return horsies.Ok(done)
+    return perennial.Ok(done)
 
 
 def gives_the_method_to_its_loop(attempt: Attempt, rounds: int) -> TaskResult[int]:
     ask = attempt.stop_request
     while rounds > 0 and not isinstance(ask(), StopRequested):
         rounds -= 1
-    return horsies.Ok(rounds)
+    return perennial.Ok(rounds)
 
 
-async def waits_for_the_stop_request(attempt: horsies.AsyncAttempt, rounds: int) -> TaskResult[int]:
+async def waits_for_the_stop_request(attempt: perennial.AsyncAttempt, rounds: int) -> TaskResult[int]:
     _ = rounds
     return await attempt.wait_stop_request()
 
@@ -62,12 +62,12 @@ _LOOPS: dict[str, Callable[[Attempt, int], int]] = {'plain': lambda attempt, rou
 
 
 def gives_its_attempt_to_code_that_the_check_does_not_read(attempt: Attempt, rounds: int) -> TaskResult[int]:
-    return horsies.Ok(_LOOPS['plain'](attempt, rounds))
+    return perennial.Ok(_LOOPS['plain'](attempt, rounds))
 
 
-def _findings(task: horsies.Task[Any, Any, Any]) -> list[tuple[CheckProblemCode, str, str]]:
-    checked = horsies.check(horsies.Definitions(tasks=(task,)))
-    assert isinstance(checked, horsies.Ok), checked
+def _findings(task: perennial.Task[Any, Any, Any]) -> list[tuple[CheckProblemCode, str, str]]:
+    checked = perennial.check(perennial.Definitions(tasks=(task,)))
+    assert isinstance(checked, perennial.Ok), checked
     return [(finding.code, finding.severity, finding.detail) for finding in checked.value.findings]
 
 
@@ -89,15 +89,15 @@ def test_a_body_that_asks_for_the_stop_request_has_no_finding(body: Callable[[At
 
 
 def test_an_async_body_that_waits_for_the_stop_request_has_no_finding() -> None:
-    task = horsies.task(
+    task = perennial.task(
         'srl_waits',
-        execution=horsies.Execution.ISOLATED,
+        execution=perennial.Execution.ISOLATED,
         timeout=timedelta(minutes=5),
         on_stop_request=OnStopRequest.LEAVE_TO_BODY,
     )(waits_for_the_stop_request)
     assert _findings(task) == []
 
 
-def test_a_task_that_horsies_stops_itself_has_no_finding() -> None:
-    task = horsies.task('srl_killed', execution=horsies.Execution.ISOLATED, timeout=timedelta(minutes=5))(never_asks)
+def test_a_task_that_perennial_stops_itself_has_no_finding() -> None:
+    task = perennial.task('srl_killed', execution=perennial.Execution.ISOLATED, timeout=timedelta(minutes=5))(never_asks)
     assert _findings(task) == []

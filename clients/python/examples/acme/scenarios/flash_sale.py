@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from horsies import FirstAttempt, Err, Ok
+from perennial import FirstAttempt, Err, Ok
 
 from .. import simulate, store, tuning
 from ..settings import DATABASE

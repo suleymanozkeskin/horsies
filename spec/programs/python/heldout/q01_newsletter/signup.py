@@ -1,8 +1,8 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     Database,
     Err,
     InvalidConfig,
@@ -32,8 +32,8 @@ from .tasks import DEFINITIONS, send_welcome_email
 MAX_SEND_CALLS = 2
 
 
-def create_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-    return AsyncHorsies.create(DEFINITIONS, database=Database(url=database_url))
+def create_app(database_url: str) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(DEFINITIONS, database=Database(url=database_url))
 
 
 def answer_for_not_sent(reason: Reason) -> SignupRefused | SignupRetryLater:
@@ -56,7 +56,7 @@ def answer_for_not_sent(reason: Reason) -> SignupRefused | SignupRetryLater:
 
 
 async def signup_subscriber(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     raw_email: str,
     subscriber_name: str,
 ) -> SignupOutcome:

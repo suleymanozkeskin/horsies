@@ -6,7 +6,7 @@
     pytest tests/e2e/generated/test_generated.py --gen-set landing --gen-shard 0/4
 
 Without an option the file collects no case. Each case runs on the test runtime in a database of its own and needs
-`HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`.
+`PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`.
 
 Outcomes: a case that passes passes. A failing case whose findings are all known to open corpus entries is an expected
 failure of this build. A failing case with another finding fails and prints the report with the listing. An open corpus

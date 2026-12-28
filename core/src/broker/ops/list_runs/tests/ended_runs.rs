@@ -178,7 +178,7 @@ async fn a_list_of_task_runs_that_ended_before_last_week_does_not_read_the_newer
             .collect();
         client
             .execute(
-                "INSERT INTO horsies.horsies_task_run_ends ( \
+                "INSERT INTO perennial.perennial_task_run_ends ( \
                      task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
                      worker_id, task_name_id, final_attempt, claims, ended_how, outcome, ended_by, \
                      retention_class_id, origin, result \
@@ -186,7 +186,7 @@ async fn a_list_of_task_runs_that_ended_before_last_week_does_not_read_the_newer
                           e.began_at - age.days, e.claim_generation, e.worker_id, e.task_name_id, \
                           e.final_attempt, e.claims, e.ended_how, e.outcome, e.ended_by, \
                           e.retention_class_id, e.origin, e.result \
-                   FROM horsies.horsies_task_run_ends e, unnest($1::uuid[]) AS made(id), \
+                   FROM perennial.perennial_task_run_ends e, unnest($1::uuid[]) AS made(id), \
                         (SELECT make_interval(days => $2) AS days) age \
                    WHERE e.task_run_id = $3",
                 &[&made, &age_in_days, &run],
@@ -195,7 +195,7 @@ async fn a_list_of_task_runs_that_ended_before_last_week_does_not_read_the_newer
             .expect("make ends");
     }
     client
-        .batch_execute("ANALYZE horsies.horsies_task_run_ends")
+        .batch_execute("ANALYZE perennial.perennial_task_run_ends")
         .await
         .expect("analyze the ends");
 
@@ -232,7 +232,7 @@ async fn a_list_of_workflow_runs_that_ended_before_last_week_does_not_read_the_n
 async fn index_entries_of_end(client: &tokio_postgres::Client, run: Uuid) -> i64 {
     let leaf: String = client
         .query_one(
-            "SELECT tableoid::regclass::text FROM horsies.horsies_task_run_ends \
+            "SELECT tableoid::regclass::text FROM perennial.perennial_task_run_ends \
              WHERE task_run_id = $1",
             &[&run],
         )

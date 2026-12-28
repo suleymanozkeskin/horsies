@@ -6,10 +6,10 @@ use crate::broker::registries::RetentionFamily;
 use crate::db::LeafStorageProfile;
 
 /// The workflow run table name.
-pub const WORKFLOW_RUNS_TABLE: &str = "horsies_workflow_runs";
+pub const WORKFLOW_RUNS_TABLE: &str = "perennial_workflow_runs";
 
 /// The sequenced event feed table name.
-pub const FEED_EVENTS: &str = "horsies_feed_events";
+pub const FEED_EVENTS: &str = "perennial_feed_events";
 
 /// Specification of one partitioned fact table: its parent relation name,
 /// UUID range partition key column, and leaf storage parameter profile.
@@ -23,8 +23,8 @@ pub struct FactTableSpec {
 /// The fact table of `family` that holds the run rows themselves. Pure.
 pub(crate) const fn run_rows_table(family: RetentionFamily) -> &'static str {
     match family {
-        RetentionFamily::Task => "horsies_task_runs",
-        RetentionFamily::Workflow => "horsies_workflow_runs",
+        RetentionFamily::Task => "perennial_task_runs",
+        RetentionFamily::Workflow => "perennial_workflow_runs",
     }
 }
 
@@ -39,32 +39,32 @@ pub(crate) fn holds_run_rows(table: &str) -> bool {
 /// `RANGE (<id_column>)`.
 pub const TASK_FACT_TABLES: [FactTableSpec; 6] = [
     FactTableSpec {
-        table_name: "horsies_task_runs",
+        table_name: "perennial_task_runs",
         id_column: "id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_task_run_ends",
+        table_name: "perennial_task_run_ends",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_task_run_superseded_attempts",
+        table_name: "perennial_task_run_superseded_attempts",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_task_run_output",
+        table_name: "perennial_task_run_output",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_task_run_published_values",
+        table_name: "perennial_task_run_published_values",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_attempt_drain_releases",
+        table_name: "perennial_attempt_drain_releases",
         id_column: "task_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
@@ -74,42 +74,42 @@ pub const TASK_FACT_TABLES: [FactTableSpec; 6] = [
 /// `RANGE (<id_column>)`.
 pub const WORKFLOW_FACT_TABLES: [FactTableSpec; 8] = [
     FactTableSpec {
-        table_name: "horsies_workflow_runs",
+        table_name: "perennial_workflow_runs",
         id_column: "id",
         storage: LeafStorageProfile::WorkflowRuns,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_steps",
+        table_name: "perennial_workflow_run_steps",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::WorkflowRunSteps,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_step_outcomes",
+        table_name: "perennial_workflow_run_step_outcomes",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_signals",
+        table_name: "perennial_workflow_run_signals",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::WorkflowRunSignals,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_signal_replies",
+        table_name: "perennial_workflow_run_signal_replies",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_published_values",
+        table_name: "perennial_workflow_run_published_values",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_wake_ups",
+        table_name: "perennial_workflow_run_wake_ups",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },
     FactTableSpec {
-        table_name: "horsies_workflow_run_events",
+        table_name: "perennial_workflow_run_events",
         id_column: "workflow_run_id",
         storage: LeafStorageProfile::AppendOnly,
     },

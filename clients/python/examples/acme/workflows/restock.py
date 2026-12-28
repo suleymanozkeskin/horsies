@@ -16,8 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
-from horsies import AllOf, Execution, GraphBuilder, GraphEnd, QuorumOf, outcomes_of
+import perennial
+from perennial import AllOf, Execution, GraphBuilder, GraphEnd, QuorumOf, outcomes_of
 
 from .. import tuning
 from ..domain import RestockPlan
@@ -44,7 +44,7 @@ def _feed_node_id(supplier: str) -> str:
     return f'feed_{supplier.replace("-", "_")}'
 
 
-@horsies.graph(
+@perennial.graph(
     'restock',
     version=1,
     execution=Execution.SHARED,

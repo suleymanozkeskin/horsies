@@ -1,4 +1,4 @@
-//! The method that compresses the long stored values of the horsies schema. The
+//! The method that compresses the long stored values of the Perennial schema. The
 //! baseline gives lz4 to each `bytea` column on a server that is built with it.
 
 #![deny(
@@ -26,7 +26,7 @@ static READ_VALUE_COMPRESSION: TypedStatement = TypedStatement::new(
             (SELECT count(*) \
              FROM pg_class c \
              JOIN pg_attribute a ON a.attrelid = c.oid \
-             WHERE c.relnamespace = 'horsies'::regnamespace \
+             WHERE c.relnamespace = 'perennial'::regnamespace \
                AND c.relkind IN ('r', 'p') \
                AND NOT c.relispartition \
                AND a.attnum > 0 \

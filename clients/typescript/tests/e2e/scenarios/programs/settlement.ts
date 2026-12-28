@@ -29,8 +29,8 @@ import {
   type GraphDefinition,
   type Pending,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
-import type { DurableChildOutcome, GraphChildOutcome } from "../../../../horsies/src/sets.ts";
+} from "../../../../perennial/src/index.ts";
+import type { DurableChildOutcome, GraphChildOutcome } from "../../../../perennial/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

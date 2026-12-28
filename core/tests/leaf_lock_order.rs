@@ -19,20 +19,20 @@ use std::path::{Path, PathBuf};
 /// The fact tables in the order of the drop: the task tables, then the workflow tables. The
 /// test `the_order_is_the_one_of_the_fact_tables` compares it with the source.
 const DROP_ORDER: [&str; 14] = [
-    "horsies_task_runs",
-    "horsies_task_run_ends",
-    "horsies_task_run_superseded_attempts",
-    "horsies_task_run_output",
-    "horsies_task_run_published_values",
-    "horsies_attempt_drain_releases",
-    "horsies_workflow_runs",
-    "horsies_workflow_run_steps",
-    "horsies_workflow_run_step_outcomes",
-    "horsies_workflow_run_signals",
-    "horsies_workflow_run_signal_replies",
-    "horsies_workflow_run_published_values",
-    "horsies_workflow_run_wake_ups",
-    "horsies_workflow_run_events",
+    "perennial_task_runs",
+    "perennial_task_run_ends",
+    "perennial_task_run_superseded_attempts",
+    "perennial_task_run_output",
+    "perennial_task_run_published_values",
+    "perennial_attempt_drain_releases",
+    "perennial_workflow_runs",
+    "perennial_workflow_run_steps",
+    "perennial_workflow_run_step_outcomes",
+    "perennial_workflow_run_signals",
+    "perennial_workflow_run_signal_replies",
+    "perennial_workflow_run_published_values",
+    "perennial_workflow_run_wake_ups",
+    "perennial_workflow_run_events",
 ];
 
 /// The placeholder of [`leaves_in_drop_order`]: a statement that starts with it has taken its
@@ -91,21 +91,21 @@ const PURGE: &str = "a purge batch holds the id range lock, which the drop needs
 /// statement of a workflow run (`of_workflow`) or of a task run. `None`: not a known name.
 fn place_of(name: &str, of_workflow: bool) -> Option<usize> {
     let table = match name.strip_suffix("_leaf").unwrap_or(name) {
-        "task_runs" => "horsies_task_runs",
-        "ends" => "horsies_task_run_ends",
-        "superseded" | "sup" => "horsies_task_run_superseded_attempts",
-        "output" => "horsies_task_run_output",
-        "workflow_runs" => "horsies_workflow_runs",
-        "steps" => "horsies_workflow_run_steps",
-        "outcomes" => "horsies_workflow_run_step_outcomes",
-        "signals" => "horsies_workflow_run_signals",
-        "replies" => "horsies_workflow_run_signal_replies",
-        "wake_ups" => "horsies_workflow_run_wake_ups",
-        "events" => "horsies_workflow_run_events",
-        "runs" | "run" if of_workflow => "horsies_workflow_runs",
-        "runs" | "run" => "horsies_task_runs",
-        "published" | "values" if of_workflow => "horsies_workflow_run_published_values",
-        "published" | "values" => "horsies_task_run_published_values",
+        "task_runs" => "perennial_task_runs",
+        "ends" => "perennial_task_run_ends",
+        "superseded" | "sup" => "perennial_task_run_superseded_attempts",
+        "output" => "perennial_task_run_output",
+        "workflow_runs" => "perennial_workflow_runs",
+        "steps" => "perennial_workflow_run_steps",
+        "outcomes" => "perennial_workflow_run_step_outcomes",
+        "signals" => "perennial_workflow_run_signals",
+        "replies" => "perennial_workflow_run_signal_replies",
+        "wake_ups" => "perennial_workflow_run_wake_ups",
+        "events" => "perennial_workflow_run_events",
+        "runs" | "run" if of_workflow => "perennial_workflow_runs",
+        "runs" | "run" => "perennial_task_runs",
+        "published" | "values" if of_workflow => "perennial_workflow_run_published_values",
+        "published" | "values" => "perennial_task_run_published_values",
         _ => return None,
     };
     DROP_ORDER.iter().position(|known| *known == table)
@@ -145,7 +145,7 @@ fn lock_order(sql: &str, with_part: WithPart) -> Vec<String> {
             let end = closing(rest);
             parts.push((part, lock_order(&rest[1..end], with_part)));
             rest = &rest[(end + 1).min(rest.len())..];
-        } else if let Some(after) = rest.strip_prefix("horsies.{") {
+        } else if let Some(after) = rest.strip_prefix("perennial.{") {
             let end = after.find('}').unwrap_or(after.len());
             parts.push((part, vec![after[..end].to_owned()]));
             rest = &after[end..];
@@ -242,7 +242,7 @@ fn leaves_that_the_call_forgets(sql: &str, after: &str) -> Option<String> {
     let named: BTreeSet<&str> = call.split('"').skip(1).step_by(2).collect();
     let of_workflow = named
         .iter()
-        .any(|table| table.starts_with("horsies_workflow_run"));
+        .any(|table| table.starts_with("perennial_workflow_run"));
     let forgotten: Vec<String> = lock_order(sql, WithPart::First)
         .into_iter()
         .filter(|name| {
@@ -488,25 +488,25 @@ fn the_scan_finds_a_statement_after_quotes_that_open_no_string() {
 #[test]
 fn the_scan_refuses_the_statements_that_gave_a_deadlock() {
     for wrong in [
-        "SELECT 1 FROM (SELECT 1) AS one LEFT JOIN horsies.{ends_leaf} e ON true \
-         LEFT JOIN horsies.{runs_leaf} t ON true",
-        "SELECT (SELECT 1 FROM horsies.{runs}) FROM horsies.{steps} s",
-        "SELECT EXISTS (SELECT 1 FROM horsies.{sup_leaf}) OR EXISTS (SELECT 1 FROM horsies.{ends_leaf})",
-        "SELECT 1 FROM horsies.{runs} r LEFT JOIN horsies.{published} p ON true \
-         LEFT JOIN horsies.{steps} s ON true",
-        "WITH old AS (SELECT 1 FROM horsies.{runs}) SELECT 1 FROM horsies.{steps} s, old",
-        "INSERT INTO horsies.{steps} SELECT 1 FROM horsies.{runs}",
-        "UPDATE horsies.{steps} s SET state = 1 FROM horsies.{runs} r WHERE true",
-        "DELETE FROM horsies.{outcomes} o USING horsies.{steps} s WHERE true",
-        "{in_drop_order}SELECT 1 FROM horsies.{steps} s JOIN horsies.{runs} r ON true",
+        "SELECT 1 FROM (SELECT 1) AS one LEFT JOIN perennial.{ends_leaf} e ON true \
+         LEFT JOIN perennial.{runs_leaf} t ON true",
+        "SELECT (SELECT 1 FROM perennial.{runs}) FROM perennial.{steps} s",
+        "SELECT EXISTS (SELECT 1 FROM perennial.{sup_leaf}) OR EXISTS (SELECT 1 FROM perennial.{ends_leaf})",
+        "SELECT 1 FROM perennial.{runs} r LEFT JOIN perennial.{published} p ON true \
+         LEFT JOIN perennial.{steps} s ON true",
+        "WITH old AS (SELECT 1 FROM perennial.{runs}) SELECT 1 FROM perennial.{steps} s, old",
+        "INSERT INTO perennial.{steps} SELECT 1 FROM perennial.{runs}",
+        "UPDATE perennial.{steps} s SET state = 1 FROM perennial.{runs} r WHERE true",
+        "DELETE FROM perennial.{outcomes} o USING perennial.{steps} s WHERE true",
+        "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert!(fault_of(wrong, "").is_some(), "{wrong}");
     }
-    let call = "leaves_in_drop_order(&[(\"horsies_workflow_runs\", &r), (\"horsies_workflow_run_steps\", &s)])";
+    let call = "leaves_in_drop_order(&[(\"perennial_workflow_runs\", &r), (\"perennial_workflow_run_steps\", &s)])";
     for right in [
-        "SELECT 1 FROM horsies.{runs_leaf} t LEFT JOIN horsies.{ends_leaf} e ON true",
-        "SELECT (SELECT 1 FROM horsies.{outcomes}) FROM horsies.{runs} r JOIN horsies.{steps} s ON true",
-        "{in_drop_order}SELECT 1 FROM horsies.{steps} s JOIN horsies.{runs} r ON true",
+        "SELECT 1 FROM perennial.{runs_leaf} t LEFT JOIN perennial.{ends_leaf} e ON true",
+        "SELECT (SELECT 1 FROM perennial.{outcomes}) FROM perennial.{runs} r JOIN perennial.{steps} s ON true",
+        "{in_drop_order}SELECT 1 FROM perennial.{steps} s JOIN perennial.{runs} r ON true",
     ] {
         assert_eq!(fault_of(right, call), None, "{right}");
     }

@@ -1,7 +1,7 @@
-// The task children of `horsies worker <module>`: the worker starts its children with the arguments of the CLI plus the
+// The task children of `perennial worker <module>`: the worker starts its children with the arguments of the CLI plus the
 // socket descriptor and its pid, so the command must start such a process as a child. A promise that 0.9.0 does not keep would be a
 // `test.failing`; none is left. The test stops every process that it started, by pid.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, Horsies } from "../../horsies/src/index.ts";
+import { Definitions, Perennial } from "../../perennial/src/index.ts";
 import { BIN_PATH, DEFAULT_TASKS_SOURCE, spawnWorker, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -53,7 +53,7 @@ function stopAll(modulePath: string): void {
 
 describe("the worker command starts its children", () => {
   test("a worker with one shared async process has at most 3 processes, not one for each restart of a child", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-children-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-children-"));
     const modulePath = path.join(directory, "worker_module.ts");
 
     writeFileSync(modulePath, workerModuleSource(DEFAULT_TASKS_SOURCE), "utf8");
@@ -61,7 +61,7 @@ describe("the worker command starts its children", () => {
     try {
       await withTempDatabase("cli_children", async (databaseUrl) => {
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-        const client = Horsies.create(Definitions({}), { database: { url: databaseUrl } });
+        const client = Perennial.create(Definitions({}), { database: { url: databaseUrl } });
 
         assert.ok(client.kind === "OK");
 

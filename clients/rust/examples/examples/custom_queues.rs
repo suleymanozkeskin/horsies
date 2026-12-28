@@ -2,18 +2,18 @@
 //! optional cap on its running tasks. A task names its queue.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example custom_queues -- worker
-//! cargo run -p horsies-examples --example custom_queues -- demo
+//! cargo run -p perennial-examples --example custom_queues -- worker
+//! cargo run -p perennial-examples --example custom_queues -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Cap, Client, Definitions, Execution, NoError, Queue, SendOutcome, Task,
     TaskSpec, WaitAnswer,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 
 /// The `critical` queue: priority 1, no cap.
 pub const CRITICAL: Queue = Queue::new("critical", 1);
@@ -23,7 +23,7 @@ pub const BULK: Queue = Queue::new("bulk", 50).cap(Cap::AtMost(1));
 
 pub struct SendAlert;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SendAlert {
     const NAME: &'static str = "send_alert";
     type Input = String;
@@ -41,7 +41,7 @@ impl Task for SendAlert {
 
 pub struct RebuildIndex;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RebuildIndex {
     const NAME: &'static str = "rebuild_index";
     type Input = u32;
@@ -93,10 +93,10 @@ fn demo(app: &Client) -> DemoFuture<'_> {
     })
 }
 
-async fn send<In: horsies::Value, T: horsies::Value, E: horsies::HorsiesError>(
+async fn send<In: perennial::Value, T: perennial::Value, E: perennial::PerennialError>(
     app: &Client,
-    call: horsies::TaskCall<In, T, E>,
-) -> Result<horsies::TaskRunRef<In, T, E>, String> {
+    call: perennial::TaskCall<In, T, E>,
+) -> Result<perennial::TaskRunRef<In, T, E>, String> {
     match app.send(call).await {
         SendOutcome::Sent(sent) => Ok(sent.run),
         SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),

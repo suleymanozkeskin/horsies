@@ -1,18 +1,18 @@
 // A text with a lone surrogate (half of a UTF-16 pair) has no UTF-8 bytes. JSON can write it as an escape, and no reader takes
 // that escape. So the client refuses such a text in every value, before anything is stored: a stored one would end a run as
-// completed with a value that nobody can read. No database. The ids need the addon: set HORSIES_NATIVE_ADDON_PATH.
+// completed with a value that nobody can read. No database. The ids need the addon: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import { defineDurableFunction, defineError, definePublishedValue, defineSignal, defineTask, Retention } from "../../horsies/src/engine/definitions.ts";
-import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
-import type { Schema, WorkflowContext } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
+import { defineDurableFunction, defineError, definePublishedValue, defineSignal, defineTask, Retention } from "../../perennial/src/engine/definitions.ts";
+import { makeWorkflowRunIdFromUuid } from "../../perennial/src/engine/ids.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../perennial/src/engine/schema.ts";
+import type { Schema, WorkflowContext } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { scriptedContext } from "../support/fake_durable_core.ts";
 
 const LONE = "a\ud800b";

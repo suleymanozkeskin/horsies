@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -32,7 +32,7 @@ SEATS_PER_SHARED_PROCESS: Final = 8
 TENANT_OF_ACCOUNT: Final = {'acme-east': 'acme', 'acme-west': 'acme', 'globex-hq': 'globex'}
 """The tenant of each account of the scenario: the key text is a fact of the upstream value, never of the graph input."""
 
-TENANT: Final = horsies.RunLimit(TENANT_NAME, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
+TENANT: Final = perennial.RunLimit(TENANT_NAME, initial_max_open=1, when_full=perennial.WhenFull.WAIT)
 
 
 def work_gate(ref: str) -> str:
@@ -59,50 +59,50 @@ class Worked:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    resolve: horsies.Task[AccountIn, WorkIn, Any]
-    work: horsies.Task[WorkIn, Worked, Any]
-    account_flow: horsies.Graph[AccountIn, Worked]
+    definitions: perennial.Definitions
+    resolve: perennial.Task[AccountIn, WorkIn, Any]
+    work: perennial.Task[WorkIn, Worked, Any]
+    account_flow: perennial.Graph[AccountIn, Worked]
 
 
 @functools.cache
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('lim05_resolve', execution=execution, timeout=BODY_TIMEOUT)
-    async def resolve(attempt: horsies.AsyncAttempt, value: AccountIn) -> horsies.TaskResult[WorkIn]:
+    @perennial.task('lim05_resolve', execution=execution, timeout=BODY_TIMEOUT)
+    async def resolve(attempt: perennial.AsyncAttempt, value: AccountIn) -> perennial.TaskResult[WorkIn]:
         await ledger.record_start_async('resolve', value.ref, facts_of(attempt))
         await ledger.apply_effect_async('resolve', value.ref, facts_of(attempt))
-        return horsies.Ok(WorkIn(tenant=TENANT_OF_ACCOUNT[value.account], ref=value.ref))
+        return perennial.Ok(WorkIn(tenant=TENANT_OF_ACCOUNT[value.account], ref=value.ref))
 
-    @horsies.task(
+    @perennial.task(
         'lim05_work', execution=execution, timeout=GATED_BODY_TIMEOUT,
         run_limit=TENANT.per_key(field='tenant'),
     )
-    async def work(attempt: horsies.AsyncAttempt, value: WorkIn) -> horsies.TaskResult[Worked]:
+    async def work(attempt: perennial.AsyncAttempt, value: WorkIn) -> perennial.TaskResult[Worked]:
         await ledger.record_start_async('work', value.ref, facts_of(attempt))
         closed = await ledger.wait_gate_async(work_gate(value.ref))
         if closed is not None:
             raise RuntimeError(f'work {value.ref}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('work', value.ref, facts_of(attempt))
-        return horsies.Ok(Worked(ref=value.ref))
+        return perennial.Ok(Worked(ref=value.ref))
 
-    @horsies.graph(
+    @perennial.graph(
         'lim05_account_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(AccountIn(account='acme-east', ref='check'),),
     )
-    def account_flow(g: horsies.GraphBuilder, value: AccountIn) -> horsies.GraphEnd[Worked]:
+    def account_flow(g: perennial.GraphBuilder, value: AccountIn) -> perennial.GraphEnd[Worked]:
         resolved = g.task('resolve', resolve, value)
-        keyed = g.task('work', work, resolved.value(), waits_for=horsies.AllOf(resolved))
-        return g.end(output=keyed, completes_when=horsies.AllOf(keyed))
+        keyed = g.task('work', work, resolved.value(), waits_for=perennial.AllOf(resolved))
+        return g.end(output=keyed, completes_when=perennial.AllOf(keyed))
 
     return Program(
-        definitions=horsies.Definitions(tasks=(resolve, work), workflows=(account_flow,)),
+        definitions=perennial.Definitions(tasks=(resolve, work), workflows=(account_flow,)),
         resolve=resolve, work=work, account_flow=account_flow,
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         worker = mixed_worker('lim05', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
         return worker_app(program().definitions, worker)

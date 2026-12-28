@@ -3,7 +3,7 @@
 // Without it, TypeScript infers the return type of the body. A declared error that a step of the body gets later is then
 // reported on the `implement` line, far from the `return` that has it.
 //
-// The rule reads types. A call is a call of `implement` when its value has the mark of a horsies implementation: a
+// The rule reads types. A call is a call of `implement` when its value has the mark of a Perennial implementation: a
 // property whose key is a `unique symbol` and whose type is the text `"TaskImplementation"` or
 // `"WorkflowImplementation"`. It reads no name of a function or of an import. The body is the second argument. A body
 // that is a function has its signature declared where it is written, also when it is a name; the rule asks for a return
@@ -15,9 +15,9 @@ import ts from "typescript";
 import { markTextOf } from "./result-brand.ts";
 
 /** The page that documents the rules of this package. */
-const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/eslint-plugin#implement-return-type";
+const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/perennial/tree/main/clients/typescript/eslint-plugin#implement-return-type";
 
-/** The marks of the implementation types of horsies. */
+/** The marks of the implementation types of Perennial. */
 const IMPLEMENTATION_MARKS: ReadonlySet<string> = new Set(["TaskImplementation", "WorkflowImplementation"]);
 
 /** The ids of the messages that the rule reports. */
@@ -25,7 +25,7 @@ export type ImplementReturnTypeMessage = "missingReturnType";
 
 const createRule = ESLintUtils.RuleCreator(() => RULE_DOCS_URL);
 
-/** Whether `type` has the mark of a horsies implementation. A union has it when each member has it. */
+/** Whether `type` has the mark of a Perennial implementation. A union has it when each member has it. */
 function isImplementation(checker: ts.TypeChecker, type: ts.Type): boolean {
   const members = type.isUnion() ? type.types : [type];
 

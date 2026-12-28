@@ -16,7 +16,7 @@
 //! items are public through the `pub mod` that this test pins.
 //!
 //! The pinned lists are `tests/fixtures/public_surface/<module>.txt`, one
-//! entry for each line, sorted. `HORSIES_UPDATE_PUBLIC_SURFACE=1` writes them
+//! entry for each line, sorted. `PERENNIAL_UPDATE_PUBLIC_SURFACE=1` writes them
 //! from the source; a reviewer reads the diff of the files.
 //!
 //! The last test scans every source file for a partial code method: a
@@ -283,7 +283,7 @@ fn write_pinned(module: &str, entries: &BTreeSet<String>) {
 }
 
 fn updating() -> bool {
-    std::env::var_os("HORSIES_UPDATE_PUBLIC_SURFACE").is_some()
+    std::env::var_os("PERENNIAL_UPDATE_PUBLIC_SURFACE").is_some()
 }
 
 #[test]

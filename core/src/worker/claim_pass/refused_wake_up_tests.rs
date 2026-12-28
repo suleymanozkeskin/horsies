@@ -53,7 +53,7 @@ async fn entries_after(h: &GraphTestHarness, refused: Uuid, healthy: Uuid) -> (O
     let reader = h.db.connect().await;
     let refused_generation: Option<i64> = reader
         .query_one(
-            "SELECT claim_generation FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT claim_generation FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&refused],
         )
         .await
@@ -61,7 +61,7 @@ async fn entries_after(h: &GraphTestHarness, refused: Uuid, healthy: Uuid) -> (O
         .get(0);
     let healthy_entry_state: i16 = reader
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&healthy],
         )
         .await
@@ -140,7 +140,7 @@ async fn refuse_updates_of(h: &GraphTestHarness, leaf: &str, run: Uuid) {
     h.db.connect()
         .await
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.hunt_refuse_one_run() RETURNS trigger LANGUAGE plpgsql AS $f$ \
+            "CREATE FUNCTION perennial.hunt_refuse_one_run() RETURNS trigger LANGUAGE plpgsql AS $f$ \
              BEGIN \
                  IF NEW.id = TG_ARGV[0]::uuid THEN \
                      RAISE EXCEPTION 'the test refuses each update of workflow run %', NEW.id \
@@ -148,8 +148,8 @@ async fn refuse_updates_of(h: &GraphTestHarness, leaf: &str, run: Uuid) {
                  END IF; \
                  RETURN NEW; \
              END $f$; \
-             CREATE TRIGGER hunt_refuse_one_run BEFORE UPDATE ON horsies.\"{leaf}\" \
-             FOR EACH ROW EXECUTE FUNCTION horsies.hunt_refuse_one_run('{run}')"
+             CREATE TRIGGER hunt_refuse_one_run BEFORE UPDATE ON perennial.\"{leaf}\" \
+             FOR EACH ROW EXECUTE FUNCTION perennial.hunt_refuse_one_run('{run}')"
         ))
         .await
         .expect("the trigger that refuses the run");
@@ -189,11 +189,11 @@ async fn a_run_whose_begin_is_refused_each_time_does_not_stop_the_wake_ups_after
         .query_one(
             &format!(
                 "SELECT r.wake_up_crash_count, r.state, \
-                        (SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups w \
+                        (SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups w \
                          WHERE w.workflow_run_id = r.id), \
-                        (SELECT count(*) FROM horsies.horsies_workflow_run_quarantines q \
+                        (SELECT count(*) FROM perennial.perennial_workflow_run_quarantines q \
                          WHERE q.workflow_run_id = r.id) \
-                 FROM horsies.\"{leaf}\" r WHERE r.id = $1"
+                 FROM perennial.\"{leaf}\" r WHERE r.id = $1"
             ),
             &[&refused],
         )

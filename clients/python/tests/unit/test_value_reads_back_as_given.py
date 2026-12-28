@@ -10,16 +10,16 @@ from typing import Annotated, Any
 import pydantic
 import pytest
 
-import horsies
-from horsies import Err, Ok
-from horsies.core import read_back
-from horsies.core.codec import WalkWork, check_wire_type
-from horsies.core.codec_failures import ReadsBackAsAnother
-from horsies.core.compile import _task_result_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the end of a task body has no public form without a worker
-from horsies.core.declared_members import encode_as_declared
-from horsies.core.durable import durable_return_in_pieces
-from horsies.core.pieces import at_once
-from horsies.core.read_back import read_can_differ
+import perennial
+from perennial import Err, Ok
+from perennial.core import read_back
+from perennial.core.codec import WalkWork, check_wire_type
+from perennial.core.codec_failures import ReadsBackAsAnother
+from perennial.core.compile import _task_result_in_pieces  # pyright: ignore[reportPrivateUsage]  # SAFETY: the end of a task body has no public form without a worker
+from perennial.core.declared_members import encode_as_declared
+from perennial.core.durable import durable_return_in_pieces
+from perennial.core.pieces import at_once
+from perennial.core.read_back import read_can_differ
 
 
 @dataclass
@@ -109,7 +109,7 @@ class PlainModel(pydantic.BaseModel):
     size: Annotated[int, pydantic.Field(ge=0)]
 
 
-class SizeRefused(horsies.Error, code='SIZE_REFUSED'):
+class SizeRefused(perennial.Error, code='SIZE_REFUSED'):
     size: int
 
     def __post_init__(self) -> None:

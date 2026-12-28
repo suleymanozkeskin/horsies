@@ -1,4 +1,4 @@
-use horsies::CommandApplied;
+use perennial::CommandApplied;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

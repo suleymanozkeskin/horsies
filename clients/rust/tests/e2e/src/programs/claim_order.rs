@@ -16,9 +16,9 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop, SharedAsyncProcesses,
+    Execution, IsolatedProcesses, NoError, PerennialError, Retry, RunStop, SharedAsyncProcesses,
     StartBy, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     WorkflowPolicy,
 };
@@ -63,15 +63,15 @@ pub struct NamedLikeOptions {
     pub end_hooks: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum TryLater {
-    #[horsies(code = "CLAIM_ORDER_TRY_LATER")]
+    #[perennial(code = "CLAIM_ORDER_TRY_LATER")]
     TryLater { key: String },
 }
 
 pub struct HoldSeat;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for HoldSeat {
     const NAME: &'static str = "claim_order_hold";
     type Input = OrderIn;
@@ -91,7 +91,7 @@ impl Task for HoldSeat {
 
 pub struct CompleteAtOnce;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CompleteAtOnce {
     const NAME: &'static str = "claim_order_ordered";
     type Input = OrderIn;
@@ -110,7 +110,7 @@ impl Task for CompleteAtOnce {
 
 pub struct CompleteAtTheRetry;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CompleteAtTheRetry {
     const NAME: &'static str = "claim_order_ordered_retry";
     type Input = OrderIn;
@@ -135,7 +135,7 @@ impl Task for CompleteAtTheRetry {
 
 pub struct GiveTheInputBack;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for GiveTheInputBack {
     const NAME: &'static str = "claim_order_named_like_options";
     type Input = NamedLikeOptions;
@@ -157,7 +157,7 @@ impl Task for GiveTheInputBack {
 
 pub struct CallWithOptions;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for CallWithOptions {
     const NAME: &'static str = "claim_order_call_with_options";
     const VERSION: u16 = 1;

@@ -9,7 +9,7 @@ use crate::workflows::warehouse_transfer::WarehouseTransfer;
 use super::{
     bullet, heading, prepare_database, register_runtime, say, start_workflow, ScenarioResult,
 };
-use horsies::{DurableFunction, Graph};
+use perennial::{DurableFunction, Graph};
 
 pub async fn run() -> ScenarioResult<()> {
     heading("Acme Clothing — maintenance");

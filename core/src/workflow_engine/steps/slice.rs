@@ -269,7 +269,7 @@ impl SliceFacts {
                 "graph shape {shape_id} of workflow run {}",
                 input.begun.workflow_run_id
             );
-            return Err(ContractBreach::row_missing(shape, "horsies_graph_shapes").into());
+            return Err(ContractBreach::row_missing(shape, "perennial_graph_shapes").into());
         };
         let read = read_clock_and_stored_value_limit_in(tx, input.log, input.deadline);
         let (db_now, stored_value_limit) = Box::pin(read).await?;

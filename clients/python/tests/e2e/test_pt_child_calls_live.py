@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e import pt_apps as apps
 from tests.e2e.test_six_programs_live_worker import _running_worker, _wait_for_live_worker
 from tests.flow_support import Num
@@ -23,25 +23,25 @@ async def test_a_call_of_the_client_in_the_start_hook_and_in_a_body_is_refused_a
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
     calls_file = tmp_path / 'calls.log'
-    producer = horsies.AsyncHorsies.create(apps.DEFINITIONS, database=horsies.Database(url=db_url))
+    producer = perennial.AsyncPerennial.create(apps.DEFINITIONS, database=perennial.Database(url=db_url))
     # guarantee: S17
-    assert isinstance(producer, horsies.Ok), producer
+    assert isinstance(producer, perennial.Ok), producer
     async with _running_worker(
-        'tests.e2e.pt_apps:calling_app', db_url, extra_env={'HORSIES_CALLS_FILE': str(calls_file)}
+        'tests.e2e.pt_apps:calling_app', db_url, extra_env={'PERENNIAL_CALLS_FILE': str(calls_file)}
     ):
         async with producer.value as app:
             await _wait_for_live_worker(app)
             sent = await app.send(apps.calls_the_client, Num(n=5))
             # guarantee: C23
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             ended = await app.wait(sent.run, max_wait=timedelta(seconds=30))
-    assert ended == horsies.Completed(5)
+    assert ended == perennial.Completed(5)
     lines = [line.split('|', 3) for line in calls_file.read_text().splitlines()]
     assert [(label, how, kind) for label, how, kind, _ in lines] == [
-        ('hook_send', 'raised', 'HorsiesDefect'),
-        ('body_send', 'raised', 'HorsiesDefect'),
-        ('body_wait', 'raised', 'HorsiesDefect'),
-        ('body_wait_zero_limit', 'raised', 'HorsiesDefect'),
+        ('hook_send', 'raised', 'PerennialDefect'),
+        ('body_send', 'raised', 'PerennialDefect'),
+        ('body_wait', 'raised', 'PerennialDefect'),
+        ('body_wait_zero_limit', 'raised', 'PerennialDefect'),
     ]
     assert [text for *_, text in lines] == [
         f'SEND: {_DEFECT_TEXT}',

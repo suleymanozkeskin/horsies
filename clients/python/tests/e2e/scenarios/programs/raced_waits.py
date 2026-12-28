@@ -20,9 +20,9 @@ from datetime import timedelta
 from enum import Enum
 from typing import Final, Literal, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
@@ -67,9 +67,9 @@ class EndsBy(Enum):
                 return SHORT_WINDOW
 
 
-@horsies.signal('dur03_decided', buffer_limit=1)
+@perennial.signal('dur03_decided', buffer_limit=1)
 @dataclass(frozen=True)
-class Decided(horsies.Signal):
+class Decided(perennial.Signal):
     choice: str
 
 
@@ -77,7 +77,7 @@ class Decided(horsies.Signal):
 class RaceIn:
     label: str
     ends_by: EndsBy
-    unfinished: horsies.Unfinished
+    unfinished: perennial.Unfinished
 
 
 @dataclass(frozen=True)
@@ -86,19 +86,19 @@ class Raced:
 
 
 type RaceAnswer = (
-    horsies.First[Literal['slow'], horsies.sets.StepOutcome[Done, Never]]
-    | horsies.First[Literal['decided'], horsies.SignalReceived[Decided]]
-    | horsies.TimeReached
+    perennial.First[Literal['slow'], perennial.sets.StepOutcome[Done, Never]]
+    | perennial.First[Literal['decided'], perennial.SignalReceived[Decided]]
+    | perennial.TimeReached
 )
 
 
 def _answer_text(answer: RaceAnswer) -> str:
     match answer:
-        case horsies.First('slow', outcome):
+        case perennial.First('slow', outcome):
             return f'SLOW {outcome!r}'
-        case horsies.First('decided', received):
+        case perennial.First('decided', received):
             return f'SIGNAL {received.payload.choice}'
-        case horsies.TimeReached():
+        case perennial.TimeReached():
             return 'TIME'
 
 
@@ -106,24 +106,24 @@ def _never_opened(stage: str, label: str, closed: ledger.GateTimedOut) -> Runtim
     return RuntimeError(f'{stage} {label}: the gate {closed.gate} was never opened')
 
 
-def _stop_request(attempt: horsies.Attempt | horsies.AsyncAttempt) -> horsies.StopRequested:
+def _stop_request(attempt: perennial.Attempt | perennial.AsyncAttempt) -> perennial.StopRequested:
     match attempt.stop_request():
-        case horsies.StopRequested() as request:
+        case perennial.StopRequested() as request:
             return request
-        case horsies.NoStopRequest():
+        case perennial.NoStopRequest():
             raise RuntimeError('the gate answered a stop, and the attempt has no stop request')
 
 
-def _slow_task(mode: Mode, retry: horsies.Retry) -> horsies.Task[Label, Done, Never]:
+def _slow_task(mode: Mode, retry: perennial.Retry) -> perennial.Task[Label, Done, Never]:
     execution = mode.execution
     if mode.blocking:
 
-        @horsies.task('dur03_slow', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-        def slow(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+        @perennial.task('dur03_slow', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+        def slow(attempt: perennial.Attempt, value: Label) -> perennial.TaskResult[Done]:
             facts = facts_of(attempt)
             ledger.record_start(SLOW, value.label, facts)
             match ledger.wait_gate_or_stop(
-                gate_name(SLOW, value.label), lambda: isinstance(attempt.stop_request(), horsies.StopRequested)
+                gate_name(SLOW, value.label), lambda: isinstance(attempt.stop_request(), perennial.StopRequested)
             ):
                 case ledger.GateStopped():
                     request = _stop_request(attempt)
@@ -136,16 +136,16 @@ def _slow_task(mode: Mode, retry: horsies.Retry) -> horsies.Task[Label, Done, Ne
                     raise _never_opened(SLOW, value.label, closed)
                 case None:
                     ledger.apply_effect(SLOW, value.label, facts)
-                    return horsies.Ok(Done(stage=SLOW, label=value.label))
+                    return perennial.Ok(Done(stage=SLOW, label=value.label))
 
         return slow
 
-    @horsies.task('dur03_slow', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry, cancel_grace=WIND_DOWN_GRACE)
-    async def async_slow(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('dur03_slow', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry, cancel_grace=WIND_DOWN_GRACE)
+    async def async_slow(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         facts = facts_of(attempt)
         await ledger.record_start_async(SLOW, value.label, facts)
         match await ledger.wait_gate_or_stop_async(
-            gate_name(SLOW, value.label), lambda: isinstance(attempt.stop_request(), horsies.StopRequested)
+            gate_name(SLOW, value.label), lambda: isinstance(attempt.stop_request(), perennial.StopRequested)
         ):
             case ledger.GateStopped():
                 request = _stop_request(attempt)
@@ -158,68 +158,68 @@ def _slow_task(mode: Mode, retry: horsies.Retry) -> horsies.Task[Label, Done, Ne
                 raise _never_opened(SLOW, value.label, closed)
             case None:
                 await ledger.apply_effect_async(SLOW, value.label, facts)
-                return horsies.Ok(Done(stage=SLOW, label=value.label))
+                return perennial.Ok(Done(stage=SLOW, label=value.label))
 
     return async_slow
 
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    race: horsies.DurableFunction[RaceIn, Raced, Never]
-    slow: horsies.Task[Label, Done, Never]
-    follow: horsies.Task[Label, Done, Never]
+    definitions: perennial.Definitions
+    race: perennial.DurableFunction[RaceIn, Raced, Never]
+    slow: perennial.Task[Label, Done, Never]
+    follow: perennial.Task[Label, Done, Never]
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
-    retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
     slow = _slow_task(mode, retry)
     follow = gated_task('dur03_follow', FOLLOW, mode, retry=retry)
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur03_race', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Decided,)
         )
-        def race(ctx: horsies.WorkflowContext, value: RaceIn) -> horsies.WorkflowResult[Raced]:
+        def race(ctx: perennial.WorkflowContext, value: RaceIn) -> perennial.WorkflowResult[Raced]:
             step = ctx.start_step(slow, Label(label=value.label))
             answer = ctx.wait_first(
-                horsies.Named('slow', step),
-                horsies.Named('decided', Decided.arrival()),
+                perennial.Named('slow', step),
+                perennial.Named('decided', Decided.arrival()),
                 until=value.ends_by.window,
                 unfinished=value.unfinished,
             )
             match ctx.run_step(follow, Label(label=value.label)):
-                case horsies.Completed():
-                    return horsies.Ok(Raced(answer=_answer_text(answer)))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(Raced(answer=_answer_text(answer)))
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'dur03_race', version=1, execution=mode.execution, deadline=WORKFLOW_DEADLINE, signals=(Decided,)
         )
-        async def race(ctx: horsies.AsyncWorkflowContext, value: RaceIn) -> horsies.WorkflowResult[Raced]:
+        async def race(ctx: perennial.AsyncWorkflowContext, value: RaceIn) -> perennial.WorkflowResult[Raced]:
             step = await ctx.start_step(slow, Label(label=value.label))
             answer = await ctx.wait_first(
-                horsies.Named('slow', step),
-                horsies.Named('decided', Decided.arrival()),
+                perennial.Named('slow', step),
+                perennial.Named('decided', Decided.arrival()),
                 until=value.ends_by.window,
                 unfinished=value.unfinished,
             )
             match await ctx.run_step(follow, Label(label=value.label)):
-                case horsies.Completed():
-                    return horsies.Ok(Raced(answer=_answer_text(answer)))
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(Raced(answer=_answer_text(answer)))
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(tasks=(slow, follow), workflows=(race,))
+    definitions = perennial.Definitions(tasks=(slow, follow), workflows=(race,))
     return Program(definitions=definitions, race=race, slow=slow, follow=follow)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

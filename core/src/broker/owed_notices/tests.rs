@@ -20,20 +20,20 @@ const CHANNEL: &str = "owed_notices_test";
 
 /// Owe `$2` notices on the channel `$1`, with the payloads 1 to `$2`.
 const OWE_SERIES_SQL: &str =
-    "SELECT horsies.horsies_owe_notice($1, g::text) FROM generate_series(1, $2) AS g";
+    "SELECT perennial.perennial_owe_notice($1, g::text) FROM generate_series(1, $2) AS g";
 
 /// Owed rows with the ids 1 to `$1`, inserted as earlier writes left them.
 const OUTBOX_SERIES_SQL: &str = "
-    INSERT INTO horsies.horsies_notice_outbox (id, channel, payload)
+    INSERT INTO perennial.perennial_notice_outbox (id, channel, payload)
     SELECT g, 'owed_notices_test', g::text FROM generate_series(1, $1) AS g
 ";
 
 /// The owed rows.
-const OUTBOX_ROWS_SQL: &str = "SELECT count(*) FROM horsies.horsies_notice_outbox";
+const OUTBOX_ROWS_SQL: &str = "SELECT count(*) FROM perennial.perennial_notice_outbox";
 
 /// Holds the outbox against every drain and every owing write.
 const LOCK_OUTBOX_SQL: &str =
-    "BEGIN; LOCK TABLE horsies.horsies_notice_outbox IN ACCESS EXCLUSIVE MODE";
+    "BEGIN; LOCK TABLE perennial.perennial_notice_outbox IN ACCESS EXCLUSIVE MODE";
 
 /// The id of the open transaction, which the statement before gave one.
 const TRANSACTION_ID_SQL: &str = "SELECT pg_current_xact_id()::text::bigint";
@@ -371,7 +371,7 @@ async fn the_close_of_a_handle_stops_the_watch_of_a_caller_transaction() {
 async fn owe_in_open_transaction(caller: &tokio_postgres::Client) -> CallerTransactionId {
     caller
         .batch_execute(&format!(
-            "BEGIN; SELECT horsies.horsies_owe_notice('{CHANNEL}', 'watched')"
+            "BEGIN; SELECT perennial.perennial_owe_notice('{CHANNEL}', 'watched')"
         ))
         .await
         .expect("owe a notice in an open transaction");

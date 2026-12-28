@@ -29,7 +29,7 @@ use super::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::outbox::{
-    call_answer_horsies, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
+    call_answer_perennial, start_in_caller_tx, AppliedCommandOutcome, CallAnswerOutcome,
 };
 use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
@@ -305,13 +305,13 @@ fn faults_the_end(
 }
 
 const WAKE_UP_RECORDS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_wake_ups WHERE workflow_run_id = $1";
 const STEPS: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1";
 const COMPLETED: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1 AND state = 7";
+    "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1 AND state = 7";
 const RUN_HOOK_TASK_RUNS: &str =
-    "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6";
+    "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin = 6";
 
 #[tokio::test]
 async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_begin_of_a_wake_up_begin_it_once() {
@@ -494,7 +494,7 @@ async fn held_start(
 async fn until_the_held_calls_are_free(h: &GraphTestHarness) {
     h.db.client()
         .query(
-            "SELECT command_id FROM horsies.horsies_caller_commands FOR UPDATE",
+            "SELECT command_id FROM perennial.perennial_caller_commands FOR UPDATE",
             &[],
         )
         .await
@@ -521,14 +521,14 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
         assert_eq!(
             count(
                 &h,
-                "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
                 run
             )
             .await,
             1,
             "{fault:?}: one run after the healthy pass {healthy:?}"
         );
-        let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &call)
+        let answer = call_answer_perennial(&h.pool, StatementLog::Off, &database, &call)
             .await
             .expect("the call answer");
         assert_eq!(
@@ -545,7 +545,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
 }
 
 const REPLIES: &str =
-    "SELECT count(*) FROM horsies.horsies_workflow_run_signal_replies WHERE workflow_run_id = $1";
+    "SELECT count(*) FROM perennial.perennial_workflow_run_signal_replies WHERE workflow_run_id = $1";
 
 /// A caller's signal [`ASK`] to `run`; returns the reference of its reply.
 async fn asked(h: &GraphTestHarness, run: Uuid) -> SentSignalRef {
@@ -690,7 +690,7 @@ async fn entry_state(h: &GraphTestHarness, run: Uuid) -> Option<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

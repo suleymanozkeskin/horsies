@@ -1,6 +1,6 @@
 """A caller-transaction call on a connection with no open transaction is refused before anything is written.
 
-A call on a connection in autocommit (psycopg) or outside a transaction block (asyncpg) would commit the horsies write
+A call on a connection in autocommit (psycopg) or outside a transaction block (asyncpg) would commit the Perennial write
 at once, while the answer says that the run exists only if the caller commits. A rollback of the caller could not take
 it back. So the adapter asks the driver for its transaction state and answers `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`.
 """
@@ -15,53 +15,53 @@ import asyncpg  # pyright: ignore[reportMissingTypeStubs] -- asyncpg has no type
 import psycopg
 import pytest
 
-import horsies
-from horsies import sets
-from horsies.core.caller_tx import (
+import perennial
+from perennial import sets
+from perennial.core.caller_tx import (
     TransactionNotOpen,
     TransactionOpen,
     TransactionStateUnknown,
     transaction_state_of,
 )
 
-_QUEUE = horsies.Queue('nt_q', priority=1)
+_QUEUE = perennial.Queue('nt_q', priority=1)
 
 
-@horsies.task(
+@perennial.task(
     'nt_task',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=_QUEUE,
     cancel_grace=timedelta(seconds=1),
     timeout=timedelta(seconds=10),
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(7),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(7),
 )
-async def _task(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+async def _task(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
-_DEFS = horsies.Definitions(tasks=(_task,))
+_DEFS = perennial.Definitions(tasks=(_task,))
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
-    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
-    assert isinstance(created, horsies.Ok), created
+async def _open(db_url: str) -> perennial.TestRuntime:
+    created = await perennial.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
 async def _task_run_count(db_url: str) -> int:
     async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
-        cursor = await conn.execute('SELECT count(*) FROM horsies.horsies_task_runs')
+        cursor = await conn.execute('SELECT count(*) FROM perennial.perennial_task_runs')
         row = await cursor.fetchone()
         assert row is not None
         return int(row[0])
 
 
-def _refused(result: sets.TxSendOutcome[horsies.AnyTaskRunRef]) -> None:
-    assert isinstance(result, horsies.NotSent), result
-    assert isinstance(result.reason, horsies.InvalidCall), result
-    assert result.reason.code is horsies.InvalidCallCode.CALLER_TRANSACTION_NOT_OPEN
+def _refused(result: sets.TxSendOutcome[perennial.AnyTaskRunRef]) -> None:
+    assert isinstance(result, perennial.NotSent), result
+    assert isinstance(result.reason, perennial.InvalidCall), result
+    assert result.reason.code is perennial.InvalidCallCode.CALLER_TRANSACTION_NOT_OPEN
     assert result.reason.field == 'connection'
 
 
@@ -85,7 +85,7 @@ async def test_a_send_on_a_psycopg_connection_in_autocommit_inside_a_transaction
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
             async with conn.transaction():
                 sent = await rt.app.transaction(conn).now.send(_task, 1)
-        assert isinstance(sent, horsies.SentOnCommit), sent
+        assert isinstance(sent, perennial.SentOnCommit), sent
         assert await _task_run_count(db_url) == 1
 
 
@@ -97,7 +97,7 @@ async def test_a_send_on_a_psycopg_connection_without_autocommit_is_sent_on_comm
     async with await _open(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             sent = await rt.app.transaction(conn).now.send(_task, 1)
-            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(sent, perennial.SentOnCommit), sent
             await conn.rollback()
         assert await _task_run_count(db_url) == 0
 
@@ -115,7 +115,7 @@ async def test_a_send_on_an_asyncpg_connection_outside_a_transaction_block_is_re
             assert await _task_run_count(db_url) == 0
             async with conn.transaction():
                 sent = await rt.app.transaction(conn).now.send(_task, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test passes a bare asyncpg connection on purpose; the send refuses it at run time
-            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(sent, perennial.SentOnCommit), sent
         finally:
             await conn.close()
         assert await _task_run_count(db_url) == 1

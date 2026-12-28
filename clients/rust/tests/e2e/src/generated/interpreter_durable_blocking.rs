@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{ChildAtParentEnd, KeyedSent, RunStop};
+use perennial::blocking;
+use perennial::{ChildAtParentEnd, KeyedSent, RunStop};
 use serde_json::{Value, json};
 
 use crate::generated::case_model::{Ending, FinalEnding, Member, Run, Stmt, Work, canonical_run};
@@ -76,7 +76,7 @@ fn send_call_blocking(
                 "replayed".to_owned()
             }
             Ok(KeyedSent::KeyConflict(_)) => "key_conflict".to_owned(),
-            Err(horsies::sets::RecordedKeyedNewRunReason::RunLimitFull(_)) => {
+            Err(perennial::sets::RecordedKeyedNewRunReason::RunLimitFull(_)) => {
                 "run_limit_full".to_owned()
             }
             Err(other) => format!("unmodelled {other:?}"),
@@ -87,7 +87,7 @@ fn send_call_blocking(
                 log_send(sender, work, &sent.run.id().to_string());
                 "sent".to_owned()
             }
-            Err(horsies::sets::RecordedNewRunReason::RunLimitFull(_)) => {
+            Err(perennial::sets::RecordedNewRunReason::RunLimitFull(_)) => {
                 "run_limit_full".to_owned()
             }
             Err(other) => format!("unmodelled {other:?}"),
@@ -95,18 +95,18 @@ fn send_call_blocking(
     }
 }
 
-fn start_call_word_blocking<S: horsies::StartCall>(
+fn start_call_word_blocking<S: perennial::StartCall>(
     ctx: &blocking::WorkflowContext,
     call: S,
-    key: Option<horsies::Once>,
+    key: Option<perennial::Once>,
     sender: &str,
     child_path: &str,
 ) -> String {
     let started = match key {
         Some(key) => match ctx.start_keyed(call, key) {
-            Ok(horsies::KeyedStarted::Started(_)) => Ok("started"),
-            Ok(horsies::KeyedStarted::AlreadyStarted(_)) => Ok("replayed"),
-            Ok(horsies::KeyedStarted::KeyConflict(_)) => Err("key_conflict"),
+            Ok(perennial::KeyedStarted::Started(_)) => Ok("started"),
+            Ok(perennial::KeyedStarted::AlreadyStarted(_)) => Ok("replayed"),
+            Ok(perennial::KeyedStarted::KeyConflict(_)) => Err("key_conflict"),
             Err(_) => Err("unmodelled"),
         },
         None => match ctx.start(call) {

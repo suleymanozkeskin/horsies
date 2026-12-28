@@ -1,4 +1,4 @@
-// `check` lists every default that a definition uses, and `horsies check` prints one line for each. The core gives the
+// `check` lists every default that a definition uses, and `perennial check` prints one line for each. The core gives the
 // list; the three clients print the same line for it: `[DEFAULT] <option> (<subject>): <value>`. The exit statuses of the
 // command are the closed `CheckExitCode` set of the core. Needs the addon; no database is opened.
 
@@ -23,13 +23,13 @@ import {
   Queue,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
-import { loadCheckExits, renderLiveCheckReport } from "../../horsies/src/tools/check-exit.ts";
+} from "../../perennial/src/index.ts";
+import { loadCheckExits, renderLiveCheckReport } from "../../perennial/src/tools/check-exit.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
-const BIN_PATH = path.join(TS_ROOT, "horsies/src/tools/bin.ts");
-const HORSIES_INDEX_URL = path.join(TS_ROOT, "horsies/src/index.ts");
+const BIN_PATH = path.join(TS_ROOT, "perennial/src/tools/bin.ts");
+const PERENNIAL_INDEX_URL = path.join(TS_ROOT, "perennial/src/index.ts");
 
 const ALL_DEFAULTS = [
   { option: "QUEUE", value: "default (priority 50)" },
@@ -273,7 +273,7 @@ describe("live check report carries static findings", () => {
   });
 });
 
-describe("the exit statuses of `horsies check` are the closed set of the core", () => {
+describe("the exit statuses of `perennial check` are the closed set of the core", () => {
   it("each status is the number that the core gives", () => {
     const exits = loadCheckExits();
 
@@ -286,9 +286,9 @@ describe("the exit statuses of `horsies check` are the closed set of the core", 
   });
 });
 
-describe("`horsies check` prints the defaults", () => {
+describe("`perennial check` prints the defaults", () => {
   it("one line for each default after the passed line, and exit 0", () => {
-    const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-defaults-"));
+    const folder = mkdtempSync(path.join(os.tmpdir(), "perennial-check-defaults-"));
 
     try {
       const module = path.join(folder, "defs.ts");
@@ -296,7 +296,7 @@ describe("`horsies check` prints the defaults", () => {
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "plain_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `export const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))] });`,
           "",
@@ -322,9 +322,9 @@ describe("`horsies check` prints the defaults", () => {
   });
 });
 
-describe("`horsies check` of an app says when a lost worker is declared dead and its running work is recovered", () => {
+describe("`perennial check` of an app says when a lost worker is declared dead and its running work is recovered", () => {
   const lastLineOf = (worker: string): string | undefined => {
-    const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-lost-worker-"));
+    const folder = mkdtempSync(path.join(os.tmpdir(), "perennial-check-lost-worker-"));
 
     try {
       const module = path.join(folder, "app.ts");
@@ -332,10 +332,10 @@ describe("`horsies check` of an app says when a lost worker is declared dead and
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, Horsies, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "plain_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))] });`,
-          `const created = Horsies.create(definitions, { database: { url: "postgresql://user@127.0.0.1:1/none" }${worker} });`,
+          `const created = Perennial.create(definitions, { database: { url: "postgresql://user@127.0.0.1:1/none" }${worker} });`,
           `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
           `export const app = created.value;`,
           "",
@@ -364,9 +364,9 @@ describe("`horsies check` of an app says when a lost worker is declared dead and
   });
 });
 
-describe("`horsies check` of an app names a worker that lists schedules and has no scheduler, and `create` takes it", () => {
+describe("`perennial check` of an app names a worker that lists schedules and has no scheduler, and `create` takes it", () => {
   const checked = (scheduler: string) => {
-    const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-scheduler-"));
+    const folder = mkdtempSync(path.join(os.tmpdir(), "perennial-check-scheduler-"));
 
     try {
       const module = path.join(folder, "app.ts");
@@ -374,12 +374,12 @@ describe("`horsies check` of an app names a worker that lists schedules and has 
       writeFileSync(
         module,
         [
-          `import { defineTask, Definitions, Duration, h, Horsies, implement, ok, Schedule, SchedulePattern, ScheduleSet } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineTask, Definitions, Duration, h, Perennial, implement, ok, Schedule, SchedulePattern, ScheduleSet } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const t = defineTask({ name: "ticked", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30) });`,
           `const each = Schedule({ name: "each_second", target: t, input: 1, pattern: SchedulePattern.interval(Duration.seconds(1)), timezone: "UTC", catchUp: 1 });`,
           `const definitions = Definitions({ tasks: [implement(t, async (_attempt, input) => ok(input))], schedules: ScheduleSet({ name: "billing", schedules: [each] }) });`,
           `const worker = { name: "w", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } };`,
-          `const created = Horsies.create(definitions, { database: { url: "postgresql://user@127.0.0.1:1/none" }, worker${scheduler} });`,
+          `const created = Perennial.create(definitions, { database: { url: "postgresql://user@127.0.0.1:1/none" }, worker${scheduler} });`,
           `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
           `export const app = created.value;`,
           "",
@@ -410,15 +410,15 @@ describe("`horsies check` of an app names a worker that lists schedules and has 
   });
 });
 
-describe("`horsies check` prints the place of a problem", () => {
+describe("`perennial check` prints the place of a problem", () => {
   it("the file, the line and the column of the definition that the module declares", () => {
-    const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-place-"));
+    const folder = mkdtempSync(path.join(os.tmpdir(), "perennial-check-place-"));
 
     try {
       writeFileSync(
         path.join(folder, "defs.ts"),
         [
-          `import { defineError, defineTask, Definitions, Duration, h, implement, ok, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `import { defineError, defineTask, Definitions, Duration, h, implement, ok, Retry } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
           `const CardDeclined = defineError("CARD_DECLINED");`,
           "const charge = defineTask({",
           `  name: "charge", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30),`,

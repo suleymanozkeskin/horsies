@@ -114,7 +114,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::AppDatabaseRelayListenNotDelivered,
     RefusalCode::ListenerSubscriptionLimitReached,
     RefusalCode::DatabaseDataCorrupted,
-    RefusalCode::AppDatabaseIsHorsiesDatabase,
+    RefusalCode::AppDatabaseIsEngineDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
     RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::DatabaseAuthorizationSpecificationInvalid,

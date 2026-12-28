@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_postgres::error::{DbError, Severity};
 
-const LOG_TARGET: &str = "horsies.db";
+const LOG_TARGET: &str = "perennial.db";
 
 /// The PostgreSQL function that waits for synchronous replication at
 /// commit. Each of its warnings means that the wait ended before a standby

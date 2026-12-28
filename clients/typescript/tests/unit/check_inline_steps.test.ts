@@ -1,13 +1,13 @@
 // The inline steps of a durable body in the check. An inline step runs in the seat of the wake-up, so the check refuses a
 // task that such a seat cannot run: an isolated task, a task with a run limit, a task that publishes a value, and a
 // timeout that the wake-up cannot give. The serializer hands the tasks of `ctx.runInlineStep` to the core. The answers
-// of `check` and `Horsies.create` need the addon of this tree (HORSIES_NATIVE_ADDON_PATH). No database is opened.
+// of `check` and `Perennial.create` need the addon of this tree (PERENNIAL_NATIVE_ADDON_PATH). No database is opened.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
-import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
+import { parseWithAcorn } from "../../perennial/src/check/acorn_parser.ts";
+import { serializeDefinitions } from "../../perennial/src/engine/serialize.ts";
 import {
   check,
   defineDatabaseStepTask,
@@ -17,12 +17,12 @@ import {
   defineTask,
   Duration,
   h,
-  Horsies,
+  Perennial,
   ignore,
   implement,
   ok,
   RunLimit,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const COMMON = { input: h.int(), output: h.int(), timeout: Duration.seconds(5) } as const;
 const ONE_OPEN = RunLimit("inline_one_open", { initialMaxOpen: 1, whenFull: "REFUSE" });
@@ -125,8 +125,8 @@ function problemsOf(definitions: Definitions): readonly (readonly [string, strin
 
 /** The code and the subject of each problem of an app with a worker whose wake-ups last at most 60 seconds. */
 function problemsOfAnApp(definitions: Definitions): readonly (readonly [string, string])[] {
-  const created = Horsies.create(definitions, {
-    database: { url: "postgresql://user@127.0.0.1:55433/horsies_never_opened" },
+  const created = Perennial.create(definitions, {
+    database: { url: "postgresql://user@127.0.0.1:55433/perennial_never_opened" },
     worker: {
       name: "w",
       sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5), databaseStepConnections: 1 },

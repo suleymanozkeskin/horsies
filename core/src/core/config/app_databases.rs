@@ -5,13 +5,13 @@
 //!   `[a-z][a-z0-9_]*`: the PostgreSQL identifier limit, because a database
 //!   that holds its own outbox names its objects by the entry name.
 //! - An app declares at most [`MAX_APP_DATABASES`] entries.
-//! - [`AppDatabaseLocation::SameAsHorsiesDatabase`] means the caller's
-//!   transaction runs on the horsies database itself: a new run
+//! - [`AppDatabaseLocation::SameAsEngineDatabase`] means the caller's
+//!   transaction runs on the Perennial database itself: a new run
 //!   with no key (a send, a start, a batch of each, a rerun) is written inline,
-//!   and every other call is held in `horsies_caller_commands`.
+//!   and every other call is held in `perennial_caller_commands`.
 //! - [`AppDatabaseLocation::Separate`] means the caller's transaction runs on a
 //!   separate application PostgreSQL database holding its own
-//!   `horsies_app_outbox` table in its declared schema, drained by the worker
+//!   `perennial_app_outbox` table in its declared schema, drained by the worker
 //!   relay as its relay wake says ([`SeparateAppDatabase`]).
 //!
 //! The parser of the manifest builds [`AppDatabases`]; later code trusts it.
@@ -21,7 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 use crate::manifest::DatabaseUrl;
 use crate::manifest_schema::{ItemType, ManifestValue, ValueType};
 
@@ -110,21 +110,21 @@ impl fmt::Display for AppDatabaseName {
 /// are never written to logs or error displays.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum AppDatabaseLocation {
-    /// The app's tables and the horsies tables are in one database: unkeyed
+    /// The app's tables and the Perennial tables are in one database: unkeyed
     /// sends/batches run inline and keyed sends/batches are held in
-    /// `horsies_caller_commands`.
-    SameAsHorsiesDatabase,
+    /// `perennial_caller_commands`.
+    SameAsEngineDatabase,
     /// The app's tables live in a separate PostgreSQL database that holds its
-    /// own `horsies_app_outbox` table in its declared schema; every
-    /// caller-transaction call writes an outbox row relayed to horsies after
+    /// own `perennial_app_outbox` table in its declared schema; every
+    /// caller-transaction call writes an outbox row relayed to Perennial after
     /// commit.
     Separate(SeparateAppDatabase),
 }
 
 impl AppDatabaseLocation {
-    /// Whether this entry shares the horsies database.
-    pub const fn is_same_as_horsies_database(&self) -> bool {
-        matches!(self, Self::SameAsHorsiesDatabase)
+    /// Whether this entry shares the Perennial database.
+    pub const fn is_same_as_engine_database(&self) -> bool {
+        matches!(self, Self::SameAsEngineDatabase)
     }
 
     /// Whether this entry is a separate application database with its own outbox.
@@ -135,7 +135,7 @@ impl AppDatabaseLocation {
     /// The declaration when this entry is [`Self::Separate`].
     pub fn separate(&self) -> Option<&SeparateAppDatabase> {
         match self {
-            Self::SameAsHorsiesDatabase => None,
+            Self::SameAsEngineDatabase => None,
             Self::Separate(declared) => Some(declared),
         }
     }
@@ -194,16 +194,16 @@ pub enum AppDatabasesRefused {
 }
 
 impl AppDatabasesRefused {
-    /// The catalog code of the refusal: `HRS-235`
-    /// ([`HorsiesErrorCode::ConfigInvalidAppDatabases`]) for every rule. A
+    /// The catalog code of the refusal: `CONFIG_INVALID_APP_DATABASES`
+    /// ([`EngineErrorCode::ConfigInvalidAppDatabases`]) for every rule. A
     /// client refuses an app config with this code. Pure.
-    pub(crate) fn code(&self) -> HorsiesErrorCode {
+    pub(crate) fn code(&self) -> EngineErrorCode {
         match self {
             Self::Name { .. }
             | Self::TooMany { .. }
             | Self::Duplicate { .. }
             | Self::EmptyDatabaseUrl { .. }
-            | Self::EmptySessionUrl { .. } => HorsiesErrorCode::ConfigInvalidAppDatabases,
+            | Self::EmptySessionUrl { .. } => EngineErrorCode::ConfigInvalidAppDatabases,
         }
     }
 }
@@ -212,7 +212,7 @@ impl AppDatabasesRefused {
 /// each name once. Empty when the app declares none. Frozen.
 ///
 /// The JSON form is the manifest form ([`AppDatabasesManifest`]): a map from
-/// the entry name to its entry, `{"core": {"kind": "SAME_AS_HORSIES_DATABASE"}}`.
+/// the entry name to its entry, `{"core": {"kind": "SAME_AS_ENGINE_DATABASE"}}`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "AppDatabasesManifest", into = "AppDatabasesManifest")]
 pub struct AppDatabases {
@@ -255,7 +255,7 @@ impl AppDatabases {
 
     /// The declared database `name`. Hidden from the docs: a client
     /// resolves a name through its own handle and its own type
-    /// (`Horsies::app_database` in Rust).
+    /// (`Perennial::app_database` in Rust).
     ///
     /// Errors: [`AppDatabaseNotDeclared`] when the app declares no entry of
     /// that name (also for a text that is not a name).
@@ -300,8 +300,8 @@ impl AppDatabases {
                 .iter()
                 .map(|(name, location)| {
                     let entry = match location {
-                        AppDatabaseLocation::SameAsHorsiesDatabase => {
-                            AppDatabaseManifest::SameAsHorsiesDatabase
+                        AppDatabaseLocation::SameAsEngineDatabase => {
+                            AppDatabaseManifest::SameAsEngineDatabase
                         }
                         AppDatabaseLocation::Separate(declared) => AppDatabaseManifest::Separate {
                             database_url: DatabaseUrl::new(declared.database_url().to_owned()),
@@ -318,13 +318,13 @@ impl AppDatabases {
 
 /// The manifest form of one app database entry.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum AppDatabaseManifest {
-    /// The app's tables are in the horsies database.
+    /// The app's tables are in the Perennial database.
     #[serde(deserialize_with = "crate::core::config::no_member_after_the_tag")]
-    SameAsHorsiesDatabase,
+    SameAsEngineDatabase,
     /// The app's tables live in a separate PostgreSQL database with its own
     /// outbox table in `schema`, relayed as `relay_wake` says.
     Separate {
@@ -338,9 +338,7 @@ impl AppDatabaseManifest {
     /// The location of the entry. Pure.
     fn location(&self) -> AppDatabaseLocation {
         match self {
-            AppDatabaseManifest::SameAsHorsiesDatabase => {
-                AppDatabaseLocation::SameAsHorsiesDatabase
-            }
+            AppDatabaseManifest::SameAsEngineDatabase => AppDatabaseLocation::SameAsEngineDatabase,
             AppDatabaseManifest::Separate {
                 database_url,
                 schema,
@@ -487,10 +485,10 @@ mod tests {
     #[test]
     fn a_declared_name_resolves_and_any_other_text_is_not_declared() {
         let databases =
-            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsEngineDatabase)]).unwrap();
         let core = databases.declared("core").expect("declared");
         assert_eq!(core.name().as_str(), "core");
-        assert_eq!(core.location(), &AppDatabaseLocation::SameAsHorsiesDatabase);
+        assert_eq!(core.location(), &AppDatabaseLocation::SameAsEngineDatabase);
         for text in ["billing", "Core", ""] {
             assert_eq!(
                 databases.declared(text),
@@ -514,7 +512,7 @@ mod tests {
             .collect();
         let too_many = names
             .iter()
-            .map(|name| (name.as_str(), AppDatabaseLocation::SameAsHorsiesDatabase));
+            .map(|name| (name.as_str(), AppDatabaseLocation::SameAsEngineDatabase));
         assert_eq!(
             AppDatabases::new(too_many),
             Err(AppDatabasesRefused::TooMany {
@@ -523,15 +521,15 @@ mod tests {
         );
         let at_bound = names[..MAX_APP_DATABASES]
             .iter()
-            .map(|name| (name.as_str(), AppDatabaseLocation::SameAsHorsiesDatabase));
+            .map(|name| (name.as_str(), AppDatabaseLocation::SameAsEngineDatabase));
         assert_eq!(
             AppDatabases::new(at_bound).unwrap().entries().count(),
             MAX_APP_DATABASES
         );
         assert_eq!(
             AppDatabases::new([
-                ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
-                ("Bad", AppDatabaseLocation::SameAsHorsiesDatabase),
+                ("core", AppDatabaseLocation::SameAsEngineDatabase),
+                ("Bad", AppDatabaseLocation::SameAsEngineDatabase),
             ]),
             Err(AppDatabasesRefused::Name {
                 position: 1,
@@ -540,14 +538,14 @@ mod tests {
         );
         assert_eq!(
             AppDatabases::new([
-                ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
-                ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
+                ("core", AppDatabaseLocation::SameAsEngineDatabase),
+                ("core", AppDatabaseLocation::SameAsEngineDatabase),
             ]),
             Err(AppDatabasesRefused::Duplicate { position: 1 })
         );
     }
 
-    /// Every refusal of a set of app databases has the code `HRS-235`.
+    /// Every refusal of a set of app databases has the code `CONFIG_INVALID_APP_DATABASES`.
     #[test]
     fn every_refusal_has_the_app_databases_config_code() {
         for refused in [
@@ -560,7 +558,11 @@ mod tests {
                 cause: AppDatabaseNameRefused::FirstNotLowercaseLetter,
             },
         ] {
-            assert_eq!(refused.code().to_string(), "HRS-235", "{refused}");
+            assert_eq!(
+                refused.code().to_string(),
+                "CONFIG_INVALID_APP_DATABASES",
+                "{refused}"
+            );
         }
     }
 
@@ -577,7 +579,7 @@ mod tests {
     fn separate_app_database_round_trips_masks_credentials_and_refuses_empty_url() {
         let secret_url = "postgresql://app_user:super_secret_pw@127.0.0.1:55433/orders";
         let databases = AppDatabases::new([
-            ("core", AppDatabaseLocation::SameAsHorsiesDatabase),
+            ("core", AppDatabaseLocation::SameAsEngineDatabase),
             (
                 "orders",
                 separate(secret_url, RelayWake::ListenOnDatabaseUrl),
@@ -587,7 +589,7 @@ mod tests {
 
         let orders = databases.declared("orders").expect("declared");
         assert!(orders.location().is_separate());
-        assert!(!orders.location().is_same_as_horsies_database());
+        assert!(!orders.location().is_same_as_engine_database());
         assert_eq!(
             orders
                 .location()
@@ -691,15 +693,15 @@ mod tests {
     #[test]
     fn the_manifest_form_round_trips_and_its_parser_applies_the_rules() {
         let databases =
-            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsEngineDatabase)]).unwrap();
         let text = serde_json::to_string(&databases.manifest()).unwrap();
-        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#);
+        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_ENGINE_DATABASE"}}"#);
         let parsed: AppDatabasesManifest = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed.app_databases(), databases);
         let empty: AppDatabasesManifest = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.app_databases(), AppDatabases::none());
         assert!(serde_json::from_str::<AppDatabasesManifest>(
-            r#"{"Core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#
+            r#"{"Core":{"kind":"SAME_AS_ENGINE_DATABASE"}}"#
         )
         .is_err());
         assert!(
@@ -713,9 +715,9 @@ mod tests {
     #[test]
     fn a_declared_set_has_the_json_form_of_the_manifest() {
         let databases =
-            AppDatabases::new([("core", AppDatabaseLocation::SameAsHorsiesDatabase)]).unwrap();
+            AppDatabases::new([("core", AppDatabaseLocation::SameAsEngineDatabase)]).unwrap();
         let text = serde_json::to_string(&databases).unwrap();
-        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#);
+        assert_eq!(text, r#"{"core":{"kind":"SAME_AS_ENGINE_DATABASE"}}"#);
         assert_eq!(
             serde_json::from_str::<AppDatabases>(&text).unwrap(),
             databases
@@ -725,7 +727,7 @@ mod tests {
             AppDatabases::none()
         );
         assert!(serde_json::from_str::<AppDatabases>(
-            r#"{"Core":{"kind":"SAME_AS_HORSIES_DATABASE"}}"#
+            r#"{"Core":{"kind":"SAME_AS_ENGINE_DATABASE"}}"#
         )
         .is_err());
     }

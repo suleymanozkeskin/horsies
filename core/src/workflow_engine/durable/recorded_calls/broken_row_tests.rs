@@ -39,9 +39,9 @@ async fn a_recorded_command_whose_id_names_another_command_stops_the_wake_up_wit
         Box::pin(async move {
             change_one_row(
                 &client,
-                "INSERT INTO horsies.horsies_operator_commands \
+                "INSERT INTO perennial.perennial_operator_commands \
                      (command_id, subject_id, applied_at, kind, answer, operator_reason) \
-                 VALUES ($1, $2, horsies.horsies_now(), 1, 1, 'another command')",
+                 VALUES ($1, $2, perennial.perennial_now(), 1, 1, 'another command')",
                 &[&ctx.recorded_command_id(1), &another],
             )
             .await;

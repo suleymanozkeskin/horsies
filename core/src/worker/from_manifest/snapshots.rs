@@ -1,5 +1,5 @@
 //! The worker state snapshots: a service loop that writes one row of
-//! `horsies_worker_states` at each snapshot interval, with the seats, the
+//! `perennial_worker_states` at each snapshot interval, with the seats, the
 //! child processes, the held work and the state of the metrics endpoint, and
 //! gives the same values to the snapshot gauges of the worker.
 //!

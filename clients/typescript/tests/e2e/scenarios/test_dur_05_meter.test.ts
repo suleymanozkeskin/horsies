@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -81,7 +81,7 @@ function endedRun(found: unknown, subject: string): H.TaskRunId {
 
 /** Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step. */
 async function segmentFullRun(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   name: string,
 ): Promise<H.DurableRunRef<GreedyIn, GreedyOut, never>> {
@@ -383,9 +383,9 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           assert.ok(firstAttempt !== undefined && firstAttempt.kind === "ENDED", JSON.stringify(firstInlineAttempts));
 
           if (firstAttempt !== undefined && firstAttempt.kind === "ENDED") {
-            assert.equal(firstAttempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstAttempt));
+            assert.equal(firstAttempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(firstAttempt));
 
-            if (firstAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+            if (firstAttempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
               assert.equal(firstAttempt.end.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(firstAttempt));
               assert.equal(firstAttempt.end.endedBy, "RECOVERY", JSON.stringify(firstAttempt));
             }

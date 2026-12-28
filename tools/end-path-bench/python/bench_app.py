@@ -20,7 +20,7 @@ to ``$BENCH_OUT/child-<pid>.jsonl``:
 
 The ticker runs on the event loop in a shared async child, and on its own
 thread in the other children (there it measures how long the GIL is held).
-A slice is one piece of ``horsies.core.pieces`` (``in_turns`` / ``at_once``):
+A slice is one piece of ``perennial.core.pieces`` (``in_turns`` / ``at_once``):
 the bench wraps those functions in the child; the product keeps no record of
 it.
 
@@ -52,9 +52,9 @@ from typing import Annotated, Any, Final, Literal, Never, cast
 
 from pydantic import BaseModel, Field
 
-from horsies import (
+from perennial import (
     AsyncAttempt,
-    AsyncHorsies,
+    AsyncPerennial,
     Attempt,
     ChildProcessIncidentEvent,
     ChildProcessStart,
@@ -320,10 +320,10 @@ def window_writer(probe: Probe) -> None:
 
 
 def wrap_slices(probe: Probe) -> None:
-    """Time each piece of ``horsies.core.pieces`` driven by ``compile`` for
+    """Time each piece of ``perennial.core.pieces`` driven by ``compile`` for
     task end encoding (``returned is not None``)."""
-    from horsies.core import compile as compile_mod
-    from horsies.core import pieces as pieces_mod
+    from perennial.core import compile as compile_mod
+    from perennial.core import pieces as pieces_mod
 
     tell_progress: Callable[[Any], None] = pieces_mod._tell_progress  # pyright: ignore[reportPrivateUsage]
 
@@ -606,9 +606,9 @@ def worker_settings(mode: str) -> Worker:
             )
 
 
-def build_app(mode: str, *, with_worker: bool) -> AsyncHorsies:
-    logging.getLogger('horsies').setLevel(logging.INFO)
-    created = AsyncHorsies.create(
+def build_app(mode: str, *, with_worker: bool) -> AsyncPerennial:
+    logging.getLogger('perennial').setLevel(logging.INFO)
+    created = AsyncPerennial.create(
         definitions_for(mode),
         database=Database(url=database_url()),
         worker=worker_settings(mode) if with_worker else None,
@@ -618,7 +618,7 @@ def build_app(mode: str, *, with_worker: bool) -> AsyncHorsies:
         case Ok(value=app):
             return app
         case Err(error=invalid):
-            raise RuntimeError(f'AsyncHorsies.create refused: {invalid}')
+            raise RuntimeError(f'AsyncPerennial.create refused: {invalid}')
 
 
 def append_event(line: dict[str, Any]) -> None:
@@ -626,7 +626,7 @@ def append_event(line: dict[str, Any]) -> None:
         out.write(json.dumps(line) + '\n')
 
 
-def install_notice_handler(app: AsyncHorsies) -> None:
+def install_notice_handler(app: AsyncPerennial) -> None:
     def on_notice(event: FeedEvent) -> None:
         match event:
             case TaskRunEndedEvent(run_id=run_id, end=end, cause=cause):
@@ -704,7 +704,7 @@ async def install_schema() -> int:
     """Installs the schema of an empty database: spawns a worker process so it
     installs the migration chain on serve, waits for registration, then drains
     it cleanly."""
-    with tempfile.TemporaryDirectory(prefix='horsies-bench-install-') as install_out:
+    with tempfile.TemporaryDirectory(prefix='perennial-bench-install-') as install_out:
         env = {**os.environ, 'BENCH_OUT': install_out, 'BENCH_VALUES': '[]'}
         proc = subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), 'worker', '--profile', MODE],

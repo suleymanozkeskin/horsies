@@ -25,18 +25,18 @@ waits for the run to end, up to a maximum wait, and gives the end of the run:
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, Reason, TaskRunRef, WaitAnswer, WaitError, sets::TaskRunEndReason};
+use perennial::{Client, Reason, TaskRunRef, WaitAnswer, WaitError, sets::TaskRunEndReason};
 
 pub async fn wait_for_receipt(
     app: &Client,
-    run: &TaskRunRef<String, (), horsies::NoError>,
+    run: &TaskRunRef<String, (), perennial::NoError>,
 ) -> String {
     match app.wait(run, Duration::from_secs(10)).await {
         Ok(WaitAnswer::Completed(())) => "done".to_owned(),
         Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
         Err(WaitError::Failed(_)) => "task failed".to_owned(),
         Err(WaitError::NotCompleted(failure)) => match failure.reason {
-            TaskRunEndReason::BuiltInFailure(failed) => format!("horsies ended it: {}", failed.code()),
+            TaskRunEndReason::BuiltInFailure(failed) => format!("perennial ended it: {}", failed.code()),
             TaskRunEndReason::FailedOutcomeReturned(returned) => {
                 format!("returned a failed outcome: {}", returned.code())
             }
@@ -67,9 +67,9 @@ A task run is `TaskRunState::Open(TaskRunOpen { code })` with code `Waiting`, `W
 
 <!-- rust-check: skip partial -- reads the state and the attempts of a task run -->
 ```rust
-use horsies::{AttemptFacts, Client, TaskRunRef};
+use perennial::{AttemptFacts, Client, TaskRunRef};
 
-pub async fn print_state_and_attempts(app: &Client, run: &TaskRunRef<String, (), horsies::NoError>) -> Result<(), String> {
+pub async fn print_state_and_attempts(app: &Client, run: &TaskRunRef<String, (), perennial::NoError>) -> Result<(), String> {
     let state = app.state(run).await.map_err(|reason| reason.to_string())?;
     println!("{} {}", state.task_name, state.state);
     let attempts: Vec<AttemptFacts> = app.attempts(run).await.map_err(|reason| reason.to_string())?;
@@ -91,11 +91,11 @@ That are not the end of a run:
 
 A pause never ends a wait. `Duration::ZERO` reads the current answer once.
 
-A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that horsies stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
+A `max_wait` can be the time left until a deadline (`deadline.saturating_duration_since(Instant::now())`): the client rounds a part below one microsecond up. A length that Perennial stores (a timeout, a delay, a key window) is a whole number of microseconds, else the call is refused with `DURATION_NOT_WHOLE_MICROSECONDS`.
 
 ## Read Reasons
 
-A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/horsies/tasks/errors/).
+A read returns `Result<answer, reason>`; `?` passes a failure on and never an answer. A wait returns `WaitAnswer` and `WaitError`. A reason has `code()`, `retry()`, `subject()` and optional `detail()`; import the `Reason` trait to call them. The closed code sets and the meaning of each code are on [Errors Reference](/perennial/tasks/errors/).
 
 A read of a run that is not held gives a reason whose code is `RUN_NOT_FOUND`. A run that has not ended answers `StillOpen` on a wait or stays open in a state read. A stored value that does not read as the requested type gives a `DeployError` whose code is `RUN_VALUE_UNREADABLE`; a stored custom error code that the requested error type does not name gives `RUN_ERROR_CODE_UNKNOWN`.
 
@@ -114,14 +114,14 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Reads and waits:** `state`, `input`, `attempts`, `steps`, `history`, `published`, `wait`, `wait_change`, `wait_published`, `wait_output` (and `ctx.state`, `ctx.published`, wait helpers in durable bodies)
 - **Signal and end request:** `signal`, `request_end` (on the client and on `ctx`)
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
-- **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction` as `tx.now().rerun` and `tx.after_commit().rerun_keyed`, and in an app outbox via `transaction_in` as calls of `tx.after_commit()`, where the relay locates the run by id and keeps the workflow form from the ref's type)
+- **Rerun:** `rerun`, `rerun_keyed` (on the client, on the Perennial database in `transaction` as `tx.now().rerun` and `tx.after_commit().rerun_keyed`, and in an app outbox via `transaction_in` as calls of `tx.after_commit()`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait, a rerun, a signal or a command by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run, and nothing changes.
 
 Inside a durable body, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing.
 
 ```rust
-use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};
+use perennial::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};
 
 async fn use_id_only_refs(client: &Client, task_id: TaskRunId, workflow_id: WorkflowRunId) {
     let task_ref = TaskRunRef::of_id(task_id);

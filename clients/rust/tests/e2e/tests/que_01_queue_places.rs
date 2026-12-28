@@ -1,25 +1,25 @@
 //! Scenario QUE-01, the places of a capped queue and the queue of a wake-up: a claimed run, a stopping run and an open
 //! wake-up each keep a place of their queue, and a wake-up waits on the queue that its function declares.
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BatchSendOutcome, CancelScope, Client, CommandOutcome, RunEndKind,
     SignalOutcome, TaskRunOpenCode, TaskRunState, WakeUpEndCode,
     sets::{BatchSendReason, BatchSendTransient},
 };
-use horsies_e2e::harness::{Scenario, WorkerRef, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{describe_run, last_wake_up_suspended};
-use horsies_e2e::invariants::{self, attempt_end_time, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers;
-use horsies_e2e::mod_helpers::{attempts_of_run, send_task, wait_completed};
-use horsies_e2e::programs::queue_places::{
+use perennial_e2e::harness::{Scenario, WorkerRef, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{describe_run, last_wake_up_suspended};
+use perennial_e2e::invariants::{self, attempt_end_time, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers;
+use perennial_e2e::mod_helpers::{attempts_of_run, send_task, wait_completed};
+use perennial_e2e::programs::queue_places::{
     self as program, CAP, GO, Go, PlaceRunRef, PlaceTaskRef, Placed, STAY_AWAKE_GATE, WaitQueue,
     awake_step_keys, hold_gate,
 };
-use horsies_e2e::sch_helpers::pass_database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::sch_helpers::pass_database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 

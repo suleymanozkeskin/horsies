@@ -1,7 +1,7 @@
 // A user's switch statements over the kinds of a send outcome. Each line that ends with an `expect` comment gets the
 // report of that rule and message id; no other line gets a report (tests/typescript-7-project.test.ts).
 
-import type { SendOutcome } from "horsies/sets";
+import type { SendOutcome } from "perennial-engine/sets";
 
 /** A switch that misses the kinds of `SendOutcome` other than `SENT` and `NOT_SENT`. */
 export function sentOf(outcome: SendOutcome): boolean {
@@ -11,7 +11,7 @@ export function sentOf(outcome: SendOutcome): boolean {
     case "NOT_SENT":
       return false;
     default:
-      return false; // expect: horsies/no-default-value-on-closed-union defaultReturnsValue
+      return false; // expect: perennial/no-default-value-on-closed-union defaultReturnsValue
   }
 }
 

@@ -27,7 +27,7 @@ PUBLIC_SCHEMA_NAME: Final = 'public'
 _WALFILE_RE: Final = re.compile(r'^[0-9A-Fa-f]{24}$')
 _LSN_RE: Final = re.compile(r'^([0-9A-Fa-f]+)/([0-9A-Fa-f]+)$')
 
-# Redesigned workers publish a monotonic beat counter in horsies_workers; an advisory
+# Redesigned workers publish a monotonic beat counter in perennial_workers; an advisory
 # liveness lock is retired. The lock_held field of the compatibility row means the worker
 # row is live (neither dead nor stopped), and generation is its monotonic beat_count.
 _WORKER_LIVENESS_SQL: Final = """
@@ -35,7 +35,7 @@ SELECT
     w.worker_id::text,
     w.beat_count,
     (w.dead_at IS NULL AND w.stopped_at IS NULL) AS lock_held
-FROM horsies.horsies_workers w
+FROM perennial.perennial_workers w
 ORDER BY w.worker_id
 """
 
@@ -69,7 +69,7 @@ class SyncReplicationSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class WorkerLivenessRow:
-    """Observed ``horsies_worker_liveness`` row and current advisory lock grant."""
+    """Observed ``perennial_worker_liveness`` row and current advisory lock grant."""
 
     worker_id: str
     generation: int
@@ -482,7 +482,7 @@ def promote_standby(
 
 
 def fetch_worker_liveness_rows(db_url: str) -> tuple[WorkerLivenessRow, ...]:
-    """Query ``horsies_worker_liveness`` and granted advisory locks on ``db_url``."""
+    """Query ``perennial_worker_liveness`` and granted advisory locks on ``db_url``."""
     with psycopg.connect(db_url, connect_timeout=DB_CONNECT_TIMEOUT_S, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(_WORKER_LIVENESS_SQL)
@@ -552,7 +552,7 @@ def has_non_heartbeat_sync_rep_waiters(db_url: str) -> bool:
                 "WHERE datname = current_database() "
                 "  AND pid <> pg_backend_pid() "
                 "  AND wait_event = 'SyncRep' "
-                "  AND COALESCE(query, '') NOT LIKE '%horsies_workers%'",
+                "  AND COALESCE(query, '') NOT LIKE '%perennial_workers%'",
             )
             row = cur.fetchone()
     return parse_active_query_count(row) > 0

@@ -117,11 +117,12 @@ async fn the_repeat_of_a_committed_batch_whose_replayed_key_is_swept_answers_out
     );
 
     let key = earlier.once.as_ref().expect("the key").key_digest;
-    let swept = sql::query("DELETE FROM horsies.horsies_idempotency_keys WHERE key_digest = $1")
-        .bind(key)
-        .execute(&fx.pool)
-        .await
-        .expect("sweep the key row");
+    let swept =
+        sql::query("DELETE FROM perennial.perennial_idempotency_keys WHERE key_digest = $1")
+            .bind(key)
+            .execute(&fx.pool)
+            .await
+            .expect("sweep the key row");
     assert_eq!(swept.rows_affected(), 1);
     let repeated =
         repeat_task_send_batch(&fx.core, LOG, NO_DRAIN, &batch, RepeatWrite::Allowed).await;
@@ -152,15 +153,16 @@ fn starts_of(items: Vec<WorkflowStartItem>) -> PreparedWorkflowStartBatch {
 }
 
 async fn end_workflow_run(h: &GraphTestHarness, run: Uuid, class: i16) {
-    let status: String =
-        h.db.client()
-            .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
-                &[&run, &class],
-            )
-            .await
-            .expect("end the workflow run")
-            .get(0);
+    let status: String = h
+        .db
+        .client()
+        .query_one(
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
+            &[&run, &class],
+        )
+        .await
+        .expect("end the workflow run")
+        .get(0);
     assert_eq!(status, "ENDED");
 }
 
@@ -227,7 +229,7 @@ async fn the_repeat_of_a_committed_start_batch_whose_replayed_key_is_swept_answe
     let swept =
         h.db.client()
             .execute(
-                "DELETE FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+                "DELETE FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
                 &[&key],
             )
             .await

@@ -6,7 +6,7 @@ related: [../changelog, ../configuration/broker-config, ../configuration/broker-
 tags: [migration, 0.8.0, breaking-changes, database-url, native-extension, schema, liveness-lock, fork]
 ---
 
-0.8.0 runs the Python client on a core that is written in Rust, with a new baseline schema. The core does not upgrade a 0.7 database. Drain the 0.7 deployment, then start 0.8.0 on a new database. This page lists each change that a 0.7.x deployment must make. The full list of changes is in the [Changelog](/horsies/changelog/).
+0.8.0 runs the Python client on a core that is written in Rust, with a new baseline schema. The core does not upgrade a 0.7 database. Drain the 0.7 deployment, then start 0.8.0 on a new database. This page lists each change that a 0.7.x deployment must make. The full list of changes is in the [Changelog](/perennial/changelog/).
 
 ## Upgrade order
 
@@ -57,7 +57,7 @@ A URL that names a driver fails when `PostgresConfig` is built. It raises `Confi
 
 Change the URL where the deployment keeps it: in the code, in an environment variable or in a secret store. `horsies web --database-url` and `--session-database-url` take the same schemes.
 
-The URL of your own SQLAlchemy engine does not change. An engine that you give to [`rerun_task`](/horsies/operations/send-in-your-transaction/#the-calls) still names its driver, for example `postgresql+psycopg://`. Only the two URLs of `PostgresConfig` change.
+The URL of your own SQLAlchemy engine does not change. An engine that you give to [`rerun_task`](/perennial/operations/send-in-your-transaction/#the-calls) still names its driver, for example `postgresql+psycopg://`. Only the two URLs of `PostgresConfig` change.
 
 ## Connection settings that the core reads
 
@@ -75,7 +75,7 @@ The core does not use libpq. It reads only these settings: the URL and its suppo
 | A libpq environment variable that horsies does not support, for example `PGSERVICE`, `PGTZ` or `PGGSSENCMODE` | Refused | Unset it |
 | `PGPASSFILE`, when neither the URL nor `PGPASSWORD` gives the password | Refused | Unset it. horsies reads only `~/.pgpass` |
 
-The core refuses these settings when it opens its first pool, not when the config is built. A send then returns `TaskSendEnqueueFailed`, and `horsies worker` does not start. Run `horsies check <app> --live` in the environment of each process. It reports a refused setting as `HRS-203` (`broker connectivity check failed`), with the cause in a note. See [Connection URL Format](/horsies/configuration/broker-config/#the-url).
+The core refuses these settings when it opens its first pool, not when the config is built. A send then returns `TaskSendEnqueueFailed`, and `horsies worker` does not start. Run `horsies check <app> --live` in the environment of each process. It reports a refused setting as `HRS-203` (`broker connectivity check failed`), with the cause in a note. See [Connection URL Format](/perennial/configuration/broker-config/#the-url).
 
 ## The native extension
 
@@ -94,7 +94,7 @@ The core installs a new baseline schema. It does not upgrade a 0.7 database, and
 - A 0.7 process refuses a 0.8.0 database: `database schema v1000 is newer than this build supports (v61)`.
 - The 0.8.0 web UI shows a 0.7 database as `SchemaState.ZERO_X`.
 
-Nothing moves from the 0.7 database. Tasks in flight, workflows, task history, schedule state and idempotency key reservations stay there. See [Schema Creation](/horsies/internals/database-schema/#schema-creation).
+Nothing moves from the 0.7 database. Tasks in flight, workflows, task history, schedule state and idempotency key reservations stay there. See [Schema Creation](/perennial/internals/database-schema/#schema-creation).
 
 1. Create a new PostgreSQL database for 0.8.0.
 2. Stop the 0.7 producers and `horsies scheduler`, so that no new task enters the 0.7 database.
@@ -243,7 +243,7 @@ To fix it, restart the process. The core does not start again in the same proces
 | `TaskSendPayload.args_json`, `kwargs_json` and `enqueue_sha` | Removed. `TaskSendPayload.input_json` holds the keyword arguments as one JSON object, or `None` for none | Read `input_json` |
 | `PostgresBroker.enqueue()` and `enqueue_async()` with `args_json`, `kwargs_json` and `enqueue_sha` | `input_json` replaces the three. `sent_at` and `send_kind` are required. An `input_json` that is not a JSON object or null, or that repeats a key, gets `INVALID_INPUT` | Give `input_json`, `sent_at` and `send_kind`. Import `SendKind` from `horsies`: `SendKind.FIRST` for the first send of a task id, `SendKind.REPEAT` for a resend |
 | `RerunInputUnavailable.reference_locator` | Removed. `task_id` and `disposition` stay | Remove the read |
-| `LeafTaskInfo` and `WorkflowRunDetail` of `horsies.monitoring` | A required field `trace_id: str \| None`: the trace id of the span that sent the task or started the run, or `None`. See [The Spans](/horsies/observability/tracing/#the-spans) | Pass `trace_id` where your code builds one of these models, for example a test fake |
+| `LeafTaskInfo` and `WorkflowRunDetail` of `horsies.monitoring` | A required field `trace_id: str \| None`: the trace id of the span that sent the task or started the run, or `None`. See [The Spans](/perennial/observability/tracing/#the-spans) | Pass `trace_id` where your code builds one of these models, for example a test fake |
 | `horsies.core.utils.fingerprint.enqueue_fingerprint` | Removed | Remove the call |
 | `get_stale_tasks(stale_threshold_minutes)` with any value | An `int` from 0 to 525,600, else `INVALID_INPUT`. `get_stale_tasks` and `get_expired_tasks` return at most 10,000 rows | Give a value in the range |
 | `loads_json('')` and `loads_json(None)` in `horsies.core.codec.json_io` read as `null` | `loads_json` refuses an empty text with `EmptyJsonTextError`, and takes no `None`. It refuses an object that repeats a key | Check for `None` before the call |
@@ -278,7 +278,7 @@ To fix it, restart the process. The core does not start again in the same proces
 | `PayloadPolicy.warn_bytes`, `reject_bytes` | At most 18,446,744,073,709,551,615. Both count bytes of the UTF-8 text, not characters | `ValidationError` |
 | `RetryPolicy.max_delay_seconds` | Below 2<sup>64</sup>. A larger value is accepted when the config is built, and each send of the task gets `VALIDATION_FAILED` | `VALIDATION_FAILED` at the send |
 
-See [Refusals](/horsies/configuration/broker-config/#what-create-refuses).
+See [Refusals](/perennial/configuration/broker-config/#what-create-refuses).
 
 ## Web API clients
 
@@ -295,7 +295,7 @@ See [Refusals](/horsies/configuration/broker-config/#what-create-refuses).
 
 ## The worker liveness lock
 
-Each `horsies worker` process holds a session advisory lock on one connection of its own to the session URL (`session_database_url`, else `database_url`). It takes the lock before its first claim, and holds it until its stop ends. The lock has no setting of its own. See [Worker Liveness Lock](/horsies/workers/heartbeats-recovery/#the-watchdog).
+Each `horsies worker` process holds a session advisory lock on one connection of its own to the session URL (`session_database_url`, else `database_url`). It takes the lock before its first claim, and holds it until its stop ends. The lock has no setting of its own. See [Worker Liveness Lock](/perennial/workers/heartbeats-recovery/#the-watchdog).
 
 ### Connections
 
@@ -305,21 +305,21 @@ Each `horsies worker` process holds a session advisory lock on one connection of
 - When `session_database_url` differs from `database_url`, the count also holds a session pool on the session URL, with the size of the pool of the worker process.
 - `horsies check <app> --live`, `HRS-219` and the boot log count the lock as `liveness lock 1`. Run the live check against the new database.
 
-See [Connections](/horsies/configuration/broker-connections/#the-connections-of-horsies).
+See [Connections](/perennial/configuration/broker-connections/#the-connections-of-perennial).
 
 ### Exit code 79
 
-With `auto_fail_stale_running=True` (the default), a worker that holds a task and whose lock is not held for 60 seconds kills each child that holds a task. Then it exits with code 79, with no drain. Configure the supervisor to restart the worker after code 79. See [Worker Exits With Code 79](/horsies/workers/heartbeats-recovery/#the-watchdog).
+With `auto_fail_stale_running=True` (the default), a worker that holds a task and whose lock is not held for 60 seconds kills each child that holds a task. Then it exits with code 79, with no drain. Configure the supervisor to restart the worker after code 79. See [Worker Exits With Code 79](/perennial/workers/heartbeats-recovery/#the-watchdog).
 
 ### Recovery of an ended worker
 
 When a worker process ends, the server releases its lock. The reaper of a live worker recovers the CLAIMED and RUNNING tasks of the ended worker when two of its passes, at least 75 seconds apart, find the lock free. At the default `check_interval_ms` of 30 seconds, this is 1.5 to 2 minutes after the worker ended. 0.7 waited for `running_stale_threshold_ms` (default 300 seconds) after the last runner heartbeat of a RUNNING task, and for `claimed_stale_threshold_ms` for a CLAIMED task.
 
-When the server does not see the session end, for example after a power loss of the worker host, the heartbeat thresholds apply. See [Recovery Time After a Worker Stops](/horsies/workers/heartbeats-recovery/#the-reaper).
+When the server does not see the session end, for example after a power loss of the worker host, the heartbeat thresholds apply. See [Recovery Time After a Worker Stops](/perennial/workers/heartbeats-recovery/#the-reaper).
 
 ## After the upgrade
 
-The changes in behaviour that need no change of code are in the Changed and Fixed lists of 0.8.0 in the [Changelog](/horsies/changelog/). Examples:
+The changes in behaviour that need no change of code are in the Changed and Fixed lists of 0.8.0 in the [Changelog](/perennial/changelog/). Examples:
 
 - The times of the `horsies.monitoring` reads and of the web API are in UTC.
 - The scheduler takes its time from the database clock.

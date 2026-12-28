@@ -18,7 +18,7 @@ The task below reads the world, not only its input. A rerun with the same input 
 ```ts title="tasks.ts"
 import { existsSync } from "node:fs";
 
-import { defineError, defineTask, Definitions, Duration, err, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineError, defineTask, Definitions, Duration, err, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 export const SourceNotReady = defineError("SOURCE_NOT_READY");
 
@@ -45,10 +45,10 @@ export const definitions = Definitions({
 `app.ts`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "rerun-worker",
@@ -70,18 +70,18 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { Client } from "pg";
 
 import { definitions, importFile } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
 }
 const app = created.value;
 const maxWait = { maxWait: Duration.seconds(20) };
-const path = join(tmpdir(), `horsies-docs-import-${process.pid}.csv`);
+const path = join(tmpdir(), `perennial-docs-import-${process.pid}.csv`);
 
 try {
   // The file does not exist: the run ends with the declared error.
@@ -159,7 +159,7 @@ rerun in a transaction: COMMITTED RERUN_ON_COMMIT
 
 ## Rerun in Your Transaction
 
-`tx.now.rerun(source, { reason })` of a `CallerTransaction` is written with the transaction (`RERUN_ON_COMMIT`). `tx.afterCommit.rerunKeyed` is held (`RERUN_HELD`). See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/) for both forms and the outcome of the transaction.
+`tx.now.rerun(source, { reason })` of a `CallerTransaction` is written with the transaction (`RERUN_ON_COMMIT`). `tx.afterCommit.rerunKeyed` is held (`RERUN_HELD`). See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/) for both forms and the outcome of the transaction.
 
 ## Things to Avoid
 

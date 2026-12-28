@@ -1,4 +1,4 @@
-"""Outside report generator client for keyed_send. Declared, not implemented. No horsies name."""
+"""Outside report generator client for keyed_send. Declared, not implemented. No Perennial name."""
 
 from dataclasses import dataclass
 from typing import Protocol

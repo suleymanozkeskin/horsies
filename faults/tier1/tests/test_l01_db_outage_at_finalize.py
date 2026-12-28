@@ -15,13 +15,13 @@ under ``task-end-survives-outage`` so no cell colors another:
   packet drop on ``worker-pg`` and ``worker-session-pg`` for ``ISOLATED`` (30s = 20s child
   ``FINALIZING_MARKER_END`` + 10s parent held-end window); proves both ``fault_worker`` and
   ``fault_worker_session`` backends remain open in ``pg_stat_activity`` right before restore
-  (distinguishing blackhole from refuse) and ``horsies_finalize_held_ends >= 1`` during the outage.
+  (distinguishing blackhole from refuse) and ``perennial_finalize_held_ends >= 1`` during the outage.
 - ``L1-pause`` (``task-end-survives-outage/pause``): ``docker pause postgres`` (frozen server,
   live TCP sockets) for ``ISOLATED`` (30s = 20s child ``FINALIZING_MARKER_END`` + 10s parent
   held-end window); proves finalize survival only (statement-deadline enforcement is verified
   separately), with two closed-result database protocol probes
   (``PostgresProbeResult.NO_ANSWER_WITHIN_TIMEOUT``) taken after returning markers and before
-  unpause, and ``horsies_finalize_held_ends >= 1`` during the pause.
+  unpause, and ``perennial_finalize_held_ends >= 1`` during the pause.
 - ``L1-modes`` (``task-end-survives-outage/modes``): active ``refuse`` (2s control, 5s past
   old 3.5s span) across ``SHARED_ASYNC``, ``SHARED_THREAD``, and a simultaneous 64-row
   ``SHARED_ASYNC`` batch end.
@@ -38,7 +38,7 @@ Clock model and public-data window proof (every mode):
 - Every sub-case requires from public data:
   1. ``attempt.started_at < pg_fault_start_epoch`` (same DB clock) and
      ``attempt.started_at < t_outage_start_wall + DB_CLOCK_SKEW_S``;
-  2. public worker ``/metrics`` gauge ``horsies_finalize_held_ends >= 1`` during the outage;
+  2. public worker ``/metrics`` gauge ``perennial_finalize_held_ends >= 1`` during the outage;
   3. per-task PostgreSQL ``completed_at >= t_outage_end_wall - DB_CLOCK_SKEW_S`` (missed
      window -> ``INCONCLUSIVE``) and flush after restore ``<= db_flush_upper_bound_s``;
   4. per-task stored result equality against the expected ``l1_ok:...`` value via public
@@ -234,13 +234,13 @@ L1_LOCK_LIVEZ_COVERAGE_RATIO: Final = 0.5
 L1_LOCK_MIN_LIVEZ_SAMPLES_FLOOR: Final = 2
 L1_LOCK_METRICS_READY_TIMEOUT_S: Final = 5.0
 L1_LOCK_METRICS_READY_POLL_S: Final = 0.2
-# SQL function names of worker end-write and finalizing-marker statements on horsies_tasks
+# SQL function names of worker end-write and finalizing-marker statements on perennial_tasks
 # (pinned against core/src/ in faults/tier1/tests_unit/test_rubric_and_invariants.py).
 L1_LOCK_END_WRITE_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
-    'horsies_complete_tasks_fused',
-    'horsies_complete_task_fused',
+    'perennial_complete_tasks_fused',
+    'perennial_complete_task_fused',
 )
-L1_LOCK_MARKER_WRITE_SQL_FRAGMENT: Final = 'horsies_mark_finalizing'
+L1_LOCK_MARKER_WRITE_SQL_FRAGMENT: Final = 'perennial_mark_finalizing'
 L1_LOCK_WAIT_SQL_FRAGMENTS: Final[tuple[str, ...]] = (
     *L1_LOCK_END_WRITE_SQL_FRAGMENTS,
     L1_LOCK_MARKER_WRITE_SQL_FRAGMENT,
@@ -493,7 +493,7 @@ async def _wait_worker_backends_zero(
 
 
 async def _sample_held_ends_once(metrics_client: WorkerMetricsClient) -> int | None:
-    """Scrape public ``/metrics`` once and return ``horsies_finalize_held_ends`` or ``None``."""
+    """Scrape public ``/metrics`` once and return ``perennial_finalize_held_ends`` or ``None``."""
     try:
         text = await asyncio.to_thread(metrics_client.get_metrics_text)
     except Exception:
@@ -1897,11 +1897,11 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
     """Fault Row L1-lock (``task-end-survives-outage/lock``): table lock at finalize.
 
     Holds an ACCESS EXCLUSIVE lock on the redesigned end-path tables
-    (``horsies.horsies_attempt_queue`` and ``horsies.horsies_task_run_ends``)
+    (``perennial.perennial_attempt_queue`` and ``perennial.perennial_task_run_ends``)
     while task bodies finish across ISOLATED, SHARED_ASYNC, SHARED_THREAD and
     a 64-row SHARED_ASYNC batch. Proves the worker holds the ends
-    (``horsies_end_path_held_ends >= 1``) without abandoning the span
-    (``horsies_end_path_span_ended_total`` stays unchanged), then flushes
+    (``perennial_end_path_held_ends >= 1``) without abandoning the span
+    (``perennial_end_path_span_ended_total`` stays unchanged), then flushes
     every result once with one attempt per task after the lock is released.
     """
     started = time.monotonic()
@@ -1922,7 +1922,7 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
     )
     total_tasks = sum(count for _case, _task, count in case_specs)
     fault_label = (
-        'LOCK TABLE horsies.horsies_attempt_queue, horsies.horsies_task_run_ends '
+        'LOCK TABLE perennial.perennial_attempt_queue, perennial.perennial_task_run_ends '
         f'IN ACCESS EXCLUSIVE MODE for {hold_s:g}s at task finalize across ISOLATED, '
         'SHARED_ASYNC, SHARED_THREAD and a 64-row SHARED_ASYNC batch'
     )
@@ -2015,18 +2015,18 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
                         pid_row = cur.fetchone()
                         locker_pid = int(pid_row[0]) if pid_row is not None else 0
                         cur.execute(f'SET LOCAL lock_timeout = {L1_LOCK_ACQUIRE_TIMEOUT_MS}')
-                        cur.execute('LOCK TABLE horsies.horsies_attempt_queue IN ACCESS EXCLUSIVE MODE')
-                        cur.execute('LOCK TABLE horsies.horsies_task_run_ends IN ACCESS EXCLUSIVE MODE')
+                        cur.execute('LOCK TABLE perennial.perennial_attempt_queue IN ACCESS EXCLUSIVE MODE')
+                        cur.execute('LOCK TABLE perennial.perennial_task_run_ends IN ACCESS EXCLUSIVE MODE')
                     lock_granted_initial = (
                         has_granted_table_lock(
                             fault_env.direct_db_url,
-                            table_name='horsies.horsies_attempt_queue',
+                            table_name='perennial.perennial_attempt_queue',
                             pid=locker_pid,
                             lock_mode='AccessExclusiveLock',
                         )
                         and has_granted_table_lock(
                             fault_env.direct_db_url,
-                            table_name='horsies.horsies_task_run_ends',
+                            table_name='perennial.perennial_task_run_ends',
                             pid=locker_pid,
                             lock_mode='AccessExclusiveLock',
                         )
@@ -2075,13 +2075,13 @@ async def test_l01_lock_past_span_at_finalize(fault_env: FaultEnv) -> None:
                     lock_still_held_before_unlock = (
                         has_granted_table_lock(
                             fault_env.direct_db_url,
-                            table_name='horsies.horsies_attempt_queue',
+                            table_name='perennial.perennial_attempt_queue',
                             pid=locker_pid,
                             lock_mode='AccessExclusiveLock',
                         )
                         and has_granted_table_lock(
                             fault_env.direct_db_url,
-                            table_name='horsies.horsies_task_run_ends',
+                            table_name='perennial.perennial_task_run_ends',
                             pid=locker_pid,
                             lock_mode='AccessExclusiveLock',
                         )

@@ -1,4 +1,4 @@
--- test suite: horsies_end_task_run_batch ends one direct step attempt that asks for no retry in an early branch, and
+-- test suite: perennial_end_task_run_batch ends one direct step attempt that asks for no retry in an early branch, and
 -- a batch of more than one item in the statements of a batch. The suite gives the same item to both, and compares
 -- what each one answered and wrote. Run in a database with the baseline, one period retention class whose leaves
 -- hold an id of now, and one task name; then read the lines with `SELECT line FROM dep.lines()`. The text has no
@@ -13,11 +13,11 @@
 --   1. the answer row, or the SQLSTATE and the message of the error;
 --   2. the end row (every column but the id and the transaction id);
 --   3. the feed events of the id (every byte but the id);
---   4. the notices owed with the id as payload, and the notices owed on horsies_waiting_runs by the call;
+--   4. the notices owed with the id as payload, and the notices owed on perennial_waiting_runs by the call;
 --   5. the change notices of the id.
 -- A case with no time of the caller reads the clock in each call, so its end times are left out of 1, 2, 3 and 5,
 -- and the suite checks that each end is not before its begin.
--- DIRECTEND: one line for a case. `queue_reads_alone` tells whether the call ALONE scanned horsies_attempt_queue
+-- DIRECTEND: one line for a case. `queue_reads_alone` tells whether the call ALONE scanned perennial_attempt_queue
 -- (`none` or `some`), and `queue_reads_in_a_batch` tells it for the call IN A BATCH: an item that the early branch
 -- ends reads no queue entry, and the statements of a batch read the queue.
 -- DIRECTENDAGAIN: for a case that wrote an end, both calls are sent again with the same facts. The answers are
@@ -41,23 +41,23 @@ CREATE TABLE dep.place (
     task_name_id integer NOT NULL,
     error_code text NOT NULL
 );
-INSERT INTO horsies.horsies_error_codes (error_code_id, code)
-SELECT coalesce(max(ec.error_code_id), 0) + 1, 'DIRECT_END_PROOF_FAILED' FROM horsies.horsies_error_codes ec;
+INSERT INTO perennial.perennial_error_codes (error_code_id, code)
+SELECT coalesce(max(ec.error_code_id), 0) + 1, 'DIRECT_END_PROOF_FAILED' FROM perennial.perennial_error_codes ec;
 INSERT INTO dep.place
 SELECT
     (
         SELECT rc.retention_class_id
-        FROM horsies.horsies_retention_classes rc
+        FROM perennial.perennial_retention_classes rc
         WHERE rc.kind = 1
           AND to_regclass(
-                  'horsies.' || horsies.horsies_task_fact_leaf_name(
-                      'horsies_task_run_ends', rc.retention_class_id, dep.id_at(horsies.horsies_clock_timestamp())
+                  'perennial.' || perennial.perennial_task_fact_leaf_name(
+                      'perennial_task_run_ends', rc.retention_class_id, dep.id_at(perennial.perennial_clock_timestamp())
                   )
               ) IS NOT NULL
         ORDER BY rc.retention_class_id
         LIMIT 1
     ),
-    (SELECT tn.task_name_id FROM horsies.horsies_task_names tn ORDER BY tn.task_name_id LIMIT 1),
+    (SELECT tn.task_name_id FROM perennial.perennial_task_names tn ORDER BY tn.task_name_id LIMIT 1),
     'DIRECT_END_PROOF_FAILED';
 
 CREATE TABLE dep.cases (
@@ -137,7 +137,7 @@ BEGIN
                ORDER BY array_position(p_ids, e.task_run_id)
            )
     INTO v_answers
-    FROM horsies.horsies_end_task_run_batch(
+    FROM perennial.perennial_end_task_run_batch(
         p_task_run_ids => p_ids,
         p_retention_class_ids => array_fill(v_place.retention_class_id, ARRAY[v_n]),
         p_ended_bys => array_fill(p_case.ended_by, ARRAY[v_n]),
@@ -188,7 +188,7 @@ DECLARE
     v_event bytea;
     v_events text[] := '{}';
 BEGIN
-    FOR v_group IN SELECT f.events, f.event_count FROM horsies.horsies_feed_pending f ORDER BY f.xact_id, f.seq LOOP
+    FOR v_group IN SELECT f.events, f.event_count FROM perennial.perennial_feed_pending f ORDER BY f.xact_id, f.seq LOOP
         v_at := 1;
         FOR i IN 1..v_group.event_count LOOP
             -- the head is 54 bytes; then the length of the data, the data, the length of the reason, the reason
@@ -220,13 +220,13 @@ CREATE FUNCTION dep.seen(p_id uuid, p_without_times boolean) RETURNS jsonb
         'end', (
             SELECT to_jsonb(e) - 'task_run_id' - 'xact_id'
                    - CASE WHEN p_without_times THEN 'ended_at' ELSE '' END
-            FROM horsies.horsies_task_run_ends e
+            FROM perennial.perennial_task_run_ends e
             WHERE e.task_run_id = p_id AND e.retention_class_id = (SELECT p.retention_class_id FROM dep.place p)
         ),
         'events', dep.events_of(p_id, p_without_times),
         'notices', (
             SELECT coalesce(jsonb_agg(o.channel ORDER BY o.id), '[]'::jsonb)
-            FROM horsies.horsies_notice_outbox o
+            FROM perennial.perennial_notice_outbox o
             WHERE o.payload = p_id::text
         ),
         'change_notices', (
@@ -237,7 +237,7 @@ CREATE FUNCTION dep.seen(p_id uuid, p_without_times boolean) RETURNS jsonb
                 ),
                 '[]'::jsonb
             )
-            FROM horsies.horsies_run_change_notices n
+            FROM perennial.perennial_run_change_notices n
             WHERE n.target_id = p_id
         )
     )
@@ -248,13 +248,13 @@ CREATE FUNCTION dep.queue_reads() RETURNS bigint
     LANGUAGE sql VOLATILE AS $$
     SELECT coalesce(sum(coalesce(s.seq_scan, 0) + coalesce(s.idx_scan, 0)), 0)::bigint
     FROM pg_stat_xact_all_tables s
-    WHERE s.schemaname = 'horsies' AND s.relname LIKE 'horsies\_attempt\_queue%'
+    WHERE s.schemaname = 'perennial' AND s.relname LIKE 'perennial\_attempt\_queue%'
 $$;
 
--- The notices owed on horsies_waiting_runs.
+-- The notices owed on perennial_waiting_runs.
 CREATE FUNCTION dep.waiting_run_notices() RETURNS bigint
     LANGUAGE sql VOLATILE AS $$
-    SELECT count(*) FROM horsies.horsies_notice_outbox o WHERE o.channel = 'horsies_waiting_runs'
+    SELECT count(*) FROM perennial.perennial_notice_outbox o WHERE o.channel = 'perennial_waiting_runs'
 $$;
 
 -- The first word of the answer of an item: its write status, or ERROR_ with the SQLSTATE.
@@ -281,7 +281,7 @@ CREATE FUNCTION dep.run_case(p_name text) RETURNS SETOF text
 DECLARE
     v_case dep.cases;
     v_class smallint;
-    v_at timestamptz := date_trunc('milliseconds', horsies.horsies_clock_timestamp());
+    v_at timestamptz := date_trunc('milliseconds', perennial.perennial_clock_timestamp());
     v_alone uuid;
     v_first uuid;
     v_second uuid;
@@ -304,7 +304,7 @@ BEGIN
     v_without_times := v_case.caller_time_lag IS NULL;
     IF v_case.superseded THEN
         -- a retry ended the attempt of the call before: the claim and the worker are the ones of dep.end_call
-        INSERT INTO horsies.horsies_task_run_superseded_attempts (
+        INSERT INTO perennial.perennial_task_run_superseded_attempts (
             task_run_id, claimed_at, began_at, ended_at, retry_due_at, claim_generation, worker_id, error_code_id,
             exit_value, attempt, claims, ended_how, exit_kind, ended_by, retention_class_id, error_message,
             error_data
@@ -313,10 +313,10 @@ BEGIN
                5, 7, ec.error_code_id, NULL, v_case.attempt, 1, 19, NULL, 1, v_class, NULL, NULL
         FROM unnest(ARRAY[v_alone, v_first, v_second]) AS ids(id)
         CROSS JOIN dep.place p
-        JOIN horsies.horsies_error_codes ec ON ec.code = p.error_code;
+        JOIN perennial.perennial_error_codes ec ON ec.code = p.error_code;
     END IF;
     IF v_case.waiter THEN
-        INSERT INTO horsies.horsies_run_change_waiters (
+        INSERT INTO perennial.perennial_run_change_waiters (
             target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, seen_publish_count,
             waiter_retention_class_id, target_kind, fact_kind
         )
@@ -338,7 +338,7 @@ BEGIN
     v_seen_in_a_batch := dep.seen(v_first, v_without_times);
     SELECT coalesce(bool_and(e.began_at IS NULL OR e.began_at <= e.ended_at), true)
     INTO v_ends_after_begin
-    FROM horsies.horsies_task_run_ends e
+    FROM perennial.perennial_task_run_ends e
     WHERE e.task_run_id IN (v_alone, v_first) AND e.retention_class_id = v_class;
 
     RETURN NEXT format(
@@ -376,7 +376,7 @@ BEGIN
         dep.word_of(v_call_alone, 0),
         dep.answer_of(v_call_alone, 0, v_without_times) = dep.answer_of(v_call_in_a_batch, 0, v_without_times),
         (v_call_alone -> 'answers' -> 0 ->> 'ended_at')::timestamptz = (
-            SELECT e.ended_at FROM horsies.horsies_task_run_ends e
+            SELECT e.ended_at FROM perennial.perennial_task_run_ends e
             WHERE e.task_run_id = v_alone AND e.retention_class_id = v_class
         ),
         dep.seen(v_alone, v_without_times) = v_seen_alone

@@ -1,24 +1,24 @@
-//! The smallest horsies app: one task, one worker, and a demo that sends the
+//! The smallest Perennial app: one task, one worker, and a demo that sends the
 //! task and reads its result.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example quick_start -- worker
-//! cargo run -p horsies-examples --example quick_start -- demo
+//! cargo run -p perennial-examples --example quick_start -- worker
+//! cargo run -p perennial-examples --example quick_start -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Definitions, Execution, NoError, SendOutcome, Task, TaskSpec,
     WaitAnswer, WaitError,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 
 /// The task `greet`: its input is the name.
 pub struct Greet;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Greet {
     const NAME: &'static str = "greet";
     type Input = String;

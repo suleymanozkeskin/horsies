@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -40,7 +40,7 @@ const END_OF: Record<string, readonly [H.CancelCause, H.StateChangeCause]> = {
 };
 
 async function startWorkflow(
-  app: H.Horsies,
+  app: H.Perennial,
   workflow: H.DurableFunctionDefinition<any, any, any>,
   input: unknown,
 ): Promise<any> {
@@ -52,7 +52,7 @@ async function startWorkflow(
 }
 
 async function childrenOf(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   job: string,
   root: invariants.AnyWorkflowRunRef,

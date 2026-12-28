@@ -7,7 +7,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     EndHook, Execution, IsolatedProcesses, NoError, RunEndHookInput, RunStop, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Signal, StepError, Task, TaskSpec, Worker,
@@ -28,7 +28,7 @@ pub const ISOLATED_PROCESSES: u32 = 2;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 4;
 pub const GATE: &str = "ending_poison";
 /// A worker with this variable set to `1` runs the fixed build: the inline step returns and kills nothing.
-pub const FIX_VARIABLE: &str = "HORSIES_E2E_ENDING_POISON_FIX";
+pub const FIX_VARIABLE: &str = "PERENNIAL_E2E_ENDING_POISON_FIX";
 pub const LABEL: &str = "ending";
 
 pub const ENDING_NOTE: Signal<EndingNote, Infallible> = Signal::new("ver02_ending_note", 1);
@@ -55,7 +55,7 @@ macro_rules! async_program {
 
             pub struct PoisonStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for PoisonStep {
                 const NAME: &'static str = "ver02_ending_poison_step";
                 type Input = Label;
@@ -82,7 +82,7 @@ macro_rules! async_program {
 
             pub struct Hook;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Hook {
                 const NAME: &'static str = "ver02_ending_hook";
                 type Input = RunEndHookInput<Label, Done, NoError>;
@@ -106,7 +106,7 @@ macro_rules! async_program {
 
             pub struct EndingPoison;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for EndingPoison {
                 const NAME: &'static str = "ver02_ending_poison";
                 const VERSION: u16 = 1;
@@ -193,9 +193,9 @@ pub fn poison_call(mode: Mode, input: Label) -> DurableFunctionCall<Label, Done,
     }
 }
 
-pub type HookRef = horsies::TaskRunRef<RunEndHookInput<Label, Done, NoError>, Done, NoError>;
+pub type HookRef = perennial::TaskRunRef<RunEndHookInput<Label, Done, NoError>, Done, NoError>;
 
 /// The ref of a run of the end hook, on any seat kind: the name and the types are the same.
-pub fn hook_ref(id: horsies::TaskRunId) -> HookRef {
+pub fn hook_ref(id: perennial::TaskRunId) -> HookRef {
     isolated::Hook::ref_of(id)
 }

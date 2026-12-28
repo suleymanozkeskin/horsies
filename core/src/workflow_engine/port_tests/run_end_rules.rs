@@ -220,8 +220,8 @@ async fn the_entry_of_a_retry_names_the_step_of_its_task_run() {
         h.db.client()
             .query_one(
                 "SELECT q.attempt, q.step_seq, t.step_seq \
-             FROM horsies.horsies_attempt_queue q \
-             JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+             FROM perennial.perennial_attempt_queue q \
+             JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
              WHERE q.task_run_id = $1",
                 &[&running.claimed.task_run_id],
             )
@@ -404,8 +404,8 @@ async fn a_resume_that_comes_while_a_wake_up_with_a_timer_ends_is_taken_at_once(
     let wait_seconds: f64 =
         h.db.client()
             .query_one(
-                "SELECT extract(epoch FROM due_at - horsies.horsies_now())::float8 \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT extract(epoch FROM due_at - perennial.perennial_now())::float8 \
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -1115,8 +1115,8 @@ async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
     let client = crate::test_support::connect(h.db.url()).await;
     let due: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_wake_up_queue \
-             WHERE workflow_run_id = $1 AND state = 1 AND due_at <= horsies.horsies_now()",
+            "SELECT count(*) FROM perennial.perennial_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1 AND due_at <= perennial.perennial_now()",
             &[&run],
         )
         .await

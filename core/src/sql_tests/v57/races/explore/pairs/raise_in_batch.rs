@@ -128,11 +128,11 @@ impl Pair for RaiseInBatch {
             let rows = observer
                 .query(
                     "SELECT q.state, \
-                            EXISTS (SELECT 1 FROM horsies.horsies_run_limit_places p \
+                            EXISTS (SELECT 1 FROM perennial.perennial_run_limit_places p \
                                     WHERE p.holder_id = q.task_run_id) AS holds, \
-                            EXISTS (SELECT 1 FROM horsies.horsies_run_limit_waiters w \
+                            EXISTS (SELECT 1 FROM perennial.perennial_run_limit_waiters w \
                                     WHERE w.subject_id = q.task_run_id) AS waits \
-                     FROM horsies.horsies_attempt_queue q WHERE q.task_run_id <> $1",
+                     FROM perennial.perennial_attempt_queue q WHERE q.task_run_id <> $1",
                     &[&self.holder],
                 )
                 .await

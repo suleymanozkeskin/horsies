@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BuiltInCode, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, IsolatedProcesses, NoError, Reason, Retry,
@@ -157,7 +157,7 @@ macro_rules! async_program {
 
             pub struct HeldStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for HeldStep {
                 const NAME: &'static str = "mod02_held_step";
                 type Input = Hold;
@@ -176,7 +176,7 @@ macro_rules! async_program {
 
             pub struct HeldInline;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for HeldInline {
                 const NAME: &'static str = "mod02_held_inline";
                 type Input = Hold;
@@ -195,7 +195,7 @@ macro_rules! async_program {
 
             pub struct Quick;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Quick {
                 const NAME: &'static str = "mod02_quick";
                 type Input = Hold;
@@ -214,7 +214,7 @@ macro_rules! async_program {
 
             pub struct Culprit;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Culprit {
                 const NAME: &'static str = "mod02_culprit";
                 type Input = Spoil;
@@ -241,7 +241,7 @@ macro_rules! async_program {
 
             pub struct Watch;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Watch {
                 const NAME: &'static str = "mod02_watch";
                 const VERSION: u16 = 1;
@@ -308,7 +308,7 @@ pub mod shared_thread {
 
     pub struct HeldStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for HeldStep {
         const NAME: &'static str = "mod02_held_step";
         type Input = Hold;
@@ -327,7 +327,7 @@ pub mod shared_thread {
 
     pub struct HeldInline;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for HeldInline {
         const NAME: &'static str = "mod02_held_inline";
         type Input = Hold;
@@ -346,7 +346,7 @@ pub mod shared_thread {
 
     pub struct Quick;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Quick {
         const NAME: &'static str = "mod02_quick";
         type Input = Hold;
@@ -365,7 +365,7 @@ pub mod shared_thread {
 
     pub struct Culprit;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Culprit {
         const NAME: &'static str = "mod02_culprit";
         type Input = Spoil;
@@ -389,7 +389,7 @@ pub mod shared_thread {
 
     pub struct Watch;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Watch {
         const NAME: &'static str = "mod02_watch";
         const VERSION: u16 = 1;
@@ -507,14 +507,14 @@ pub type WatchRef = DurableRunRef<Hold, Watched, NoError>;
 pub type HeldStepRef = TaskRunRef<Hold, Held, NoError>;
 pub type CulpritRef = TaskRunRef<Spoil, Spoiled, NoError>;
 
-pub fn watch_ref(id: horsies::WorkflowRunId) -> WatchRef {
+pub fn watch_ref(id: perennial::WorkflowRunId) -> WatchRef {
     shared_async::Watch::ref_of(id)
 }
 
-pub fn held_step_ref(id: horsies::TaskRunId) -> HeldStepRef {
+pub fn held_step_ref(id: perennial::TaskRunId) -> HeldStepRef {
     shared_async::HeldStep::ref_of(id)
 }
 
-pub fn culprit_ref(id: horsies::TaskRunId) -> CulpritRef {
+pub fn culprit_ref(id: perennial::TaskRunId) -> CulpritRef {
     shared_async::Culprit::ref_of(id)
 }

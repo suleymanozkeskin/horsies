@@ -23,9 +23,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -63,9 +63,9 @@ class WorkDone:
 class TallyIn:
     audit_id: str
     graph_names: tuple[str, ...]
-    graph_outcomes: tuple[horsies.sets.GraphChildNodeOutcome[WorkDone], ...]
+    graph_outcomes: tuple[perennial.sets.GraphChildNodeOutcome[WorkDone], ...]
     durable_names: tuple[str, ...]
-    durable_outcomes: tuple[horsies.sets.NodeOutcome[WorkDone, Never], ...]
+    durable_outcomes: tuple[perennial.sets.NodeOutcome[WorkDone, Never], ...]
 
 
 @dataclass(frozen=True)
@@ -76,30 +76,30 @@ class Tally:
     ends: tuple[tuple[str, str], ...]
 
 
-class BadWork(horsies.Error, code='BAD_WORK'):
+class BadWork(perennial.Error, code='BAD_WORK'):
     name: str
 
 
-@horsies.signal('cmp03_hold', buffer_limit=1)
+@perennial.signal('cmp03_hold', buffer_limit=1)
 @dataclass(frozen=True)
-class Hold(horsies.Signal[Never]):
+class Hold(perennial.Signal[Never]):
     reason: str
 
 
 def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The end text that `Tally` carries: the end kind and its exact code (`COMPLETED` has none)."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
-        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+        case perennial.NotCompleted(perennial.EndJoinNotMet()):
             return 'FAILED EndJoinNotMet'
-        case horsies.NotCompleted(horsies.BuiltInFailure(code=code)):
+        case perennial.NotCompleted(perennial.BuiltInFailure(code=code)):
             return f'FAILED {code.value}'
-        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+        case perennial.NotCompleted(perennial.FailedOutcomeReturned() as returned):
             return f'FAILED {returned.code.value}'
-        case horsies.NotCompleted(horsies.Cancelled(code=code)):
+        case perennial.NotCompleted(perennial.Cancelled(code=code)):
             return f'CANCELLED {code.value}'
-        case horsies.NotCompleted(horsies.DeadlinePassed(code=code)):
+        case perennial.NotCompleted(perennial.DeadlinePassed(code=code)):
             return f'DEADLINE_PASSED {code.value}'
         case _:
             return f'OTHER {outcome!r}'
@@ -114,18 +114,18 @@ def tally_of(value: TallyIn) -> Tally:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    audit_suppliers: horsies.Graph[AuditIn, Tally]
-    ok_graph: horsies.Graph[ChildIn, WorkDone]
-    join_graph: horsies.Graph[ChildIn, WorkDone]
-    hold_graph: horsies.Graph[ChildIn, WorkDone]
-    nap_graph: horsies.Graph[ChildIn, WorkDone]
-    fail_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
-    hold_durable: horsies.DurableFunction[ChildIn, WorkDone, Never]
-    ok_work: horsies.Task[ChildIn, WorkDone, Any]
-    bad_work: horsies.Task[ChildIn, WorkDone, BadWork]
-    explode: horsies.Task[ChildIn, WorkDone, Any]
-    tally_task: horsies.Task[TallyIn, Tally, Any]
+    definitions: perennial.Definitions
+    audit_suppliers: perennial.Graph[AuditIn, Tally]
+    ok_graph: perennial.Graph[ChildIn, WorkDone]
+    join_graph: perennial.Graph[ChildIn, WorkDone]
+    hold_graph: perennial.Graph[ChildIn, WorkDone]
+    nap_graph: perennial.Graph[ChildIn, WorkDone]
+    fail_durable: perennial.DurableFunction[ChildIn, WorkDone, Never]
+    hold_durable: perennial.DurableFunction[ChildIn, WorkDone, Never]
+    ok_work: perennial.Task[ChildIn, WorkDone, Any]
+    bad_work: perennial.Task[ChildIn, WorkDone, BadWork]
+    explode: perennial.Task[ChildIn, WorkDone, Any]
+    tally_task: perennial.Task[TallyIn, Tally, Any]
 
 
 @functools.cache
@@ -133,75 +133,75 @@ def program(mode: Mode) -> Program:
     execution = mode.execution
     assert not mode.blocking, 'CMP-03 runs on async bodies (isolated and shared_async)'
 
-    @horsies.task('cmp03_ok_work', execution=execution, timeout=BODY_TIMEOUT)
-    async def ok_work(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone]:
-        return horsies.Ok(WorkDone(name=value.name))
+    @perennial.task('cmp03_ok_work', execution=execution, timeout=BODY_TIMEOUT)
+    async def ok_work(attempt: perennial.AsyncAttempt, value: ChildIn) -> perennial.TaskResult[WorkDone]:
+        return perennial.Ok(WorkDone(name=value.name))
 
-    @horsies.task('cmp03_bad_work', execution=execution, timeout=BODY_TIMEOUT)
-    async def bad_work(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone, BadWork]:
-        return horsies.Err(BadWork(name=value.name))
+    @perennial.task('cmp03_bad_work', execution=execution, timeout=BODY_TIMEOUT)
+    async def bad_work(attempt: perennial.AsyncAttempt, value: ChildIn) -> perennial.TaskResult[WorkDone, BadWork]:
+        return perennial.Err(BadWork(name=value.name))
 
-    @horsies.task('cmp03_explode', execution=execution, timeout=BODY_TIMEOUT)
-    async def explode(attempt: horsies.AsyncAttempt, value: ChildIn) -> horsies.TaskResult[WorkDone]:
+    @perennial.task('cmp03_explode', execution=execution, timeout=BODY_TIMEOUT)
+    async def explode(attempt: perennial.AsyncAttempt, value: ChildIn) -> perennial.TaskResult[WorkDone]:
         raise RuntimeError(f'explode {value.name} on purpose')
 
-    @horsies.task('cmp03_tally', execution=execution, timeout=BODY_TIMEOUT)
-    async def tally_task(attempt: horsies.AsyncAttempt, value: TallyIn) -> horsies.TaskResult[Tally]:
+    @perennial.task('cmp03_tally', execution=execution, timeout=BODY_TIMEOUT)
+    async def tally_task(attempt: perennial.AsyncAttempt, value: TallyIn) -> perennial.TaskResult[Tally]:
         await ledger.record_start_async('tally', value.audit_id, facts_of(attempt))
         await ledger.apply_effect_async('tally', value.audit_id, facts_of(attempt))
-        return horsies.Ok(tally_of(value))
+        return perennial.Ok(tally_of(value))
 
     check_inputs = (ChildIn(name='check'),)
 
-    @horsies.graph('cmp03_ok_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
-    def ok_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+    @perennial.graph('cmp03_ok_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def ok_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         work = g.task('work', ok_work, value)
-        return g.end(output=work, completes_when=horsies.AllOf(work))
+        return g.end(output=work, completes_when=perennial.AllOf(work))
 
-    @horsies.graph('cmp03_join_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
-    def join_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+    @perennial.graph('cmp03_join_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def join_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         bad = g.task('bad', bad_work, value)
-        seal = g.task('seal', ok_work, value, waits_for=horsies.AllOf(bad))
-        return g.end(output=seal, completes_when=horsies.AllOf(seal))
+        seal = g.task('seal', ok_work, value, waits_for=perennial.AllOf(bad))
+        return g.end(output=seal, completes_when=perennial.AllOf(seal))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp03_hold_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs,
         signals=(Hold,),
     )
-    def hold_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+    def hold_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         hold = g.signal_wait('hold', Hold, until=HOLD_WINDOW)
-        finish = g.task('finish', ok_work, value, waits_for=horsies.AllOf(hold))
-        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+        finish = g.task('finish', ok_work, value, waits_for=perennial.AllOf(hold))
+        return g.end(output=finish, completes_when=perennial.AllOf(finish))
 
-    @horsies.graph('cmp03_nap_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
-    def nap_graph(g: horsies.GraphBuilder, value: ChildIn) -> horsies.GraphEnd[WorkDone]:
+    @perennial.graph('cmp03_nap_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_inputs)
+    def nap_graph(g: perennial.GraphBuilder, value: ChildIn) -> perennial.GraphEnd[WorkDone]:
         nap = g.sleep('nap', NAP)
-        finish = g.task('finish', ok_work, value, waits_for=horsies.AllOf(nap))
-        return g.end(output=finish, completes_when=horsies.AllOf(finish))
+        finish = g.task('finish', ok_work, value, waits_for=perennial.AllOf(nap))
+        return g.end(output=finish, completes_when=perennial.AllOf(finish))
 
-    @horsies.durable_function('cmp03_fail_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def fail_durable(ctx: horsies.AsyncWorkflowContext, value: ChildIn) -> horsies.WorkflowResult[WorkDone]:
+    @perennial.durable_function('cmp03_fail_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def fail_durable(ctx: perennial.AsyncWorkflowContext, value: ChildIn) -> perennial.WorkflowResult[WorkDone]:
         match await ctx.run_step(explode, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'cmp03_hold_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
     )
-    async def hold_durable(ctx: horsies.AsyncWorkflowContext, value: ChildIn) -> horsies.WorkflowResult[WorkDone]:
+    async def hold_durable(ctx: perennial.AsyncWorkflowContext, value: ChildIn) -> perennial.WorkflowResult[WorkDone]:
         match await ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
-            case horsies.SignalReceived():
-                return horsies.Ok(WorkDone(name=value.name))
-            case horsies.TimeReached():
-                return horsies.Ok(WorkDone(name=f'{value.name} expired'))
+            case perennial.SignalReceived():
+                return perennial.Ok(WorkDone(name=value.name))
+            case perennial.TimeReached():
+                return perennial.Ok(WorkDone(name=f'{value.name} expired'))
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp03_audit_suppliers', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(AuditIn(audit_id='check'),),
     )
-    def audit_suppliers(g: horsies.GraphBuilder, value: AuditIn) -> horsies.GraphEnd[Tally]:
+    def audit_suppliers(g: perennial.GraphBuilder, value: AuditIn) -> perennial.GraphEnd[Tally]:
         g_ok = g.child('g_ok', ok_graph, ChildIn(name='g_ok'))
         g_join = g.child('g_join', join_graph, ChildIn(name='g_join'))
         g_failed = g.child('g_failed', hold_graph, ChildIn(name='g_failed'))
@@ -216,14 +216,14 @@ def program(mode: Mode) -> Program:
             'tally', tally_task,
             TallyIn(
                 audit_id=value.audit_id, graph_names=GRAPH_CHILDREN,
-                graph_outcomes=horsies.outcomes_of(graph_nodes),
-                durable_names=DURABLE_CHILDREN, durable_outcomes=horsies.outcomes_of(durable_nodes),
+                graph_outcomes=perennial.outcomes_of(graph_nodes),
+                durable_names=DURABLE_CHILDREN, durable_outcomes=perennial.outcomes_of(durable_nodes),
             ),
-            waits_for=horsies.AllOf(*[node.ended() for node in (*graph_nodes, *durable_nodes)]),
+            waits_for=perennial.AllOf(*[node.ended() for node in (*graph_nodes, *durable_nodes)]),
         )
-        return g.end(output=tally, completes_when=horsies.AllOf(tally))
+        return g.end(output=tally, completes_when=perennial.AllOf(tally))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(ok_work, bad_work, explode, tally_task),
         workflows=(audit_suppliers, ok_graph, join_graph, hold_graph, nap_graph, fail_durable, hold_durable),
     )
@@ -234,12 +234,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'cmp03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async)."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""The tasks and the worker app of the live tests of the Python client fixes (`HORSIES_APP_LOCATOR` entry point).
+"""The tasks and the worker app of the live tests of the Python client fixes (`PERENNIAL_APP_LOCATOR` entry point).
 
 One input record per task. The record `Order` has a `ClassVar` (no field), a `Literal`, an optional int, a date, an
 enum and a nested model, so one stored input that does not read can hit each read of the codec.
@@ -18,11 +18,11 @@ from typing import Any, ClassVar, Literal, TypedDict, cast
 
 import pydantic
 
-import horsies
+import perennial
 from tests import environment
 
 SECOND = timedelta(seconds=1)
-HOLD_QUEUE = horsies.Queue('fix_hold', priority=3)
+HOLD_QUEUE = perennial.Queue('fix_hold', priority=3)
 
 
 class Color(enum.Enum):
@@ -60,98 +60,98 @@ class Echo:
     text: str
 
 
-def _options(execution: horsies.Execution) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+def _options(execution: perennial.Execution) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     options: dict[str, Any] = {  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         'execution': execution,
         'queue': HOLD_QUEUE,
         'timeout': 10 * SECOND,
-        'retry': horsies.Retry.none(),
-        'retention': horsies.Retention.days(1),
+        'retry': perennial.Retry.none(),
+        'retention': perennial.Retention.days(1),
     }
-    if execution is horsies.Execution.ISOLATED:
+    if execution is perennial.Execution.ISOLATED:
         options['cancel_grace'] = SECOND
-        options['on_stop_request'] = horsies.OnStopRequest.KILL_AFTER_GRACE
+        options['on_stop_request'] = perennial.OnStopRequest.KILL_AFTER_GRACE
     return options
 
 
-@horsies.task('fix_order_async', **_options(horsies.Execution.SHARED))
-async def order_async(attempt: horsies.AsyncAttempt, order: Order) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+@perennial.task('fix_order_async', **_options(perennial.Execution.SHARED))
+async def order_async(attempt: perennial.AsyncAttempt, order: Order) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
 
 
-@horsies.task('fix_order_thread', **_options(horsies.Execution.SHARED))
-def order_thread(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+@perennial.task('fix_order_thread', **_options(perennial.Execution.SHARED))
+def order_thread(attempt: perennial.Attempt, order: Order) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
 
 
-@horsies.task('fix_order_isolated', **_options(horsies.Execution.ISOLATED))
-def order_isolated(attempt: horsies.Attempt, order: Order) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
+@perennial.task('fix_order_isolated', **_options(perennial.Execution.ISOLATED))
+def order_isolated(attempt: perennial.Attempt, order: Order) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'{order.kind}:{order.line.quantity}:{os.getpid()}')
 
 
-@horsies.task('fix_ticket_async', **_options(horsies.Execution.SHARED))
-async def ticket_async(attempt: horsies.AsyncAttempt, ticket: Ticket) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'seat:{ticket["seat"]}')
+@perennial.task('fix_ticket_async', **_options(perennial.Execution.SHARED))
+async def ticket_async(attempt: perennial.AsyncAttempt, ticket: Ticket) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'seat:{ticket["seat"]}')
 
 
-@horsies.task('fix_ticket_thread', **_options(horsies.Execution.SHARED))
-def ticket_thread(attempt: horsies.Attempt, ticket: Ticket) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'seat:{ticket["seat"]}')
+@perennial.task('fix_ticket_thread', **_options(perennial.Execution.SHARED))
+def ticket_thread(attempt: perennial.Attempt, ticket: Ticket) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'seat:{ticket["seat"]}')
 
 
-@horsies.task('fix_ticket_isolated', **_options(horsies.Execution.ISOLATED))
-def ticket_isolated(attempt: horsies.Attempt, ticket: Ticket) -> horsies.TaskResult[str]:
-    return horsies.Ok(f'seat:{ticket["seat"]}')
+@perennial.task('fix_ticket_isolated', **_options(perennial.Execution.ISOLATED))
+def ticket_isolated(attempt: perennial.Attempt, ticket: Ticket) -> perennial.TaskResult[str]:
+    return perennial.Ok(f'seat:{ticket["seat"]}')
 
 
-@horsies.task('fix_interrupt_async', **_options(horsies.Execution.SHARED))
-async def interrupt_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[str]:
+@perennial.task('fix_interrupt_async', **_options(perennial.Execution.SHARED))
+async def interrupt_async(attempt: perennial.AsyncAttempt, value: Echo) -> perennial.TaskResult[str]:
     raise KeyboardInterrupt(value.text)
 
 
-@horsies.task('fix_interrupt_thread', **_options(horsies.Execution.SHARED))
-def interrupt_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[str]:
+@perennial.task('fix_interrupt_thread', **_options(perennial.Execution.SHARED))
+def interrupt_thread(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[str]:
     raise KeyboardInterrupt(value.text)
 
 
-@horsies.task('fix_interrupt_isolated', **_options(horsies.Execution.ISOLATED))
-def interrupt_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[str]:
+@perennial.task('fix_interrupt_isolated', **_options(perennial.Execution.ISOLATED))
+def interrupt_isolated(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[str]:
     raise KeyboardInterrupt(value.text)
 
 
-@horsies.task('fix_echo', **_options(horsies.Execution.SHARED))
-async def echo(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[str]:
-    return horsies.Ok(value.text)
+@perennial.task('fix_echo', **_options(perennial.Execution.SHARED))
+async def echo(attempt: perennial.AsyncAttempt, value: Echo) -> perennial.TaskResult[str]:
+    return perennial.Ok(value.text)
 
 
-@horsies.task('fix_wrong_type_async', **_options(horsies.Execution.SHARED))
-async def wrong_type_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
+@perennial.task('fix_wrong_type_async', **_options(perennial.Execution.SHARED))
+async def wrong_type_async(attempt: perennial.AsyncAttempt, value: Echo) -> perennial.TaskResult[int]:
+    return cast('perennial.TaskResult[int]', perennial.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
-@horsies.task('fix_wrong_type_thread', **_options(horsies.Execution.SHARED))
-def wrong_type_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
+@perennial.task('fix_wrong_type_thread', **_options(perennial.Execution.SHARED))
+def wrong_type_thread(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[int]:
+    return cast('perennial.TaskResult[int]', perennial.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
-@horsies.task('fix_wrong_type_isolated', **_options(horsies.Execution.ISOLATED))
-def wrong_type_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[int]:
-    return cast('horsies.TaskResult[int]', horsies.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
+@perennial.task('fix_wrong_type_isolated', **_options(perennial.Execution.ISOLATED))
+def wrong_type_isolated(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[int]:
+    return cast('perennial.TaskResult[int]', perennial.Ok(value.text))  # SAFETY: the body returns the text of the input where the declared result is an `int`, on purpose: the fix under test refuses a result of the wrong type
 
 
-@horsies.task('fix_nan_async', **_options(horsies.Execution.SHARED))
-async def nan_async(attempt: horsies.AsyncAttempt, value: Echo) -> horsies.TaskResult[float]:
-    return horsies.Ok(float('nan'))
+@perennial.task('fix_nan_async', **_options(perennial.Execution.SHARED))
+async def nan_async(attempt: perennial.AsyncAttempt, value: Echo) -> perennial.TaskResult[float]:
+    return perennial.Ok(float('nan'))
 
 
-@horsies.task('fix_nan_thread', **_options(horsies.Execution.SHARED))
-def nan_thread(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[float]:
-    return horsies.Ok(float('nan'))
+@perennial.task('fix_nan_thread', **_options(perennial.Execution.SHARED))
+def nan_thread(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[float]:
+    return perennial.Ok(float('nan'))
 
 
-@horsies.task('fix_nan_isolated', **_options(horsies.Execution.ISOLATED))
-def nan_isolated(attempt: horsies.Attempt, value: Echo) -> horsies.TaskResult[float]:
-    return horsies.Ok(float('nan'))
+@perennial.task('fix_nan_isolated', **_options(perennial.Execution.ISOLATED))
+def nan_isolated(attempt: perennial.Attempt, value: Echo) -> perennial.TaskResult[float]:
+    return perennial.Ok(float('nan'))
 
 
 @dataclass(frozen=True)
@@ -159,20 +159,20 @@ class MarkerPath:
     path: str
 
 
-@horsies.task(
+@perennial.task(
     'fix_slow_async',
-    execution=horsies.Execution.SHARED,
-    queue=horsies.Queue('fix_slow', priority=3),
+    execution=perennial.Execution.SHARED,
+    queue=perennial.Queue('fix_slow', priority=3),
     timeout=SECOND,
     cancel_grace=SECOND,
-    retry=horsies.Retry.none(),
-    retention=horsies.Retention.days(1),
+    retry=perennial.Retry.none(),
+    retention=perennial.Retention.days(1),
 )
-async def slow_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+async def slow_async(attempt: perennial.AsyncAttempt, marker: MarkerPath) -> perennial.TaskResult[str]:
     await asyncio.sleep(3)
     with open(marker.path, 'a', encoding='utf-8') as handle:  # noqa: ASYNC230 -- one short marker write; the file is the proof that the body ran
         handle.write('ran after the timeout\n')
-    return horsies.Ok('late')
+    return perennial.Ok('late')
 
 
 DRAIN_SECONDS = 2.5
@@ -185,52 +185,52 @@ def _started_then_finished(marker: MarkerPath) -> str:
     return 'finished'
 
 
-@horsies.task('fix_drain_async', **_options(horsies.Execution.SHARED))
-async def drain_async(attempt: horsies.AsyncAttempt, marker: MarkerPath) -> horsies.TaskResult[str]:
+@perennial.task('fix_drain_async', **_options(perennial.Execution.SHARED))
+async def drain_async(attempt: perennial.AsyncAttempt, marker: MarkerPath) -> perennial.TaskResult[str]:
     with open(marker.path, 'a', encoding='utf-8') as handle:  # noqa: ASYNC230 -- one short marker write before the drain; the file is the proof that the body started
         handle.write('started\n')
     await asyncio.sleep(DRAIN_SECONDS)
-    return horsies.Ok('finished')
+    return perennial.Ok('finished')
 
 
-@horsies.task('fix_drain_thread', **_options(horsies.Execution.SHARED))
-def drain_thread(attempt: horsies.Attempt, marker: MarkerPath) -> horsies.TaskResult[str]:
-    return horsies.Ok(_started_then_finished(marker))
+@perennial.task('fix_drain_thread', **_options(perennial.Execution.SHARED))
+def drain_thread(attempt: perennial.Attempt, marker: MarkerPath) -> perennial.TaskResult[str]:
+    return perennial.Ok(_started_then_finished(marker))
 
 
-@horsies.task('fix_drain_isolated', **_options(horsies.Execution.ISOLATED))
-def drain_isolated(attempt: horsies.Attempt, marker: MarkerPath) -> horsies.TaskResult[str]:
-    return horsies.Ok(_started_then_finished(marker))
+@perennial.task('fix_drain_isolated', **_options(perennial.Execution.ISOLATED))
+def drain_isolated(attempt: perennial.Attempt, marker: MarkerPath) -> perennial.TaskResult[str]:
+    return perennial.Ok(_started_then_finished(marker))
 
 
-FLOW_QUEUE = horsies.Queue('fix_flow', priority=2)
+FLOW_QUEUE = perennial.Queue('fix_flow', priority=2)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'fix_interrupt_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=FLOW_QUEUE,
     deadline=timedelta(minutes=5),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def interrupt_flow(ctx: horsies.AsyncWorkflowContext, text: str) -> horsies.WorkflowResult[str]:
+async def interrupt_flow(ctx: perennial.AsyncWorkflowContext, text: str) -> perennial.WorkflowResult[str]:
     raise KeyboardInterrupt(text)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'fix_plain_flow',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     queue=FLOW_QUEUE,
     deadline=timedelta(minutes=5),
-    retention=horsies.Retention.days(1),
+    retention=perennial.Retention.days(1),
 )
-async def plain_flow(ctx: horsies.AsyncWorkflowContext, text: str) -> horsies.WorkflowResult[str]:
-    return horsies.Ok(text)
+async def plain_flow(ctx: perennial.AsyncWorkflowContext, text: str) -> perennial.WorkflowResult[str]:
+    return perennial.Ok(text)
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(
         order_async,
         order_thread,
@@ -257,19 +257,19 @@ DEFINITIONS = horsies.Definitions(
 )
 
 
-def _build() -> horsies.AsyncHorsies:
-    worker = horsies.Worker(
+def _build() -> perennial.AsyncPerennial:
+    worker = perennial.Worker(
         'fix-worker',
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
-        isolated=horsies.IsolatedProcesses(count=1),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=5 * SECOND),
+        isolated=perennial.IsolatedProcesses(count=1),
         shutdown_wait_limit=10 * SECOND,
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=2),
     )
-    created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
+    created = perennial.AsyncPerennial.create(
+        DEFINITIONS, database=perennial.Database(url=environment.required_variable('DATABASE_URL')), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 

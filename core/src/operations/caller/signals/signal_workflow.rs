@@ -2,7 +2,7 @@
 //! transaction (`app.transaction(conn).signal` and
 //! `app.transaction(conn, database=...).signal`).
 //!
-//! The call is always deferred: its row is held (horsies database) or
+//! The call is always deferred: its row is held (Perennial database) or
 //! outboxed (separate app database), and `call_answer` reads its answer after
 //! the caller commits.
 
@@ -23,7 +23,7 @@ use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::held::{
-    hold_signal_in_outbox, hold_signal_on_horsies, HeldSignal,
+    hold_signal_in_outbox, hold_signal_on_perennial, HeldSignal,
 };
 use crate::operations::caller::workflow_start::answer::held_failure;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
@@ -38,9 +38,9 @@ use crate::workflow_engine::signals::{PreparedSignal, SignalSendRequest, SignalT
 /// Where the signal is written.
 #[derive(Debug, Clone)]
 enum Storage {
-    /// Held in `horsies_caller_commands`; `app_database` names the app in the
+    /// Held in `perennial_caller_commands`; `app_database` names the app in the
     /// held call that `call_answer` reads.
-    Horsies { app_database: AppDatabaseName },
+    Engine { app_database: AppDatabaseName },
     /// Outboxed on the separate app database from a prepared call.
     Outbox(AppOutbox),
     /// The outbox row written at the call with names and encoded values.
@@ -61,7 +61,7 @@ pub struct SignalWorkflowInCaller {
 /// What a signal in the caller's transaction wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalInCallerAnswer {
-    /// Held on the horsies database, with the id of the caller's transaction.
+    /// Held on the Perennial database, with the id of the caller's transaction.
     Held(HeldSignal),
     /// Outboxed on the separate app database.
     Outboxed { call: DeferredCallRecord },
@@ -110,12 +110,12 @@ impl SignalWorkflowInCaller {
             lost_reply: LostReplyRepair::ReadOnly,
         };
         match &self.storage {
-            Storage::Horsies { app_database } => {
+            Storage::Engine { app_database } => {
                 let prepared = self
                     .prepared
                     .as_ref()
-                    .expect("a horsies signal carries its prepared call");
-                hold_signal_on_horsies(&mut run, Some(codec), prepared, app_database.clone())
+                    .expect("a Perennial signal carries its prepared call");
+                hold_signal_on_perennial(&mut run, Some(codec), prepared, app_database.clone())
                     .await
                     .map(|held| {
                         let owed = OwedAtCommit::Notices(held.caller_transaction);
@@ -161,18 +161,18 @@ impl SignalWorkflowInCaller {
         }
     }
 
-    /// The signal of `request`, held on the horsies database of the caller's
+    /// The signal of `request`, held on the Perennial database of the caller's
     /// connection. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub(crate) fn on_horsies(
+    pub(crate) fn on_perennial(
         request: SignalSendRequest,
         knowledge: SignalTargetKnowledge,
         app_database: AppDatabaseName,
     ) -> Result<Self, Refusal> {
         Ok(Self {
             prepared: Some(prepared_for(request, knowledge)?),
-            storage: Storage::Horsies { app_database },
+            storage: Storage::Engine { app_database },
             origin: HeldCallOrigin::Caller,
         })
     }
@@ -215,7 +215,7 @@ impl CallerOperation for SignalWorkflowInCaller {
     fn target(&self) -> SubjectTarget {
         let run_id = match &self.storage {
             Storage::OutboxRow { target_run_id, .. } => *target_run_id,
-            Storage::Horsies { .. } | Storage::Outbox(_) => {
+            Storage::Engine { .. } | Storage::Outbox(_) => {
                 self.prepared
                     .as_ref()
                     .expect("a prepared signal carries its target")

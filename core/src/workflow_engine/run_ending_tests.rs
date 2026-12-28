@@ -148,18 +148,18 @@ fn an_ending_command_policy_outside_its_check_is_a_defect() {
     assert!(reason.contains("ending_task_policy 0"), "{reason}");
 }
 
-/// The baseline that holds `horsies_enter_workflow_ending`.
+/// The baseline that holds `perennial_enter_workflow_ending`.
 const WORKFLOW_FUNCTIONS_SQL: &str = include_str!("../../baseline/0005_workflow_functions.sql");
 
-/// The status texts that `horsies_enter_workflow_ending` returns, read from
+/// The status texts that `perennial_enter_workflow_ending` returns, read from
 /// its body in the baseline: the source of truth of its answers.
 fn enter_ending_statuses() -> std::collections::BTreeSet<String> {
     let start = WORKFLOW_FUNCTIONS_SQL
-        .find("CREATE FUNCTION horsies_enter_workflow_ending(")
-        .expect("the baseline defines horsies_enter_workflow_ending");
+        .find("CREATE FUNCTION perennial_enter_workflow_ending(")
+        .expect("the baseline defines perennial_enter_workflow_ending");
     let body = &WORKFLOW_FUNCTIONS_SQL[start..];
     let end = body
-        .find("$horsies$;")
+        .find("$perennial$;")
         .expect("the function body ends with its dollar quote");
     body[..end]
         .split("RETURN '")

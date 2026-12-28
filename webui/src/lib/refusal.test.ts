@@ -22,7 +22,7 @@ describe('the refusal of a web route', () => {
   });
 
   it('is none for a body of another server, and for a refused value with no accepted ones', () => {
-    for (const body of [null, 'down', { detail: 'bad gateway' }, { code: 'NOT_OF_HORSIES', detail: 'x' }, { ...queryValueRefusal, accepted: undefined }]) {
+    for (const body of [null, 'down', { detail: 'bad gateway' }, { code: 'NOT_OF_PERENNIAL', detail: 'x' }, { ...queryValueRefusal, accepted: undefined }]) {
       expect(refusalOf(body)).toBeNull();
     }
   });

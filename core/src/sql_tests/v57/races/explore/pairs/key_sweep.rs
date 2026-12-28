@@ -130,7 +130,7 @@ impl Pair for KeySweep {
             }
             let rows = observer
                 .query(
-                    "SELECT subject_id, state FROM horsies.horsies_idempotency_keys",
+                    "SELECT subject_id, state FROM perennial.perennial_idempotency_keys",
                     &[],
                 )
                 .await
@@ -165,8 +165,8 @@ async fn a_send_that_moves_an_expired_key_keeps_its_key_row_against_the_sweep() 
     fx.end_task_run_completed(first, fx.period_14d_class).await;
     let moved = observer
         .execute(
-            "UPDATE horsies.horsies_idempotency_keys \
-             SET expires_at = horsies.horsies_now() - interval '8 days' WHERE subject_id = $1",
+            "UPDATE perennial.perennial_idempotency_keys \
+             SET expires_at = perennial.perennial_now() - interval '8 days' WHERE subject_id = $1",
             &[&first],
         )
         .await

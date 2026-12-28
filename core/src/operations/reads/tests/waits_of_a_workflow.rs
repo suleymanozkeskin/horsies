@@ -314,7 +314,7 @@ async fn a_state_wait_after_a_token_times_out_in_the_state_it_saw() {
     let seq: i32 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT state_change_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&id],
         )
         .await
@@ -467,7 +467,7 @@ async fn a_published_wait_refuses_a_name_not_declared_reads_a_zero_wait_once_and
     let status_id: i32 = crate::test_support::connect(h.db.url())
         .await
         .query_one(
-            "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 2 AND name = 'status'",
+            "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 2 AND name = 'status'",
             &[],
         )
         .await

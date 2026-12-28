@@ -1,5 +1,5 @@
 //! Render `_catalog/check_rules.py`: the rule table of the client checks
-//! (`horsies-check-rules`), so every client reports the same rule text.
+//! (`perennial-check-rules`), so every client reports the same rule text.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use horsies_check_rules::{Detection, Entry, Floor, Hint, Language, Rule, RULES};
+use perennial_check_rules::{Detection, Entry, Floor, Hint, Language, Rule, RULES};
 
 use crate::python_text::{string_literal, GENERATED_HEADER};
 
@@ -20,8 +20,8 @@ pub const CHECK_RULES_MODULE_FILE: &str = "check_rules.py";
 const PRELUDE: &str = "from __future__ import annotations\n\n\
 from dataclasses import dataclass\n\
 from typing import Final, Literal\n\n\
-from horsies._catalog.catalog import CheckProblemCode\n\
-from horsies._reasons import HorsiesDefect\n\n\
+from perennial._catalog.catalog import CheckProblemCode\n\
+from perennial._reasons import PerennialDefect\n\n\
 __all__ = ['BodyScanFloors', 'CHECK_RULES', 'CheckRule', 'FloorEntry', 'LanguageFloor', 'rule_of']\n\n\n\
 @dataclass(frozen=True, slots=True)\n\
 class FloorEntry:\n\
@@ -85,7 +85,7 @@ fn rule_text(rule: &Rule) -> String {
 /// The text of `_catalog/check_rules.py`. Pure.
 pub fn render_check_rules_module() -> String {
     let mut text = format!(
-        "{GENERATED_HEADER}\n\"\"\"The rule table of the client checks, from horsies-check-rules.\"\"\"\n\n{PRELUDE}"
+        "{GENERATED_HEADER}\n\"\"\"The rule table of the client checks, from perennial-check-rules.\"\"\"\n\n{PRELUDE}"
     );
     text.push_str("CHECK_RULES: Final[tuple[CheckRule, ...]] = (\n");
     for rule in RULES
@@ -97,11 +97,11 @@ pub fn render_check_rules_module() -> String {
     text.push_str(")\n\n\n");
     text.push_str(
         "def rule_of(code: CheckProblemCode) -> CheckRule:\n\
-\x20   \"\"\"The rule of a client check code. A code that no client produces is a `HorsiesDefect`.\"\"\"\n\
+\x20   \"\"\"The rule of a client check code. A code that no client produces is a `PerennialDefect`.\"\"\"\n\
 \x20   for rule in CHECK_RULES:\n\
 \x20       if rule.code is code:\n\
 \x20           return rule\n\
-\x20   raise HorsiesDefect('check rules', f'no client check rule has the code {code.value}')\n",
+\x20   raise PerennialDefect('check rules', f'no client check rule has the code {code.value}')\n",
     );
     text
 }

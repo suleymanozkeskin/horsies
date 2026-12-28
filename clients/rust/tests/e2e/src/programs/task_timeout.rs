@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Task, TaskCall, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use crate::flt_helpers::mixed_worker_seats;
 use crate::programs::common::start_only;
 
 /// The memory that `HoldMemory` writes. The system frees it page by page when it kills the process, so the process takes
-/// tens of milliseconds to exit. An end that horsies writes before the exit is then visible.
+/// tens of milliseconds to exit. An end that Perennial writes before the exit is then visible.
 pub const HELD_BYTES: usize = 1 << 30;
 const HOLD_TIMEOUT: Duration = Duration::from_secs(3);
 /// Far above the timeout, so only the timeout ends the body.
@@ -24,7 +24,7 @@ pub struct HoldIn {
 
 pub struct HoldMemory;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for HoldMemory {
     const NAME: &'static str = "tt_hold_memory";
     type Input = HoldIn;

@@ -4,7 +4,7 @@
 // <number>; <the rule>". A length is refused by its cause: at or below zero `DURATION_NOT_ABOVE_ZERO`, a part of its
 // unit `DURATION_NOT_WHOLE_MICROSECONDS` or `DURATION_NOT_WHOLE_DAYS`, a whole number outside its bound (and a number
 // that is not finite) `VALUE_OUT_OF_BOUND`; every other number outside its bound is `VALUE_OUT_OF_BOUND`.
-// Shared by the unit test of `check` and `Horsies.create` and by the live test.
+// Shared by the unit test of `check` and `Perennial.create` and by the live test.
 
 import {
   Definitions,
@@ -22,8 +22,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { Cluster } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Cluster } from "../../perennial/src/index.ts";
 
 /** Numbers that no field of a declaration holds: a fraction, two whole numbers beyond the signed 64-bit range (2^63
  * and 2^64), and the numbers that are not finite. */

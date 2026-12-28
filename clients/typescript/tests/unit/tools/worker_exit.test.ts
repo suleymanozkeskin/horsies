@@ -1,11 +1,11 @@
-// The exit status of `horsies worker` for each refusal that `serve` gives: the status of `WorkerExitCode` that a
+// The exit status of `perennial worker` for each refusal that `serve` gives: the status of `WorkerExitCode` that a
 // supervisor reads (the table of the worker setup page).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { ServeFaults } from "../../../horsies/src/sets.ts";
-import { workerExitStatusOf } from "../../../horsies/src/tools/worker-exit.ts";
+import type { ServeFaults } from "../../../perennial/src/sets.ts";
+import { workerExitStatusOf } from "../../../perennial/src/tools/worker-exit.ts";
 
 const COMMON = { subject: { call: "SERVE" }, detail: "the detail" } as const;
 

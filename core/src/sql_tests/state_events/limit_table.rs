@@ -25,7 +25,7 @@ use super::walk::Gives;
 // ---------------------------------------------------------------------------
 
 /// Where the run is on its way to its first wake-up
-/// (`horsies_wake_up_queue.state` 7, 6, 1 and 2).
+/// (`perennial_wake_up_queue.state` 7, 6, 1 and 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Place {
     /// State 7, and its start time has not come. It holds nothing of the limit.

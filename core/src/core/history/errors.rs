@@ -223,7 +223,7 @@ mod leaf_refusal_tests {
         assert!(
             !HistoryError::RowDecode(RowDecodeError::NoRow { statement: "read" }).is_retryable()
         );
-        let breach = ContractBreach::partition_missing("task run 7", "horsies_task_runs_c1");
+        let breach = ContractBreach::partition_missing("task run 7", "perennial_task_runs_c1");
         assert!(!HistoryError::from(breach).is_retryable());
         assert!(!HistoryError::LeafLockNotHeld.is_retryable());
     }

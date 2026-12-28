@@ -3,17 +3,17 @@
 //! Covers:
 //! - Data-owned schedule CRUD (`owner = 2`, [`create_data_schedule`],
 //!   [`update_data_schedule`], [`remove_data_schedule`]) with
-//!   `horsies_operator_commands` idempotency (kinds `20`, `7`, `8`), enforcing
+//!   `perennial_operator_commands` idempotency (kinds `20`, `7`, `8`), enforcing
 //!   `ScheduleOwnedByCode` on data mutation/removal of code schedules and
 //!   `ScheduleWasRemoved` after removal.
 //! - Inline `firing_state` pause/resume ([`pause_schedule`], [`resume_schedule`],
 //!   kinds `14` and `15`), allowed for both code-owned and data-owned schedules.
 //! - Multi-scheduler fire-once automatic firing ([`fire_schedule_slot`]): locks
-//!   `horsies_schedule_state FOR UPDATE`, reads `horsies_schedule_definitions`
+//!   `perennial_schedule_state FOR UPDATE`, reads `perennial_schedule_definitions`
 //!   after the lock, plans due slots or paused skips via `worker::scheduler::calculator`,
 //!   reuses [`crate::broker::enqueue_task::apply_schedule_fire_item_on_tx`] with
 //!   deterministic UUIDv7 fire IDs (`(schedule_name, fire_time)`), and records all
-//!   five refused-fire causes into `horsies_schedule_fire_refusals` paired with
+//!   five refused-fire causes into `perennial_schedule_fire_refusals` paired with
 //!   feed event kind `10` in the same SQL statement.
 //! - Manual slot firing ([`fire_schedule_now`], kind `16`, answer `3`) with
 //!   pattern fire-time validation (`NotAFireTimeOfPattern`), idempotent replay
@@ -110,55 +110,55 @@ pub use fire_list::{
 // Schema codes and constants
 // ---------------------------------------------------------------------------
 
-/// `horsies_schedule_definitions.owner`: code-owned schedule.
+/// `perennial_schedule_definitions.owner`: code-owned schedule.
 pub const SCHEDULE_OWNER_CODE: i16 = 1;
 
-/// `horsies_schedule_definitions.owner`: data-owned schedule.
+/// `perennial_schedule_definitions.owner`: data-owned schedule.
 pub const SCHEDULE_OWNER_DATA: i16 = 2;
 
-/// `horsies_schedule_definitions.target_kind`: queued task target.
+/// `perennial_schedule_definitions.target_kind`: queued task target.
 pub const SCHEDULE_TARGET_TASK: i16 = 1;
 
-/// `horsies_schedule_definitions.target_kind`: workflow target.
+/// `perennial_schedule_definitions.target_kind`: workflow target.
 pub const SCHEDULE_TARGET_WORKFLOW: i16 = 2;
 
-/// `horsies_schedule_state.firing_state`: active / firing.
+/// `perennial_schedule_state.firing_state`: active / firing.
 pub const SCHEDULE_FIRING_STATE_FIRING: i16 = 1;
 
-/// `horsies_schedule_state.firing_state`: paused.
+/// `perennial_schedule_state.firing_state`: paused.
 pub const SCHEDULE_FIRING_STATE_PAUSED: i16 = 2;
 
-/// `horsies_task_runs.fired_by`: automatic scheduler tick.
+/// `perennial_task_runs.fired_by`: automatic scheduler tick.
 pub const SCHEDULE_FIRED_BY_SCHEDULER: i16 = 1;
 
-/// `horsies_task_runs.fired_by`: manual `fire_slot` operator command.
+/// `perennial_task_runs.fired_by`: manual `fire_slot` operator command.
 pub const SCHEDULE_FIRED_BY_COMMAND: i16 = 2;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for changing a data schedule.
+/// Operator command kind (`perennial_operator_commands.kind`) for changing a data schedule.
 pub const OPERATOR_COMMAND_SCHEDULE_CHANGE: i16 = 7;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for removing a data schedule.
+/// Operator command kind (`perennial_operator_commands.kind`) for removing a data schedule.
 pub const OPERATOR_COMMAND_SCHEDULE_REMOVE: i16 = 8;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for pausing a schedule.
+/// Operator command kind (`perennial_operator_commands.kind`) for pausing a schedule.
 pub const OPERATOR_COMMAND_SCHEDULE_PAUSE: i16 = 14;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for resuming a schedule.
+/// Operator command kind (`perennial_operator_commands.kind`) for resuming a schedule.
 pub const OPERATOR_COMMAND_SCHEDULE_RESUME: i16 = 15;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for manual `fire_slot`.
+/// Operator command kind (`perennial_operator_commands.kind`) for manual `fire_slot`.
 pub const OPERATOR_COMMAND_SCHEDULE_FIRE_SLOT: i16 = 16;
 
-/// Operator command kind (`horsies_operator_commands.kind`) for creating a data schedule.
+/// Operator command kind (`perennial_operator_commands.kind`) for creating a data schedule.
 pub const OPERATOR_COMMAND_SCHEDULE_CREATE: i16 = 20;
 
-/// Operator command answer (`horsies_operator_commands.answer`) for state-changing commands.
+/// Operator command answer (`perennial_operator_commands.answer`) for state-changing commands.
 pub const OPERATOR_COMMAND_ANSWER_APPLIED: i16 = 1;
 
-/// Operator command answer (`horsies_operator_commands.answer`) for run-creating commands.
+/// Operator command answer (`perennial_operator_commands.answer`) for run-creating commands.
 pub const OPERATOR_COMMAND_ANSWER_RUN_CREATED: i16 = 3;
 
-/// Feed event kind (`horsies_feed_pending`) for a refused scheduled fire.
+/// Feed event kind (`perennial_feed_pending`) for a refused scheduled fire.
 pub const FEED_EVENT_SCHEDULE_FIRE_REFUSED: i16 = 10;
 
 /// Default maximum slots processed per schedule in one [`fire_schedule_slot`] transaction.
@@ -181,7 +181,7 @@ const FIRE_SLOT_ANSWER_RUN_GRAPH: u8 = 3;
 // Domain enums
 // ---------------------------------------------------------------------------
 
-/// Owner of a stored schedule definition (`horsies_schedule_definitions.owner`).
+/// Owner of a stored schedule definition (`perennial_schedule_definitions.owner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleOwner {
     /// Declared in application code and synchronized via registration/sync.
@@ -207,7 +207,7 @@ impl ScheduleOwner {
     }
 }
 
-/// The owner that a stored `horsies_schedule_definitions.owner` code names.
+/// The owner that a stored `perennial_schedule_definitions.owner` code names.
 ///
 /// Errors: [`RowDecodeError::Shape`] for a code outside the owner codes; the
 /// table's CHECK admits no other value, so such a row is corrupt and the
@@ -221,7 +221,7 @@ fn owner_of_stored_code(code: i16) -> Result<ScheduleOwner, BrokerError> {
     })
 }
 
-/// Inline firing state stored on `horsies_schedule_state.firing_state`.
+/// Inline firing state stored on `perennial_schedule_state.firing_state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleFiringState {
     Firing,
@@ -245,7 +245,7 @@ impl ScheduleFiringState {
     }
 }
 
-/// Source that created a scheduled run (`horsies_task_runs.fired_by`).
+/// Source that created a scheduled run (`perennial_task_runs.fired_by`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleFiredBy {
     Scheduler,
@@ -270,7 +270,7 @@ impl ScheduleFiredBy {
 }
 
 /// Closed list of all 8 causes of a refused scheduled fire
-/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=8`).
+/// (`perennial_schedule_fire_refusals.refusal_cause` `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
     /// `1`: The period of the fire time ended, and its id range takes no new run: it is closed, or it was never made.
@@ -605,8 +605,8 @@ pub enum ResumeScheduleOutcome {
     },
 }
 
-/// Full schedule record joining `horsies_schedule_names`,
-/// `horsies_schedule_definitions`, and `horsies_schedule_state`.
+/// Full schedule record joining `perennial_schedule_names`,
+/// `perennial_schedule_definitions`, and `perennial_schedule_state`.
 #[derive(Debug, Clone)]
 pub struct ScheduleRecord {
     pub schedule_name_id: i32,
@@ -787,7 +787,7 @@ pub enum FiredRunTarget {
     },
 }
 
-/// The kind of a schedule's target: `horsies_schedule_definitions.target_kind`
+/// The kind of a schedule's target: `perennial_schedule_definitions.target_kind`
 /// 1 (a task) or 2 (a workflow).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FireTargetKind {
@@ -846,7 +846,7 @@ pub enum FireSlotOutcome {
         fire_time: DateTime<Utc>,
         run: FiredRun,
     },
-    /// The slot could not be fired; a row in `horsies_schedule_fire_refusals` and
+    /// The slot could not be fired; a row in `perennial_schedule_fire_refusals` and
     /// feed event kind `10` were committed.
     Refused {
         fire_time: DateTime<Utc>,
@@ -1138,64 +1138,64 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
-         horsies.horsies_clock_timestamp() AS db_now, \
-         (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
+         perennial.perennial_clock_timestamp() AS db_now, \
+         (SELECT stored_value_limit FROM perennial.perennial_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
 
 static LOOKUP_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "schedules_lookup_name",
-    "SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = $1",
+    "SELECT schedule_name_id FROM perennial.perennial_schedule_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_SCHEDULE_NAME_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_lookup_name_by_id",
-    "SELECT name FROM horsies.horsies_schedule_names WHERE schedule_name_id = $1",
+    "SELECT name FROM perennial.perennial_schedule_names WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static NEXT_SCHEDULE_NAME_ID: TypedStatement = TypedStatement::new(
     "schedules_next_name_id",
-    "SELECT COALESCE(MAX(schedule_name_id), 0) + 1 AS next_id FROM horsies.horsies_schedule_names",
+    "SELECT COALESCE(MAX(schedule_name_id), 0) + 1 AS next_id FROM perennial.perennial_schedule_names",
     &[],
 );
 
 static INSERT_SCHEDULE_NAME: TypedStatement = TypedStatement::new(
     "schedules_insert_name",
-    "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
+    "INSERT INTO perennial.perennial_schedule_names (schedule_name_id, name) VALUES ($1, $2)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
 static LOOKUP_SCHEDULE_OWNER: TypedStatement = TypedStatement::new(
     "schedules_lookup_owner",
-    "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+    "SELECT owner FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static LOOKUP_TASK_TARGET: TypedStatement = TypedStatement::new(
     "schedules_lookup_task_target",
-    "SELECT task_name_id, kind FROM horsies.horsies_task_names WHERE name = $1",
+    "SELECT task_name_id, kind FROM perennial.perennial_task_names WHERE name = $1",
     &[ParameterType::Text],
 );
 
 static LOOKUP_WORKFLOW_TARGET: TypedStatement = TypedStatement::new(
     "schedules_lookup_workflow_target",
-    "SELECT w.workflow_id FROM horsies.horsies_workflows w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+    "SELECT w.workflow_id FROM perennial.perennial_workflows w \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = w.workflow_id \
      WHERE w.name = $1 AND wv.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
 );
 
 static CHECK_RETENTION_CLASS_FAMILY: TypedStatement = TypedStatement::new(
     "schedules_check_retention_class_family",
-    "SELECT family FROM horsies.horsies_retention_classes WHERE retention_class_id = $1",
+    "SELECT family FROM perennial.perennial_retention_classes WHERE retention_class_id = $1",
     &[ParameterType::Int2],
 );
 
 static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_insert_data_definition",
-    "INSERT INTO horsies.horsies_schedule_definitions ( \
+    "INSERT INTO perennial.perennial_schedule_definitions ( \
          schedule_name_id, command_id, request_digest, created_at, deadline_after, \
          task_name_id, workflow_id, workflow_version, catch_up, priority, retention_class_id, \
          owner, target_kind, input, pattern, time_zone \
@@ -1228,7 +1228,7 @@ static INSERT_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
 
 static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
     "schedules_update_data_definition",
-    "UPDATE horsies.horsies_schedule_definitions \
+    "UPDATE perennial.perennial_schedule_definitions \
      SET request_digest = $2, \
          deadline_after = CASE WHEN $3::bigint IS NULL THEN NULL \
                                ELSE ($3::bigint * interval '1 microsecond') \
@@ -1264,7 +1264,7 @@ static UPDATE_DATA_SCHEDULE_DEFINITION: TypedStatement = TypedStatement::new(
 
 static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_insert_state",
-    "INSERT INTO horsies.horsies_schedule_state ( \
+    "INSERT INTO perennial.perennial_schedule_state ( \
          schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
          last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
          firing_state, config_hash, updated_at, fire_deferred \
@@ -1283,7 +1283,7 @@ static INSERT_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
 
 static UPDATE_SCHEDULE_STATE_CONFIG_CHANGE: TypedStatement = TypedStatement::new(
     "schedules_update_state_config_change",
-    "UPDATE horsies.horsies_schedule_state \
+    "UPDATE perennial.perennial_schedule_state \
      SET next_fire_at = $2, config_hash = $3, updated_at = $4, fire_deferred = false \
      WHERE schedule_name_id = $1",
     &[
@@ -1309,8 +1309,8 @@ static LOCK_SCHEDULE_STATE_FOR_UPDATE: TypedStatement = TypedStatement::new(
          config_hash, \
          updated_at, \
          fire_deferred, \
-         horsies.horsies_now() AS db_now \
-     FROM horsies.horsies_schedule_state \
+         perennial.perennial_now() AS db_now \
+     FROM perennial.perennial_schedule_state \
      WHERE schedule_name_id = $1 \
      FOR UPDATE",
     &[ParameterType::Int4],
@@ -1340,33 +1340,33 @@ static READ_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
          d.time_zone, \
          d.command_id, \
          d.created_at \
-     FROM horsies.horsies_schedule_definitions d \
-     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM perennial.perennial_schedule_definitions d \
+     JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+     LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN perennial.perennial_workflows w ON w.workflow_id = d.workflow_id \
      WHERE d.schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static DELETE_SCHEDULE_STATE_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_delete_state_by_id",
-    "DELETE FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+    "DELETE FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
     &[ParameterType::Int4],
 );
 
 static DELETE_SCHEDULE_DEFINITION_BY_ID: TypedStatement = TypedStatement::new(
     "schedules_delete_definition_by_id",
-    "DELETE FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1 AND owner = 2",
+    "DELETE FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1 AND owner = 2",
     &[ParameterType::Int4],
 );
 
 static PAUSE_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_pause_state",
-    "UPDATE horsies.horsies_schedule_state \
+    "UPDATE perennial.perennial_schedule_state \
      SET firing_state = 2::smallint, \
-         paused_at = horsies.horsies_now(), \
+         paused_at = perennial.perennial_now(), \
          pause_command_id = $2, \
-         updated_at = horsies.horsies_now() \
+         updated_at = perennial.perennial_now() \
      WHERE schedule_name_id = $1 \
      RETURNING paused_at",
     &[ParameterType::Int4, ParameterType::Uuid],
@@ -1374,12 +1374,12 @@ static PAUSE_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
 
 static RESUME_SCHEDULE_STATE: TypedStatement = TypedStatement::new(
     "schedules_resume_state",
-    "UPDATE horsies.horsies_schedule_state \
+    "UPDATE perennial.perennial_schedule_state \
      SET firing_state = 1::smallint, \
          paused_at = NULL, \
          pause_command_id = NULL, \
-         resumed_at = horsies.horsies_clock_timestamp(), \
-         updated_at = horsies.horsies_now() \
+         resumed_at = perennial.perennial_clock_timestamp(), \
+         updated_at = perennial.perennial_now() \
      WHERE schedule_name_id = $1 \
      RETURNING resumed_at",
     &[ParameterType::Int4],
@@ -1399,18 +1399,18 @@ static PROBE_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS deleted_below, \
          coalesce( \
-             horsies.horsies_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
+             perennial.perennial_uuid_time($1) - ($2::bigint * interval '1 second') < m.deleted_below, \
              false \
          ) AS lost_to_retention \
      FROM (SELECT 1) AS _probe \
-     LEFT JOIN horsies.horsies_operator_commands c ON c.command_id = $1 \
-     LEFT JOIN horsies.horsies_sweep_marks m ON m.record_kind = 2",
+     LEFT JOIN perennial.perennial_operator_commands c ON c.command_id = $1 \
+     LEFT JOIN perennial.perennial_sweep_marks m ON m.record_kind = 2",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static INSERT_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
     "schedules_insert_operator_command",
-    "INSERT INTO horsies.horsies_operator_commands ( \
+    "INSERT INTO perennial.perennial_operator_commands ( \
          command_id, subject_id, issued_by_run_id, applied_at, subject_number, \
          issued_by_step_seq, kind, answer, answer_detail, operator_reason \
      ) VALUES ( \
@@ -1430,7 +1430,7 @@ static INSERT_SCHEDULE_OPERATOR_COMMAND: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "schedules_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -1466,11 +1466,11 @@ static READ_SCHEDULE_RECORD_BY_NAME: TypedStatement = TypedStatement::new(
          s.skipped_since_fire, \
          s.config_hash, \
          s.updated_at \
-     FROM horsies.horsies_schedule_names n \
-     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
-     JOIN horsies.horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
-     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM perennial.perennial_schedule_names n \
+     JOIN perennial.perennial_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
+     JOIN perennial.perennial_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
+     LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN perennial.perennial_workflows w ON w.workflow_id = d.workflow_id \
      WHERE n.name = $1",
     &[ParameterType::Text],
 );
@@ -1507,11 +1507,11 @@ static LIST_SCHEDULES_PAGE: TypedStatement = TypedStatement::new(
          s.skipped_since_fire, \
          s.config_hash, \
          s.updated_at \
-     FROM horsies.horsies_schedule_names n \
-     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
-     JOIN horsies.horsies_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
-     LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = d.task_name_id \
-     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM perennial.perennial_schedule_names n \
+     JOIN perennial.perennial_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
+     JOIN perennial.perennial_schedule_state s ON s.schedule_name_id = n.schedule_name_id \
+     LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = d.task_name_id \
+     LEFT JOIN perennial.perennial_workflows w ON w.workflow_id = d.workflow_id \
      WHERE ($1::smallint IS NULL OR d.owner = $1) \
        AND ($2::smallint IS NULL OR s.firing_state = $2) \
        AND ($3::text IS NULL OR (n.name, n.schedule_name_id) > ($3, $4)) \
@@ -1536,10 +1536,10 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
          tn.run_limit_scope, \
          rl.name AS run_limit_name, \
          rl.key_field AS run_limit_key_field \
-     FROM horsies.horsies_task_names tn \
-     JOIN horsies.horsies_queues q ON q.queue_id = tn.queue_id \
-     JOIN horsies.horsies_task_options o ON o.options_id = tn.options_id \
-     LEFT JOIN horsies.horsies_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
+     FROM perennial.perennial_task_names tn \
+     JOIN perennial.perennial_queues q ON q.queue_id = tn.queue_id \
+     JOIN perennial.perennial_task_options o ON o.options_id = tn.options_id \
+     LEFT JOIN perennial.perennial_run_limits rl ON rl.run_limit_id = tn.run_limit_id \
      WHERE tn.task_name_id = $1 \
        AND tn.kind = 1",
     &[ParameterType::Int4],
@@ -1548,7 +1548,7 @@ static LOAD_TASK_FIRE_METADATA: TypedStatement = TypedStatement::new(
 static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "schedules_load_family_retention_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 \
      ORDER BY retention_class_id ASC",
     &[ParameterType::Int2],
@@ -1557,19 +1557,19 @@ static LOAD_FAMILY_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
 static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::new(
     "schedules_insert_fire_refusal_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies.horsies_schedule_fire_refusals ( \
+         INSERT INTO perennial.perennial_schedule_fire_refusals ( \
              fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
          ) VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (schedule_name_id, fire_time) DO NOTHING \
          RETURNING fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  10::smallint, \
                  NULL::uuid, \
                  NULL::uuid, \
@@ -1595,7 +1595,7 @@ static INSERT_SCHEDULE_FIRE_REFUSAL_AND_FEED: TypedStatement = TypedStatement::n
 
 static UPDATE_SCHEDULE_STATE_AFTER_SKIP: TypedStatement = TypedStatement::new(
     "schedules_update_state_after_skip",
-    "UPDATE horsies.horsies_schedule_state \
+    "UPDATE perennial.perennial_schedule_state \
      SET next_fire_at = $2, \
          skipped_since_fire = $3, \
          updated_at = $4, \
@@ -1612,7 +1612,7 @@ static UPDATE_SCHEDULE_STATE_AFTER_SKIP: TypedStatement = TypedStatement::new(
 
 static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
     "schedules_update_state_after_fire",
-    "UPDATE horsies.horsies_schedule_state \
+    "UPDATE perennial.perennial_schedule_state \
      SET next_fire_at = $2, \
          last_fire_at = $3, \
          last_fire_subject_id = $4, \
@@ -1635,28 +1635,28 @@ static UPDATE_SCHEDULE_STATE_AFTER_FIRE: TypedStatement = TypedStatement::new(
 
 static SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "schedules_savepoint_leaf_probe",
-    "SAVEPOINT horsies_sched_leaf",
+    "SAVEPOINT perennial_sched_leaf",
 );
 static RELEASE_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "schedules_release_savepoint_leaf_probe",
-    "RELEASE SAVEPOINT horsies_sched_leaf",
+    "RELEASE SAVEPOINT perennial_sched_leaf",
 );
 static ROLLBACK_SAVEPOINT_LEAF_PROBE: SqlScript = SqlScript::new(
     "schedules_rollback_savepoint_leaf_probe",
-    "ROLLBACK TO SAVEPOINT horsies_sched_leaf",
+    "ROLLBACK TO SAVEPOINT perennial_sched_leaf",
 );
 
 static SAVEPOINT_FIRE_SLOT: SqlScript = SqlScript::new(
     "schedules_savepoint_fire_slot",
-    "SAVEPOINT horsies_sched_fire_slot",
+    "SAVEPOINT perennial_sched_fire_slot",
 );
 static RELEASE_SAVEPOINT_FIRE_SLOT: SqlScript = SqlScript::new(
     "schedules_release_savepoint_fire_slot",
-    "RELEASE SAVEPOINT horsies_sched_fire_slot",
+    "RELEASE SAVEPOINT perennial_sched_fire_slot",
 );
 static ROLLBACK_SAVEPOINT_FIRE_SLOT: SqlScript = SqlScript::new(
     "schedules_rollback_savepoint_fire_slot",
-    "ROLLBACK TO SAVEPOINT horsies_sched_fire_slot",
+    "ROLLBACK TO SAVEPOINT perennial_sched_fire_slot",
 );
 
 // ---------------------------------------------------------------------------
@@ -2888,7 +2888,7 @@ pub(crate) async fn update_data_schedule(
         let schedule_name_id: i32 = column(&name_row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id")
             .map_err(BrokerError::from)?;
 
-        // First row lock: horsies_schedule_state FOR UPDATE.
+        // First row lock: perennial_schedule_state FOR UPDATE.
         let state_rows = query_in(
             &mut tx,
             log,
@@ -2933,7 +2933,7 @@ pub(crate) async fn update_data_schedule(
             column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "config_hash")
                 .map_err(BrokerError::from)?;
 
-        // Separate read of horsies_schedule_definitions AFTER the state lock.
+        // Separate read of perennial_schedule_definitions AFTER the state lock.
         let owner_rows = query_in(
             &mut tx,
             log,
@@ -3092,8 +3092,8 @@ pub(crate) async fn update_data_schedule(
 
 /// Remove a data-owned schedule (operator command kind `8`).
 ///
-/// Deletes `horsies_schedule_state` and `horsies_schedule_definitions` while
-/// preserving the `horsies_schedule_names` row so later operations on the name
+/// Deletes `perennial_schedule_state` and `perennial_schedule_definitions` while
+/// preserving the `perennial_schedule_names` row so later operations on the name
 /// return [`ScheduleError::ScheduleWasRemoved`]. Refuses code-owned schedules
 /// with [`ScheduleError::ScheduleOwnedByCode`].
 pub(crate) async fn remove_data_schedule(
@@ -3127,7 +3127,7 @@ pub(crate) async fn remove_data_schedule(
         let schedule_name_id: i32 = column(&name_row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id")
             .map_err(BrokerError::from)?;
 
-        // First row lock: horsies_schedule_state FOR UPDATE (may be absent if removed).
+        // First row lock: perennial_schedule_state FOR UPDATE (may be absent if removed).
         let state_rows = query_in(
             &mut tx,
             log,
@@ -3295,7 +3295,7 @@ async fn refuse_schedule_with_no_definition_in_tx(
 }
 
 /// Pause a live schedule (operator command kind `14`), setting inline
-/// `horsies_schedule_state.firing_state = 2`. Allowed for both code-owned and
+/// `perennial_schedule_state.firing_state = 2`. Allowed for both code-owned and
 /// data-owned schedules.
 pub(crate) async fn pause_schedule(
     pool: &CorePool,
@@ -3457,7 +3457,7 @@ pub(crate) async fn pause_schedule(
 }
 
 /// Resume a paused schedule (operator command kind `15`), setting inline
-/// `horsies_schedule_state.firing_state = 1` and `resumed_at = horsies_clock_timestamp()`.
+/// `perennial_schedule_state.firing_state = 1` and `resumed_at = perennial_clock_timestamp()`.
 ///
 /// The fire times that passed during the pause are not skipped: the scheduler leaves a paused
 /// schedule as it is, and the first tick after the resume plans the missed fire times under
@@ -3776,8 +3776,8 @@ async fn load_family_retention_classes_in_tx(
     Ok(out)
 }
 
-/// Probe the run table of `family` (`horsies_task_runs_<leaf>` or
-/// `horsies_workflow_runs_<leaf>`) across its retention classes (current class
+/// Probe the run table of `family` (`perennial_task_runs_<leaf>` or
+/// `perennial_workflow_runs_<leaf>`) across its retention classes (current class
 /// first) using leaf-named PK queries (`(id, retention_class_id)`) guarded by a
 /// `SAVEPOINT` for `42P01` safety.
 async fn probe_existing_fire_run_in_tx(
@@ -3790,8 +3790,8 @@ async fn probe_existing_fire_run_in_tx(
     deadline: WorkDeadline,
 ) -> Result<Option<ExistingFireRun>, ScheduleError> {
     let runs_table = match family {
-        RetentionFamily::Task => "horsies_task_runs",
-        RetentionFamily::Workflow => "horsies_workflow_runs",
+        RetentionFamily::Task => "perennial_task_runs",
+        RetentionFamily::Workflow => "perennial_workflow_runs",
     };
     // Check preferred_class_id first, then remaining task retention classes.
     let ordered = classes
@@ -3803,7 +3803,7 @@ async fn probe_existing_fire_run_in_tx(
         let leaf_name = retention_leaf_name(runs_table, fire_id, class_id, meta)?;
         let sql = format!(
             "SELECT origin, schedule_name_id, request_digest \
-             FROM horsies.{leaf_name} \
+             FROM perennial.{leaf_name} \
              WHERE id = $1 AND retention_class_id = $2"
         );
         log.log_script(&SAVEPOINT_LEAF_PROBE);
@@ -4220,10 +4220,10 @@ fn has_time_for_one_more(deadline: WorkDeadline) -> bool {
 /// and leaves the rest due, so each transaction moves the schedule on.
 ///
 /// Multi-scheduler safety:
-/// - Acquires `horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE`
+/// - Acquires `perennial_schedule_state WHERE schedule_name_id = $1 FOR UPDATE`
 ///   as its first lock, reading the latest committed `firing_state` and
 ///   `next_fire_at`.
-/// - Reads `horsies_schedule_definitions` in a separate statement after the lock
+/// - Reads `perennial_schedule_definitions` in a separate statement after the lock
 ///   so any concurrent update or removal committed while waiting is observed.
 /// - Derives deterministic UUIDv7 `fire_id = try_mint_schedule_fire_id(name, fire_time)`
 ///   and checks `request_digest` idempotency across task retention classes,
@@ -4393,7 +4393,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
         batch_cap,
         codec,
     } = batch;
-    // 1. Lock horsies_schedule_state FOR UPDATE first.
+    // 1. Lock perennial_schedule_state FOR UPDATE first.
     let state_rows = query_in(
         tx,
         log,
@@ -4450,7 +4450,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
         ));
     }
 
-    // 2. Read horsies_schedule_definitions in a separate query AFTER acquiring the row lock.
+    // 2. Read perennial_schedule_definitions in a separate query AFTER acquiring the row lock.
     let Some(def) = read_schedule_definition_row_in_tx(tx, log, schedule_name_id, deadline).await?
     else {
         return Ok(FireBatchTurn::without_fire(
@@ -4672,7 +4672,7 @@ async fn fire_schedule_slot_in_tx_with_codec(
         BatchEnd::LeftFrom(fire_time) => (fire_time, false, true),
     };
     let state_skipped = pending_skipped;
-    // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
+    // 5. Advance perennial_schedule_state preserving last_fire CHECK invariants.
     if let (Some(fire_at), Some(subject_id)) = (last_created_fire_time, last_created_run_id) {
         let new_fire_count = old_fire_count.saturating_add(created_count);
         let _ = execute_in(
@@ -4732,8 +4732,8 @@ async fn fire_schedule_slot_in_tx_with_codec(
 /// (operator command kind `16`, answer `3`).
 ///
 /// Works even when the schedule is paused or when a previous automatic fire of
-/// `fire_time` was refused. Writes NO `horsies_schedule_fire_refusals` row on
-/// refusal, and writes NO `horsies_operator_commands` row when the slot was
+/// `fire_time` was refused. Writes NO `perennial_schedule_fire_refusals` row on
+/// refusal, and writes NO `perennial_operator_commands` row when the slot was
 /// already fired (`AlreadyFired`).
 pub(crate) async fn fire_schedule_now(
     pool: &CorePool,
@@ -4837,7 +4837,7 @@ async fn fire_schedule_now_in_tx(
     let schedule_name_id: i32 =
         column(&name_row, &LOOKUP_SCHEDULE_NAME, "schedule_name_id").map_err(BrokerError::from)?;
 
-    // First row lock: horsies_schedule_state FOR UPDATE.
+    // First row lock: perennial_schedule_state FOR UPDATE.
     let state_rows = query_in(
         tx,
         log,

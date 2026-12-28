@@ -1,4 +1,4 @@
-// Outside mailer client and process helpers for quick_start. Declared, not implemented. No horsies name.
+// Outside mailer client and process helpers for quick_start. Declared, not implemented. No Perennial name.
 
 export interface MailerClient {
   sendWelcome(request: { readonly userName: string; readonly toEmail: string }): Promise<{ readonly messageId: string }>;

@@ -33,7 +33,7 @@ use crate::core::width::item_index_i32;
 use crate::operations::wire::scalars::{every_client_reads, latest_readable_time};
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
-/// The registration of a task name, as `horsies_task_names` holds it.
+/// The registration of a task name, as `perennial_task_names` holds it.
 pub(crate) struct RegisteredTaskMeta {
     pub(crate) task_name_id: i32,
     pub(crate) kind: i16,

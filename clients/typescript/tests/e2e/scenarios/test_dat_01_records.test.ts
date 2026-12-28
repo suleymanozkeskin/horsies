@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -375,7 +375,7 @@ function isOverRegisteredLimit(refused: unknown): boolean {
     && value.reason.code === "VALUE_OVER_REGISTERED_LIMIT";
 }
 
-async function runRecords(app: H.Horsies, url: string): Promise<void> {
+async function runRecords(app: H.Perennial, url: string): Promise<void> {
   const prog = program();
 
   // Records through the caller, a graph, two child durable functions, eleven steps and a report task.
@@ -610,7 +610,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
   await invariants.checkNoStuckRun(app);
 }
 
-async function runResultTooLarge(app: H.Horsies): Promise<void> {
+async function runResultTooLarge(app: H.Perennial): Promise<void> {
   const prog = program();
   const sent = await harness.whenRangeOpen(() => app.send(prog.inflateText, LIMIT - STORED_TEXT_OVERHEAD + 1));
 

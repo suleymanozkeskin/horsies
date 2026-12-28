@@ -2,7 +2,7 @@
 //! it last is gone.
 //!
 //! The registry belongs to the newest live worker. Each registration writes the
-//! whole declaration of its worker, and `horsies_cluster_settings.registered_by`
+//! whole declaration of its worker, and `perennial_cluster_settings.registered_by`
 //! names the worker that wrote the registry last, because each write of a whole
 //! declaration writes that row. When that worker is gone (declared dead or
 //! stopped), the newest live worker writes its declaration again. So a late
@@ -19,7 +19,7 @@
 //!   declares the task writes its row again. A newer such worker takes the row
 //!   back from an older one.
 //! - The same holds for a schedule set that the last writer does not declare:
-//!   the set of another service. `horsies_schedule_sets.registered_by` names the
+//!   the set of another service. `perennial_schedule_sets.registered_by` names the
 //!   worker that wrote the set last. A live worker that declares the set writes
 //!   its schedules again when that worker is gone or older. A worker that
 //!   declares no set writes no schedule.
@@ -90,28 +90,28 @@ static READ_REGISTRY_OWNER: TypedStatement = TypedStatement::new(
          (me.dead_at IS NULL AND me.stopped_at IS NULL) AS this_worker_is_live, \
          s.registered_by AS last_writer, \
          coalesce(w.dead_at, w.stopped_at) AS last_writer_gone_at, \
-         horsies.horsies_now() AS read_at, \
+         perennial.perennial_now() AS read_at, \
          ( \
-             SELECT max(n.worker_id) FROM horsies.horsies_workers n \
+             SELECT max(n.worker_id) FROM perennial.perennial_workers n \
              WHERE n.dead_at IS NULL AND n.stopped_at IS NULL \
          ) AS newest_live_worker, \
          ARRAY( \
              SELECT t.name \
-             FROM horsies.horsies_task_names t \
-             JOIN horsies.horsies_workers r ON r.worker_id = t.registered_by \
+             FROM perennial.perennial_task_names t \
+             JOIN perennial.perennial_workers r ON r.worker_id = t.registered_by \
              WHERE t.name = ANY($2::text[]) \
                AND (r.dead_at IS NOT NULL OR r.stopped_at IS NOT NULL OR r.worker_id < $1) \
          ) AS tasks_to_write, \
          ( \
              SELECT c.name \
-             FROM horsies.horsies_schedule_sets c \
-             JOIN horsies.horsies_workers r ON r.worker_id = c.registered_by \
+             FROM perennial.perennial_schedule_sets c \
+             JOIN perennial.perennial_workers r ON r.worker_id = c.registered_by \
              WHERE c.name = $3 \
                AND (r.dead_at IS NOT NULL OR r.stopped_at IS NOT NULL OR r.worker_id < $1) \
          ) AS schedule_set_to_write \
-     FROM horsies.horsies_workers me \
-     CROSS JOIN horsies.horsies_cluster_settings s \
-     JOIN horsies.horsies_workers w ON w.worker_id = s.registered_by \
+     FROM perennial.perennial_workers me \
+     CROSS JOIN perennial.perennial_cluster_settings s \
+     JOIN perennial.perennial_workers w ON w.worker_id = s.registered_by \
      WHERE me.worker_id = $1",
     &[
         ParameterType::Int4,

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Final, Literal, Never, cast, dataclass_transform
 
-from horsies._reasons import HorsiesDefect
+from perennial._reasons import PerennialDefect
 
 __all__ = [
     'WireDecodeError',
@@ -45,8 +45,8 @@ _WIRE_MICROS_MAXIMUM: Final = 2**63 - 1
 """A length of time is a signed 64-bit count of microseconds on the wire."""
 
 
-class WireDecodeError(HorsiesDefect):
-    """A defect: wire bytes from horsies-core do not match the schema that this build was generated from.
+class WireDecodeError(PerennialDefect):
+    """A defect: wire bytes from perennial-core do not match the schema that this build was generated from.
 
     The core answered a shape that this build does not know (a missing member, an unknown tag or choice). `cause`
     names the wire field or the fact.
@@ -56,7 +56,7 @@ class WireDecodeError(HorsiesDefect):
         super().__init__('wire decode', cause)
 
 
-class WireEncodeError(HorsiesDefect):
+class WireEncodeError(PerennialDefect):
     """A defect: a request reached the generated wire encoder in a form that the call must have refused first.
 
     A request class that the encoder does not know, or a datetime without a time zone (the call answers
@@ -103,10 +103,10 @@ class WireRecord(metaclass=WireRecordType):
                 _set_member(self, name, _default_of(self, name))
 
     def __setattr__(self, name: str, value: object) -> Never:
-        raise HorsiesDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was written')
+        raise PerennialDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was written')
 
     def __delattr__(self, name: str) -> Never:
-        raise HorsiesDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was deleted')
+        raise PerennialDefect(type(self).__qualname__, f'a wire record is frozen, and its member {name!r} was deleted')
 
     def __eq__(self, other: object) -> bool:
         if type(self) is not type(other):
@@ -142,7 +142,7 @@ def _default_of(record: WireRecord, name: str) -> object:
     """A record that is made without a member that has no default is a defect of the client."""
     defaults = type(record).member_defaults
     if name not in defaults:
-        raise HorsiesDefect(type(record).__qualname__, f'the record is made without its member {name!r}')
+        raise PerennialDefect(type(record).__qualname__, f'the record is made without its member {name!r}')
     return defaults[name]
 
 
@@ -298,7 +298,7 @@ class OperationMeta:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RefusalRecord:
-    """Decoded wire refusal record produced by horsies-core."""
+    """Decoded wire refusal record produced by perennial-core."""
 
     refusal_class: str
     code: str

@@ -127,7 +127,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     let fx = feed_fixture().await;
     let observer = crate::test_support::connect(fx.pool.url()).await;
     observer
-        .batch_execute("DELETE FROM horsies.horsies_feed_counter")
+        .batch_execute("DELETE FROM perennial.perennial_feed_counter")
         .await
         .expect("remove the counter row");
     write_n_groups(&observer, 4).await;
@@ -139,7 +139,7 @@ async fn with_no_counter_row_every_pending_group_stays_pending_and_the_row_makes
     assert!(sequenced_groups(&observer).await.is_empty());
     observer
         .batch_execute(
-            "INSERT INTO horsies.horsies_feed_counter (next_position, dropped_below) VALUES (1, 1)",
+            "INSERT INTO perennial.perennial_feed_counter (next_position, dropped_below) VALUES (1, 1)",
         )
         .await
         .expect("seed the counter row");
@@ -163,7 +163,7 @@ async fn a_failed_sequencer_transaction_leaves_every_group_pending_and_the_count
     let leaf = feed_leaf_name(1).expect("a leaf name");
     observer
         .batch_execute(&format!(
-            "ALTER TABLE horsies.{} ADD CONSTRAINT feed_test_refuses CHECK (position < 0)",
+            "ALTER TABLE perennial.{} ADD CONSTRAINT feed_test_refuses CHECK (position < 0)",
             leaf.as_str()
         ))
         .await
@@ -178,7 +178,7 @@ async fn a_failed_sequencer_transaction_leaves_every_group_pending_and_the_count
     assert_eq!(counter_next_position(&check).await, Some(1));
     check
         .batch_execute(&format!(
-            "ALTER TABLE horsies.{} DROP CONSTRAINT feed_test_refuses",
+            "ALTER TABLE perennial.{} DROP CONSTRAINT feed_test_refuses",
             leaf.as_str()
         ))
         .await
@@ -200,7 +200,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     write_n_groups(&observer, 6).await;
     let before: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
             &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
@@ -215,7 +215,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     );
     let payloads: Vec<String> = observer
         .query(
-            "SELECT payload FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT payload FROM perennial.perennial_notice_outbox WHERE channel = $1",
             &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
@@ -235,7 +235,7 @@ async fn a_sequencer_that_moves_groups_owes_one_doorbell_notice_and_one_that_mov
     assert_eq!(none, SequencerOutcome::NothingPending);
     let after: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
             &[&crate::core::defaults::FEED_DOORBELL_CHANNEL],
         )
         .await
@@ -336,7 +336,7 @@ async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_i
     );
     let dropped_below: i64 = client
         .query_one(
-            "SELECT dropped_below FROM horsies.horsies_feed_counter",
+            "SELECT dropped_below FROM perennial.perennial_feed_counter",
             &[],
         )
         .await
@@ -344,7 +344,7 @@ async fn the_install_writes_the_counter_row_so_a_group_before_any_registration_i
         .get(0);
     assert_eq!(dropped_below, 1);
     let answer: i32 = client
-        .query_one("SELECT horsies.horsies_feed_sequence(10)", &[])
+        .query_one("SELECT perennial.perennial_feed_sequence(10)", &[])
         .await
         .expect("sequence an empty feed")
         .get(0);
@@ -362,8 +362,8 @@ const TAKEN: i32 = 60;
 async fn write_interleaved_groups(client: &tokio_postgres::Client) {
     client
         .batch_execute(&format!(
-            "INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT 1 + g % {TRANSACTIONS}, nextval('horsies.horsies_feed_pending_seq'), 1, \
+            "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+             SELECT 1 + g % {TRANSACTIONS}, nextval('perennial.perennial_feed_pending_seq'), 1, \
                     overlay(decode(repeat('00', 58), 'hex') PLACING int8send(g) FROM 3 FOR 8) \
              FROM generate_series(1, {TRANSACTIONS} * {GROUPS_EACH}) g"
         ))
@@ -377,11 +377,11 @@ const LEFT_AT_ANALYZE: i64 = 5;
 /// The table after a quiet moment: many pages, and statistics that expect five groups. A join
 /// of the taken transactions with the table reads the whole table for each of them then.
 const ANALYZED_WHILE_ALMOST_EMPTY: &str = "\
-     ALTER TABLE horsies.horsies_feed_pending SET (autovacuum_enabled = off); \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     ALTER TABLE perennial.perennial_feed_pending SET (autovacuum_enabled = off); \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT 1000000 + g, g, 1, decode(repeat('00', 58), 'hex') FROM generate_series(1, 20000) g; \
-     DELETE FROM horsies.horsies_feed_pending WHERE xact_id > 1000005; \
-     ANALYZE horsies.horsies_feed_pending";
+     DELETE FROM perennial.perennial_feed_pending WHERE xact_id > 1000005; \
+     ANALYZE perennial.perennial_feed_pending";
 
 /// The table of the pending groups has no index, so each read of it is a read of the whole
 /// table: one to find the oldest transactions, one to delete their groups, for a batch of any
@@ -397,7 +397,7 @@ async fn a_sequence_reads_the_pending_groups_two_times_for_a_batch_of_many_trans
     let state = writer
         .query_one(
             "SELECT reltuples::bigint, relpages FROM pg_class \
-             WHERE oid = 'horsies.horsies_feed_pending'::regclass",
+             WHERE oid = 'perennial.perennial_feed_pending'::regclass",
             &[],
         )
         .await
@@ -416,14 +416,14 @@ async fn a_sequence_reads_the_pending_groups_two_times_for_a_batch_of_many_trans
             .await
             .expect("begin in a session of the core");
         let moved: i32 = session
-            .query_one("SELECT horsies.horsies_feed_sequence($1)", &[&TAKEN])
+            .query_one("SELECT perennial.perennial_feed_sequence($1)", &[&TAKEN])
             .await
             .expect("sequence")
             .get(0);
         let read = session
             .query_one(
                 "SELECT seq_scan, seq_tup_read FROM pg_stat_xact_user_tables \
-                 WHERE schemaname = 'horsies' AND relname = 'horsies_feed_pending'",
+                 WHERE schemaname = 'perennial' AND relname = 'perennial_feed_pending'",
                 &[],
             )
             .await
@@ -449,7 +449,7 @@ async fn the_groups_get_their_positions_by_transaction_and_place_across_two_batc
     write_interleaved_groups(&client).await;
     let expected: Vec<(i64, Vec<u8>)> = client
         .query(
-            "SELECT xact_id, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            "SELECT xact_id, events FROM perennial.perennial_feed_pending ORDER BY xact_id, seq",
             &[],
         )
         .await
@@ -461,7 +461,7 @@ async fn the_groups_get_their_positions_by_transaction_and_place_across_two_batc
     let mut moved = Vec::new();
     for _batch in 0..2 {
         let row = client
-            .query_one("SELECT horsies.horsies_feed_sequence($1)", &[&TAKEN])
+            .query_one("SELECT perennial.perennial_feed_sequence($1)", &[&TAKEN])
             .await
             .expect("sequence");
         moved.push(row.get::<_, i32>(0));
@@ -471,7 +471,7 @@ async fn the_groups_get_their_positions_by_transaction_and_place_across_two_batc
     assert_eq!(moved, [TAKEN * GROUPS_EACH, left * GROUPS_EACH]);
     let sequenced = client
         .query(
-            "SELECT position, xact_id, events FROM horsies.horsies_feed_events ORDER BY position",
+            "SELECT position, xact_id, events FROM perennial.perennial_feed_events ORDER BY position",
             &[],
         )
         .await

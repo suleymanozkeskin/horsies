@@ -41,7 +41,7 @@ fn left_to_the_test<A>(commit: CallerCommit<A>) -> A {
     outcome
 }
 
-/// One task send in the open transaction `tx` on the horsies database.
+/// One task send in the open transaction `tx` on the Perennial database.
 pub(crate) async fn send_in_caller_tx(
     tx: &mut Transaction<'_>,
     _log: StatementLog,
@@ -58,7 +58,7 @@ pub(crate) async fn send_in_caller_tx(
         .map_err(outbox_error_of)
 }
 
-/// One task send batch in the open transaction `tx` on the horsies database.
+/// One task send batch in the open transaction `tx` on the Perennial database.
 pub(crate) async fn send_batch_in_caller_tx(
     tx: &mut Transaction<'_>,
     _log: StatementLog,

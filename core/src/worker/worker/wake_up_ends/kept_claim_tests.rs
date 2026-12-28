@@ -59,8 +59,8 @@ struct Entry {
 async fn entry_of(client: &Client, run: Uuid) -> Entry {
     let row = client
         .query_one(
-            "SELECT state, worker_id, claim_generation, due_at > horsies.horsies_now() \
-             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state, worker_id, claim_generation, due_at > perennial.perennial_now() \
+             FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -96,7 +96,7 @@ async fn take_the_run(holder: &Client, run: Uuid) {
     holder.batch_execute("BEGIN").await.expect("begin");
     let _held = holder
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &run],
         )
         .await
@@ -117,10 +117,10 @@ async fn arm_once_claimed(reader: &Client, holder: &Client, run: Uuid) -> String
     }
     holder
         .query_one(
-            "SELECT horsies.horsies_arm_wake_up( \
+            "SELECT perennial.perennial_arm_wake_up( \
                  q.workflow_run_id, q.retention_class_id, q.route_id, q.priority, \
-                 horsies.horsies_now()) \
-             FROM horsies.horsies_wake_up_queue q WHERE q.workflow_run_id = $1",
+                 perennial.perennial_now()) \
+             FROM perennial.perennial_wake_up_queue q WHERE q.workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -268,7 +268,7 @@ async fn a_give_back_that_waited_in_the_server_ends_the_tries_of_its_claim_step(
     holder.batch_execute("BEGIN").await.expect("begin");
     let held = holder
         .execute(
-            "SELECT 1 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
             &[&kept.run],
         )
         .await

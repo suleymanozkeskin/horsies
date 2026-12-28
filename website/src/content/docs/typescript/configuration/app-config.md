@@ -1,20 +1,20 @@
 ---
 title: App Config
-summary: Build the app with Horsies.create from definitions and settings, read its problems, and set the database, the worker, the scheduler, queues, run limits, retention, the cluster settings, telemetry and the value codec.
+summary: Build the app with Perennial.create from definitions and settings, read its problems, and set the database, the worker, the scheduler, queues, run limits, retention, the cluster settings, telemetry and the value codec.
 related: [../tasks/defining-tasks, ../workers/worker-setup, ../scheduling/schedule-config, ../operations/send-in-your-transaction, ../../configuration/broker-config, ../../configuration/retention-config]
-tags: [typescript, configuration, Horsies.create, Database, Worker, Queue, RunLimit, Cluster, Telemetry, ValueCodec]
+tags: [typescript, configuration, Perennial.create, Database, Worker, Queue, RunLimit, Cluster, Telemetry, ValueCodec]
 ---
 
 # App Config
 
-`Horsies` is the app of a TypeScript process. Every process of a deployment builds the same app with `Horsies.create(definitions, options)`. The settings are plain objects. `Horsies.create` checks each value and opens no connection.
+`Perennial` is the app of a TypeScript process. Every process of a deployment builds the same app with `Perennial.create(definitions, options)`. The settings are plain objects. `Perennial.create` checks each value and opens no connection.
 
 ## Create the App
 
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, type TaskResult } from "horsies";
+import { Cap, defineTask, Definitions, Duration, h, implement, ok, Queue, Retention, RunLimit, type TaskResult } from "perennial-engine";
 
 // A queue with a priority and a cap on the attempts that run at once.
 export const REPORTS = Queue("reports", { priority: 20, cap: Cap.atMost(4) });
@@ -53,7 +53,7 @@ export const definitions = Definitions({
 ```ts title="app.ts"
 import { gunzipSync, gzipSync } from "node:zlib";
 
-import { Duration, Horsies, type ValueCodec } from "horsies";
+import { Duration, Perennial, type ValueCodec } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
 // Every process of the app declares the same codec. This one compresses each stored value.
@@ -62,7 +62,7 @@ const gzipCodec: ValueCodec = {
   decode: (data) => new Uint8Array(gunzipSync(data)),
 };
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: {
     url: process.env["DATABASE_URL"] ?? "",
     poolSize: 8,
@@ -92,9 +92,9 @@ export const app = created.value;
 Run it:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 ```
 
 ```text
@@ -105,34 +105,34 @@ check passed: 1 definitions, 0 builders
 [WORKER] a lost worker is declared dead after 160 s (self_stop_after 120 s + beat_interval 5 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 185 s (+ beat_interval 5 s + kill of the children 5 s + 3 recovery turns of 5 s)
 ```
 
-- `Definitions` is the registry of the program. It lists each body with `implement(...)`. The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database). A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
-- `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
-- The module exports `app` for `horsies worker` and `horsies check`. A module that builds no app can export its `definitions` for `horsies check`. See [CLI Reference](/horsies/typescript/cli/).
+- `Definitions` is the registry of the program. It lists each body with `implement(...)`. The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/perennial/tasks/defining-tasks/#one-registry-for-one-database). A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
+- `Perennial.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
+- The module exports `app` for `perennial worker` and `perennial check`. A module that builds no app can export its `definitions` for `perennial check`. See [CLI Reference](/perennial/typescript/cli/).
 
 ## Options
 
 | Option | Meaning |
 |--------|---------|
-| `database` | The horsies database. Required. |
+| `database` | The Perennial database. Required. |
 | `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
-| `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
-| `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
-| `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
+| `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/perennial/typescript/workers/worker-setup/). |
+| `scheduler` | Runs the scheduler in this worker: it fires the schedules of the code and of the database. Absent: the worker fires none, and `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` when the definitions list a schedule. See [Schedule Config](/perennial/typescript/scheduling/schedule-config/). |
+| `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/perennial/typescript/operations/send-in-your-transaction/). |
 | `telemetry` | Logs, the metrics port and the trace endpoint. |
 | `valueCodec` | Encodes each stored value. Absent: values are stored as they are. |
 | `refuseSendsAndStarts` | This process refuses sends, starts, signal-or-starts and reruns with `SENDS_AND_STARTS_TURNED_OFF`. For a rolling deploy. The default is `false`. |
 
 ## Read a Problem
 
-An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`, a `subject`, a `detail` and a `location`. `"PROBLEM"` blocks a start. `"FINDING"` does not. `location` is a `SourceLocation` (`file`, `line`, `column`: the place where you change the code) or a `NoSourceLocation` (`cause`). `horsies check` also prints a suggested fix for each problem. See [CLI Reference](/horsies/typescript/cli/#horsies-check).
+An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`, a `subject`, a `detail` and a `location`. `"PROBLEM"` blocks a start. `"FINDING"` does not. `location` is a `SourceLocation` (`file`, `line`, `column`: the place where you change the code) or a `NoSourceLocation` (`cause`). `perennial check` also prints a suggested fix for each problem. See [CLI Reference](/perennial/typescript/cli/#perennial-check).
 
 `bad.ts`:
 
 ```ts title="bad.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { definitions } from "./tasks.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: "not a url" },
   worker: { name: "", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
 });
@@ -148,21 +148,21 @@ if (created.kind === "ERR") {
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check reads the source files that declare the definitions, and no database. One answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
+The check reads the source files that declare the definitions, and no database. One answer can hold several problems. `perennial check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 
 | Field | Meaning |
 |-------|---------|
-| `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
-| `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
+| `url` | The PostgreSQL URL. Required. Perennial never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
+| `poolSize` | The most connections of the pool for the calls of your own code: 1 or more. The default is 15. A worker has its own pools: see [Connections of a Worker](/perennial/workers/worker-architecture/#connections-of-a-worker). |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. The wait counts against the time of the statements after it: both have 30 s together, or `acquireTimeout` when that is longer. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
-| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `horsies.sql` (`configureLogging`): see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `perennial.sql` logger. The default is `false`. A process that only sends writes these records only with the threshold INFO on `perennial.sql` (`configureLogging`): see [Logs](/perennial/observability/logs/#the-lines-of-the-worker). |
 
-horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
@@ -178,7 +178,7 @@ A definition names its queue with `queue:`. A definition that names none uses `Q
 
 - `whenFull: "REFUSE"`: a send gives `NOT_SENT` and a start gives `NOT_STARTED`, with `RUN_LIMIT_FULL`. A delayed run, or a run of a caller transaction, that finds the limit full when it arrives ends `CANCELLED` with `REFUSED_BY_RUN_LIMIT`.
 - `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
-- `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
+- `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/perennial/typescript/monitoring/monitoring-queries/).
 - `placeReuseDelay`: the time for which a place stays closed. `PlaceReuseDelay.fromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
 
 `limit.ts` sends three runs for one customer and one run for another, with no worker. The limit is 2 for each customer:
@@ -239,7 +239,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Telemetry
 
-`telemetry: { logs, metrics, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metrics: { port, host }` serves the metrics of the worker in the Prometheus text format, and its health probes. `host` is `"localhost"` when it is absent; `"0.0.0.0"` listens on every IPv4 address. With no `metrics` the worker serves no endpoint. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metrics, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/perennial/observability/logs/#the-lines-of-the-worker). `metrics: { port, host }` serves the metrics of the worker in the Prometheus text format, and its health probes. `host` is `"localhost"` when it is absent; `"0.0.0.0"` listens on every IPv4 address. With no `metrics` the worker serves no endpoint. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/perennial/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

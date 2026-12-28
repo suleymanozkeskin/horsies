@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 
-use horsies::{
+use perennial::{
     Client, DurableFunction, KeyedSignalOutcome, PageRequest, PublishedReadAnswer, Reason,
     RunFilter, RunSummary, Signal, Value, WorkflowRunId,
 };
@@ -56,7 +56,7 @@ async fn decide<D: DurableFunction, P: Value + Copy>(
 async fn open_runs(app: &Client, name: &str) -> ScenarioResult<Vec<WorkflowRunId>> {
     let filter = RunFilter::open_workflow_runs()
         .name(name)
-        .states(&[horsies::OpenWorkflowRunState::Active]);
+        .states(&[perennial::OpenWorkflowRunState::Active]);
     let mut runs = Vec::new();
     let mut request = PageRequest::first(PAGE_SIZE);
     loop {

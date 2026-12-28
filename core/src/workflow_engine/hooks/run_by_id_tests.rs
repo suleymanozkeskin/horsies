@@ -218,7 +218,7 @@ async fn task_run_of(h: &GraphTestHarness, run: Uuid, origin: i16) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = $2",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin = $2",
             &[&run, &origin],
         )
         .await
@@ -259,7 +259,7 @@ async fn class_of_rerun(h: &GraphTestHarness, source: Uuid) -> Option<i16> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE rerun_of_task_run_id = $1",
+            "SELECT retention_class_id FROM perennial.perennial_task_runs WHERE rerun_of_task_run_id = $1",
             &[&source],
         )
         .await
@@ -319,7 +319,7 @@ async fn a_rerun_of_a_failed_hook_run_in_a_database_step_takes_the_class_of_its_
                         let answer = Arc::clone(&answer);
                         Box::pin(async move {
                             let rerun = json!({ "source": hook.to_string(), "reason": "again" });
-                            let args = json!({ "database": { "kind": "horsies" }, "call": rerun });
+                            let args = json!({ "database": { "kind": "engine" }, "call": rerun });
                             let meta = json!({ "op": "rerun_task_run_in_caller", "args": args });
                             let call = WireCall {
                                 meta: meta.to_string().into_bytes(),

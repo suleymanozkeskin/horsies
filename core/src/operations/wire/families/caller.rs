@@ -136,7 +136,7 @@ impl WireCallerOperation for SendTaskInCaller {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let send =
                         build::task_send(request.call, context, DefaultsFrom::TheRegistry).await?;
                     Ok(SendTaskInCaller::new(send, on.record_name))
@@ -177,7 +177,7 @@ impl WireCallerOperation for SendTaskBatchInCaller {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let batch =
                         build::task_send_batch(request.call, context, DefaultsFrom::TheRegistry)
                             .await?;
@@ -219,7 +219,7 @@ impl WireCallerOperation for RerunTaskRunInCaller {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let rerun = build::task_rerun(request.call, context).await?;
                     Ok(RerunTaskRunInCaller::new(
                         rerun,
@@ -270,7 +270,7 @@ impl WireCallerOperation for StartWorkflowInCaller {
             let on = database_of(context, &request.database)?;
             let definition = request.call.workflow.definition();
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let prepared =
                         build::workflow_start(request.call, context, contract_of::<Self>()).await?;
                     Ok(StartWorkflowInCaller::new(
@@ -316,7 +316,7 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
             let on = database_of(context, &request.database)?;
             let definition = request.call.workflow.definition();
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let prepared =
                         build::workflow_start_batch(request.call, context, contract_of::<Self>())
                             .await?;
@@ -362,7 +362,7 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
             match &on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let (rerun, _definition) =
                         build::workflow_rerun(request.call, context, contract_of::<Self>()).await?;
                     Ok(RerunWorkflowRunInCaller::new(
@@ -413,11 +413,11 @@ impl WireCallerOperation for SignalWorkflowInCaller {
         Box::pin(async move {
             let on = database_of(context, &request.database)?;
             match on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let (signal, knowledge) =
                         build::signal_in_caller(request.call, context, contract_of::<Self>())
                             .await?;
-                    SignalWorkflowInCaller::on_horsies(signal, knowledge, on.record_name)
+                    SignalWorkflowInCaller::on_perennial(signal, knowledge, on.record_name)
                         .map_err(BuildFailure::Refused)
                 }
                 CallerDatabase::App(outbox) => {
@@ -458,10 +458,10 @@ impl WireCallerOperation for SignalOrStartWorkflowInCaller {
             let on = database_of(context, &request.database)?;
             let definition = request.call.workflow.definition();
             match on.database {
-                CallerDatabase::Horsies => {
+                CallerDatabase::Engine => {
                     let call = build::signal_or_start(request.call, context, contract_of::<Self>())
                         .await?;
-                    SignalOrStartWorkflowInCaller::on_horsies(call, definition, on.record_name)
+                    SignalOrStartWorkflowInCaller::on_perennial(call, definition, on.record_name)
                         .map_err(BuildFailure::Refused)
                 }
                 CallerDatabase::App(outbox) => {

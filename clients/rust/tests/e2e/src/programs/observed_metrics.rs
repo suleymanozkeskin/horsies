@@ -1,6 +1,6 @@
 //! Scenario OBS-01 metrics: programs on a worker with a metrics endpoint.
 //!
-//! The worker reads the metrics port from `HORSIES_METRICS_PORT`. The CMP-01 shared async plan runs on one worker, and
+//! The worker reads the metrics port from `PERENNIAL_METRICS_PORT`. The CMP-01 shared async plan runs on one worker, and
 //! the test scrapes `/metrics` and compares the series with the database history of one composed run.
 //!
 //! The durable function `obs01_receiver` takes the letter with the match key of its input and ends. A letter with
@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Client, Config, Database, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, EndHook, Execution, InvalidConfig,
     MatchKeyRequired, MetricsEndpoint, NoError, RunEndHookInput, RunStop, Signal, Task, TaskSpec,
@@ -22,7 +22,7 @@ use crate::programs::common::BODY_TIMEOUT;
 use crate::programs::fulfilment::{self, Plan};
 use crate::selection::Mode;
 
-pub const METRICS_PORT_VARIABLE: &str = "HORSIES_METRICS_PORT";
+pub const METRICS_PORT_VARIABLE: &str = "PERENNIAL_METRICS_PORT";
 pub const PLAN: Plan = Plan::SharedAsync;
 const WORKFLOW_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// The bound of the wait for a letter: far above the run time of the scenario, so only a letter ends the wait.
@@ -49,7 +49,7 @@ pub struct ReceiverOut {
 
 pub struct ReceiverEnded;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ReceiverEnded {
     const NAME: &'static str = "obs01_receiver_ended";
     type Input = RunEndHookInput<ReceiverIn, ReceiverOut, NoError>;
@@ -72,7 +72,7 @@ impl Task for ReceiverEnded {
 
 pub struct Receiver;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Receiver {
     const NAME: &'static str = "obs01_receiver";
     const VERSION: u16 = 1;

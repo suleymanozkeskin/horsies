@@ -196,7 +196,7 @@ fn workflow(name: &str) -> Value {
 
 /// How many workflow runs the database holds.
 async fn workflow_runs_total(harness: &GraphTestHarness) -> i64 {
-    crate::test_support::sql::query_scalar("SELECT count(*) FROM horsies.horsies_workflow_runs")
+    crate::test_support::sql::query_scalar("SELECT count(*) FROM perennial.perennial_workflow_runs")
         .fetch_one(harness.db.client())
         .await
         .expect("count the workflow runs")

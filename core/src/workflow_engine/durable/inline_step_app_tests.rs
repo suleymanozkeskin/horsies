@@ -311,7 +311,7 @@ struct SentRun {
 }
 
 async fn send_and_read_typed(attempt: AttemptHandle) -> SentRun {
-    let request = caller_send_request(SENT_TASK, "{}", 14, CallerDatabaseWire::Horsies).call;
+    let request = caller_send_request(SENT_TASK, "{}", 14, CallerDatabaseWire::Engine).call;
     let sent = attempt
         .run_app::<SendTask>(request)
         .await
@@ -502,14 +502,14 @@ async fn an_inline_step_creates_no_run_when_the_sends_and_starts_are_turned_off(
     }
     let state = state.expect("the state read is answered");
     assert_eq!(state["state"]["kind"], "live", "{state}");
-    let runs = |table: &str| format!("SELECT count(*) FROM horsies.{table}");
+    let runs = |table: &str| format!("SELECT count(*) FROM perennial.{table}");
     assert_eq!(
-        count_rows(&fx, &runs("horsies_task_runs")).await,
+        count_rows(&fx, &runs("perennial_task_runs")).await,
         1,
         "the run of the step"
     );
     assert_eq!(
-        count_rows(&fx, &runs("horsies_workflow_runs")).await,
+        count_rows(&fx, &runs("perennial_workflow_runs")).await,
         1,
         "the parent run"
     );
@@ -589,7 +589,7 @@ async fn quarantined_run(fx: &DurableFixture) -> (Uuid, i64) {
         .db
         .client()
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -622,12 +622,12 @@ async fn declare_the_task_value(fx: &DurableFixture) {
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_value_names \
+            "INSERT INTO perennial.perennial_value_names \
                  (value_name_id, workflow_id, task_name_id, owner_kind, name) \
              SELECT (SELECT coalesce(max(value_name_id), 0) + 1 \
-                     FROM horsies.horsies_value_names), \
+                     FROM perennial.perennial_value_names), \
                     NULL, task_name_id, 1, $2 \
-             FROM horsies.horsies_task_names WHERE name = $1",
+             FROM perennial.perennial_task_names WHERE name = $1",
             &[&SENT_TASK, &TASK_VALUE],
         )
         .await
@@ -676,7 +676,7 @@ async fn send_lost_after_a_deploy(
     let deploy = crate::test_support::connect(&url).await;
     let changed = deploy
         .execute(
-            "UPDATE horsies.horsies_queues SET priority = priority + 1",
+            "UPDATE perennial.perennial_queues SET priority = priority + 1",
             &[],
         )
         .await
@@ -719,7 +719,7 @@ async fn the_lost_call_record_of_a_send_of_a_step_names_the_priority_of_its_run_
         .db
         .client()
         .query_one(
-            "SELECT priority FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT priority FROM perennial.perennial_task_runs WHERE id = $1",
             &[&recorded.task_run_id],
         )
         .await
@@ -857,12 +857,12 @@ async fn keep_the_handle(attempt: AttemptHandle) -> AttemptHandle {
 async fn written_rows(fx: &DurableFixture) -> [i64; 4] {
     let mut counts = [0; 4];
     for (count, table) in counts.iter_mut().zip([
-        "horsies_task_runs",
-        "horsies_workflow_runs",
-        "horsies_workflow_run_signals",
-        "horsies_operator_commands",
+        "perennial_task_runs",
+        "perennial_workflow_runs",
+        "perennial_workflow_run_signals",
+        "perennial_operator_commands",
     ]) {
-        *count = count_rows(fx, &format!("SELECT count(*) FROM horsies.{table}")).await;
+        *count = count_rows(fx, &format!("SELECT count(*) FROM perennial.{table}")).await;
     }
     counts
 }
@@ -958,7 +958,7 @@ async fn a_call_of_an_ended_inline_step_is_refused_while_its_wake_up_goes_on() {
         taken(&late_reply).expect("the code made the late call"),
     );
     assert_eq!(
-        count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await,
+        count_rows(&fx, "SELECT count(*) FROM perennial.perennial_task_runs").await,
         1,
         "the run of the step"
     );

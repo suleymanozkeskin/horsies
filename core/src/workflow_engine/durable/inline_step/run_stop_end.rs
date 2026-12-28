@@ -178,7 +178,7 @@ async fn cancel_step_in(
 ) -> Result<(), BrokerError> {
     let req = begun.req;
     let sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET state = $4, ended_at = $5, ended_rank = $6, \
              inline_attempt_claimed_at = NULL, \
              inline_attempt_began_at = NULL, \
@@ -226,7 +226,7 @@ async fn close_step_of_run_in(
 ) -> Result<(), BrokerError> {
     let req = begun.req;
     let sql = format!(
-        "UPDATE horsies.{run_leaf} \
+        "UPDATE perennial.{run_leaf} \
          SET open_steps = greatest(open_steps - 1, 0), next_ended_rank = next_ended_rank + 1 \
          WHERE id = $1 AND retention_class_id = $2",
         run_leaf = begun.run_leaf,

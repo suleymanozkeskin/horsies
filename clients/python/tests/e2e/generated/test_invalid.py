@@ -11,10 +11,10 @@ import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Final, get_args
 
-import horsies
+import perennial
 import pytest
 import pytest_asyncio
-from horsies.core.client_checks import HOST_FINDING_CODES
+from perennial.core.client_checks import HOST_FINDING_CODES
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.generated.case import Graph, Mode
 from tests.e2e.generated.check_inputs import CHECK_INPUTS
@@ -152,21 +152,21 @@ async def test_create_gives_the_refusal_of_check_for_a_mutated_graph(mutation: G
     await _assert_create(definitions, mutation.check, database_url)
 
 
-async def _assert_create(definitions: horsies.Definitions, expected: Refuses | Panics | Passes, url: str) -> None:
+async def _assert_create(definitions: perennial.Definitions, expected: Refuses | Panics | Passes, url: str) -> None:
     match expected:
         case Refuses(codes=codes):
-            created = await horsies.TestRuntime.create(definitions, url=url)
-            assert isinstance(created, horsies.Err), created
-            assert isinstance(created.error, horsies.InvalidConfig), created
+            created = await perennial.TestRuntime.create(definitions, url=url)
+            assert isinstance(created, perennial.Err), created
+            assert isinstance(created.error, perennial.InvalidConfig), created
             # A finding (a thing that the check could not verify) lists in `check` and never refuses `create`.
             refusing = codes - HOST_FINDING_CODES
             assert frozenset(problem.code.value for problem in created.error.problems) == refusing
         case Panics():
-            with pytest.raises(horsies.HorsiesDefect, match='core panicked'):
-                await horsies.TestRuntime.create(definitions, url=url)
+            with pytest.raises(perennial.PerennialDefect, match='core panicked'):
+                await perennial.TestRuntime.create(definitions, url=url)
         case Passes():
-            created = await horsies.TestRuntime.create(definitions, url=url)
-            assert isinstance(created, horsies.Ok), created
+            created = await perennial.TestRuntime.create(definitions, url=url)
+            assert isinstance(created, perennial.Ok), created
             await created.value.close()
 
 
@@ -263,8 +263,8 @@ async def test_create_answers_for_a_workflow_name_listed_under_two_forms(databas
     mutation = next(m for m in DEFINITION_MUTATIONS if m.name == TWO_FORMS_MUTATION)
     assert isinstance(mutation.expected, Refuses)
     definitions = with_extra(palette('isolated'), mutation.build())
-    created = await asyncio.wait_for(horsies.TestRuntime.create(definitions, url=database_url), CREATE_ANSWER_BOUND_SECONDS)
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    created = await asyncio.wait_for(perennial.TestRuntime.create(definitions, url=database_url), CREATE_ANSWER_BOUND_SECONDS)
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
 
 
 # --- The proof: a mutation whose code is changed fails its test --------------------------------------------------------------

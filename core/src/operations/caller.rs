@@ -41,12 +41,12 @@ pub use crate::core::history::rerun::{
 use crate::broker::owed_notices::WatchStart;
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam};
 use crate::core::history::rerun::caller::OwedAtCommit;
-use crate::operations::caller::failure::lift_horsies_database_fault;
+use crate::operations::caller::failure::lift_perennial_database_fault;
 use crate::operations::dispatch::{lost_caller_reply_kind, settle, Applied};
 use crate::operations::{sealed, CallName, OperationFuture};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal, RefusalCode,
-    RefusalSubject, SubjectTarget,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
+    RefusalCode, RefusalSubject, SubjectTarget,
 };
 
 /// A call inside the caller's transaction. Sealed: only the core implements
@@ -65,13 +65,13 @@ pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
     fn target(&self) -> SubjectTarget;
 
     /// Whether the call writes an outbox row of a separate app database and
-    /// never connects to the horsies database.
+    /// never connects to the Perennial database.
     fn is_outbox_call(&self) -> bool;
 
     /// Runs the call: its autocommit steps on the client's own pool, then its
     /// statements on `caller`. It never commits and never rolls back
     /// `caller`. The answer comes with what `caller` owes at its commit:
-    /// the notices that its statements owe in `horsies_notice_outbox`, which
+    /// the notices that its statements owe in `perennial_notice_outbox`, which
     /// [`dispatch_caller`] watches the commit of.
     fn apply<'a, T: CallerTransaction>(
         self,
@@ -84,7 +84,7 @@ pub trait CallerOperation: sealed::Sealed + Send + Sized + 'static {
 /// [`dispatch`](crate::operations::dispatch): the crash plan, the lost reply
 /// (answered as `CallerTransactionFailed` with a lost connection: the
 /// caller's connection is gone), the subject and the check of the allowed
-/// refusals. A defect panics with a [`HorsiesDefect`] payload.
+/// refusals. A defect panics with a [`PerennialDefect`] payload.
 ///
 /// An answered call whose statements owe notices in `caller` starts the
 /// watch of the caller's commit ([`watch_caller_commit`]): the commit pokes a
@@ -103,7 +103,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
     let applied = match faults {
         FaultSeam::Production => match op.apply(on, caller).await {
             Ok(commit) => Applied::Answered(watch_caller_commit(on, commit)),
-            Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
+            Err(failure) => Applied::Failed(lift_perennial_database_fault(failure)),
         },
         FaultSeam::TestRuntime(hooks) => {
             let erased = Box::pin(async move { op.apply(on, caller).await.map(AnyAnswer::new) });
@@ -114,7 +114,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
                             Some(point) => Applied::Crashed(point),
                             None => Applied::Answered(watch_caller_commit(on, commit)),
                         },
-                        Err(_) => HorsiesDefect {
+                        Err(_) => PerennialDefect {
                             subject: DefectSubject::Component(CoreComponent::Dispatch),
                             cause: DefectCause::ContractBroken {
                                 what: ContractDefect::FaultSeamChangedAnswer,
@@ -124,7 +124,7 @@ pub(crate) async fn dispatch_caller<'a, O: CallerOperation, T: CallerTransaction
                     }
                 }
                 Ok(CrashOr::Crashed(point)) => Applied::Crashed(point),
-                Err(failure) => Applied::Failed(lift_horsies_database_fault(failure)),
+                Err(failure) => Applied::Failed(lift_perennial_database_fault(failure)),
             }
         }
     };

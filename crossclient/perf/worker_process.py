@@ -1,7 +1,7 @@
 """A worker process started with the public CLI, as an operator starts it.
 
-``horsies worker <locator>`` starts the worker of the app module in 0.9.0.
-The harness runs the ``horsies`` script of its own environment, with the
+``perennial worker <locator>`` starts the worker of the app module in 0.9.0.
+The harness runs the ``perennial`` script of its own environment, with the
 working directory at the root of the checkout and ``PYTHONPATH`` pointing at
 the repository root so the worker imports the app module of that checkout.
 
@@ -27,10 +27,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Final
 
-WORKER_SCRIPT_NAME: Final = 'horsies'
+WORKER_SCRIPT_NAME: Final = 'perennial'
 """The console script of the library (``[project.scripts]`` of both releases)."""
 
-WORKER_LOG_PREFIX: Final = 'horsies-perf-worker-'
+WORKER_LOG_PREFIX: Final = 'perennial-perf-worker-'
 
 KILL_WAIT: Final = timedelta(seconds=10)
 """How long the harness waits for a process group that it killed to exit."""
@@ -121,7 +121,7 @@ type WorkerStop = WorkerStopped | WorkerKilled
 
 
 def cli_script() -> Path:
-    """The ``horsies`` script of the environment that runs the harness. Pure:
+    """The ``perennial`` script of the environment that runs the harness. Pure:
     it does not check that the file exists; ``start_worker`` reports that."""
     return Path(sysconfig.get_path('scripts')) / WORKER_SCRIPT_NAME
 

@@ -1,7 +1,7 @@
 ---
 title: Metric Reference
 section: shared
-summary: Every metric of horsies, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.
+summary: Every metric of Perennial, generated from the metric catalog of the core - its OpenTelemetry and Prometheus names, kind, unit, help text, labels and label values.
 related: [overview, metrics, fleet-collector, ../tasks/errors]
 tags: [observability, metrics, prometheus, opentelemetry, reference]
 ---
@@ -12,10 +12,10 @@ This page lists the 71 metrics of the metric catalog of the core, in catalog ord
 
 ## Names
 
-- Each metric has an OpenTelemetry name, for example `horsies.task.attempts`, and a Prometheus name, for example `horsies_task_attempts_total`.
+- Each metric has an OpenTelemetry name, for example `perennial.task.attempts`, and a Prometheus name, for example `perennial_task_attempts_total`.
 - The Prometheus name is the OpenTelemetry name with each `.` replaced by `_`, then the unit suffix (`_seconds` for `s`, `_bytes` for `By`), then `_total` for a counter.
-- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `horsies.task.name`.
-- A producer metric has attributes only. Its attribute keys are `horsies.task.name`, `horsies.queue`, `horsies.result` and `horsies.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `horsies_task_name`. A query on a producer series uses that name, not `task`.
+- Each worker metric and each fleet metric has labels. A label has a Prometheus label name, for example `task`, and an OpenTelemetry attribute key, for example `perennial.task.name`.
+- A producer metric has attributes only. Its attribute keys are `perennial.task.name`, `perennial.queue`, `perennial.result` and `perennial.workflow.name`. A Prometheus exporter writes the key with each `.` replaced by `_`, for example `perennial_task_name`. A query on a producer series uses that name, not `task`.
 - A label value that is not in the set of its label is written as the fallback value of the label. A label with no fallback value has a closed set.
 
 ## Recorders
@@ -23,21 +23,21 @@ This page lists the 71 metrics of the metric catalog of the core, in catalog ord
 | Recorder | Process | Metrics |
 | -------- | ------- | ------- |
 | worker | The core worker of each worker process records them. Its metrics endpoint (the metrics port of the telemetry setting, on `localhost`) serves them. | 51 |
-| producer | The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given. | 4 |
+| producer | The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of Perennial serves them. Their attributes have keys such as `perennial.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given. | 4 |
 | fleet collector | The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from PostgreSQL. | 16 |
 
 ## Series Bounds
 
 A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. Any other series exists from its first sample. The 43 worker metrics whose labels are all closed sets hold at most 775 series together. The other worker metrics have labels whose values the app declares, so the app decides their count:
 
-- [`horsies.task.attempts`](#horsiestaskattempts): `task`, `error_code`
-- [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known): `task`, `queue`
-- [`horsies.task.run.duration`](#horsiestaskrunduration): `task`
-- [`horsies.task.queue.duration`](#horsiestaskqueueduration): `queue`
-- [`horsies.task.retries`](#horsiestaskretries): `task`, `queue`, `error_code`
-- [`horsies.workflow.wake_ups`](#horsiesworkflowwake_ups): `workflow`
-- [`horsies.workflow.wake_up.duration`](#horsiesworkflowwake_upduration): `workflow`
-- [`horsies.schedule.fires.refused`](#horsiesschedulefiresrefused): `schedule`
+- [`perennial.task.attempts`](#perennialtaskattempts): `task`, `error_code`
+- [`perennial.task.attempts.end_not_known`](#perennialtaskattemptsend_not_known): `task`, `queue`
+- [`perennial.task.run.duration`](#perennialtaskrunduration): `task`
+- [`perennial.task.queue.duration`](#perennialtaskqueueduration): `queue`
+- [`perennial.task.retries`](#perennialtaskretries): `task`, `queue`, `error_code`
+- [`perennial.workflow.wake_ups`](#perennialworkflowwake_ups): `workflow`
+- [`perennial.workflow.wake_up.duration`](#perennialworkflowwake_upduration): `workflow`
+- [`perennial.schedule.fires.refused`](#perennialschedulefiresrefused): `schedule`
 
 ## Worker Metrics
 
@@ -45,131 +45,131 @@ The core worker of each worker process records them. Its metrics endpoint (the m
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
-| [`horsies.task.attempts`](#horsiestaskattempts) | `horsies_task_attempts_total` | counter | `task`, `execution`, `outcome`, `error_code` |
-| [`horsies.task.attempts.end_not_known`](#horsiestaskattemptsend_not_known) | `horsies_task_attempts_end_not_known_total` | counter | `task`, `queue`, `execution` |
-| [`horsies.task.run.duration`](#horsiestaskrunduration) | `horsies_task_run_duration_seconds` | histogram | `task`, `execution`, `outcome` |
-| [`horsies.task.queue.duration`](#horsiestaskqueueduration) | `horsies_task_queue_duration_seconds` | histogram | `queue`, `execution` |
-| [`horsies.task.slot_wait.duration`](#horsiestaskslot_waitduration) | `horsies_task_slot_wait_duration_seconds` | histogram | `execution` |
-| [`horsies.task.record.duration`](#horsiestaskrecordduration) | `horsies_task_record_duration_seconds` | histogram | `execution` |
-| [`horsies.task.retries`](#horsiestaskretries) | `horsies_task_retries_total` | counter | `task`, `queue`, `error_code` |
-| [`horsies.task.claims.released`](#horsiestaskclaimsreleased) | `horsies_task_claims_released_total` | counter | `reason` |
-| [`horsies.task.begins.refused`](#horsiestaskbeginsrefused) | `horsies_task_begins_refused_total` | counter | `sqlstate` |
-| [`horsies.end_path.retries`](#horsiesend_pathretries) | `horsies_end_path_retries_total` | counter | `cause` |
-| [`horsies.end_path.held_bytes`](#horsiesend_pathheld_bytes) | `horsies_end_path_held_bytes` | gauge | none |
-| [`horsies.end_path.held_ends`](#horsiesend_pathheld_ends) | `horsies_end_path_held_ends` | gauge | none |
-| [`horsies.end_path.held_ends.refused`](#horsiesend_pathheld_endsrefused) | `horsies_end_path_held_ends_refused_total` | counter | none |
-| [`horsies.end_path.span_ended`](#horsiesend_pathspan_ended) | `horsies_end_path_span_ended_total` | counter | none |
-| [`horsies.recovery.rows`](#horsiesrecoveryrows) | `horsies_recovery_rows_total` | counter | `action` |
-| [`horsies.recovery.pass.failures`](#horsiesrecoverypassfailures) | `horsies_recovery_pass_failures_total` | counter | `step` |
-| [`horsies.workflow.wake_ups`](#horsiesworkflowwake_ups) | `horsies_workflow_wake_ups_total` | counter | `workflow`, `seat_end` |
-| [`horsies.workflow.wake_ups.unwritten`](#horsiesworkflowwake_upsunwritten) | `horsies_workflow_wake_ups_unwritten_total` | counter | `cause` |
-| [`horsies.workflow.wake_up.begins.refused`](#horsiesworkflowwake_upbeginsrefused) | `horsies_workflow_wake_up_begins_refused_total` | counter | `sqlstate` |
-| [`horsies.workflow.wake_up.duration`](#horsiesworkflowwake_upduration) | `horsies_workflow_wake_up_duration_seconds` | histogram | `workflow`, `execution` |
-| [`horsies.workflow.steps.recorded`](#horsiesworkflowstepsrecorded) | `horsies_workflow_steps_recorded_total` | counter | none |
-| [`horsies.schedule.fires.refused`](#horsiesschedulefiresrefused) | `horsies_schedule_fires_refused_total` | counter | `schedule`, `cause` |
-| [`horsies.relay.commands`](#horsiesrelaycommands) | `horsies_relay_commands_total` | counter | `source`, `result` |
-| [`horsies.held_calls.refused`](#horsiesheld_callsrefused) | `horsies_held_calls_refused_total` | counter | `call`, `code` |
-| [`horsies.worker.children.started`](#horsiesworkerchildrenstarted) | `horsies_worker_children_started_total` | counter | `execution` |
-| [`horsies.worker.children.replaced`](#horsiesworkerchildrenreplaced) | `horsies_worker_children_replaced_total` | counter | `execution`, `reason` |
-| [`horsies.worker.child.boot.duration`](#horsiesworkerchildbootduration) | `horsies_worker_child_boot_duration_seconds` | histogram | `execution` |
-| [`horsies.worker.seats`](#horsiesworkerseats) | `horsies_worker_seats` | gauge | `execution` |
-| [`horsies.worker.seats.in_use`](#horsiesworkerseatsin_use) | `horsies_worker_seats_in_use` | gauge | `execution` |
-| [`horsies.worker.slots.down`](#horsiesworkerslotsdown) | `horsies_worker_slots_down` | gauge | `execution` |
-| [`horsies.worker.claim.passes`](#horsiesworkerclaimpasses) | `horsies_worker_claim_passes_total` | counter | `result` |
-| [`horsies.worker.beats.failed`](#horsiesworkerbeatsfailed) | `horsies_worker_beats_failed_total` | counter | none |
-| [`horsies.worker.listener.events`](#horsiesworkerlistenerevents) | `horsies_worker_listener_events_total` | counter | `event` |
-| [`horsies.worker.memory.rss`](#horsiesworkermemoryrss) | `horsies_worker_memory_rss_bytes` | gauge | `process` |
-| [`horsies.db.pool.oversized_evictions`](#horsiesdbpooloversized_evictions) | `horsies_db_pool_oversized_evictions_total` | counter | none |
-| [`horsies.feed.events`](#horsiesfeedevents) | `horsies_feed_events_total` | counter | `kind` |
-| [`horsies.feed.sequencer.groups`](#horsiesfeedsequencergroups) | `horsies_feed_sequencer_groups_total` | counter | none |
-| [`horsies.feed.sequencer.stalled_for`](#horsiesfeedsequencerstalled_for) | `horsies_feed_sequencer_stalled_for_seconds` | gauge | none |
-| [`horsies.feed.pending.groups`](#horsiesfeedpendinggroups) | `horsies_feed_pending_groups` | gauge | none |
-| [`horsies.runs.ended`](#horsiesrunsended) | `horsies_runs_ended_total` | counter | `family`, `end` |
-| [`horsies.workflow.quarantines`](#horsiesworkflowquarantines) | `horsies_workflow_quarantines_total` | counter | `reason` |
-| [`horsies.workflow.hooks.started`](#horsiesworkflowhooksstarted) | `horsies_workflow_hooks_started_total` | counter | `family` |
-| [`horsies.workflow.hooks.not_started`](#horsiesworkflowhooksnot_started) | `horsies_workflow_hooks_not_started_total` | counter | `cause` |
-| [`horsies.workflow.signals`](#horsiesworkflowsignals) | `horsies_workflow_signals_total` | counter | `outcome` |
-| [`horsies.retention.pinned.ranges`](#horsiesretentionpinnedranges) | `horsies_retention_pinned_ranges` | gauge | none |
-| [`horsies.retention.pinned.oldest_open_age`](#horsiesretentionpinnedoldest_open_age) | `horsies_retention_pinned_oldest_open_age_seconds` | gauge | none |
-| [`horsies.telemetry.events.dropped`](#horsiestelemetryeventsdropped) | `horsies_telemetry_events_dropped_total` | counter | `cause` |
-| [`horsies.telemetry.series.dropped`](#horsiestelemetryseriesdropped) | `horsies_telemetry_series_dropped_total` | counter | `metric` |
-| [`horsies.telemetry.handler.errors`](#horsiestelemetryhandlererrors) | `horsies_telemetry_handler_errors_total` | counter | none |
-| [`horsies.telemetry.handler.dropped`](#horsiestelemetryhandlerdropped) | `horsies_telemetry_handler_dropped_total` | counter | none |
-| [`horsies.worker.info`](#horsiesworkerinfo) | `horsies_worker_info` | gauge | `version`, `profile` |
+| [`perennial.task.attempts`](#perennialtaskattempts) | `perennial_task_attempts_total` | counter | `task`, `execution`, `outcome`, `error_code` |
+| [`perennial.task.attempts.end_not_known`](#perennialtaskattemptsend_not_known) | `perennial_task_attempts_end_not_known_total` | counter | `task`, `queue`, `execution` |
+| [`perennial.task.run.duration`](#perennialtaskrunduration) | `perennial_task_run_duration_seconds` | histogram | `task`, `execution`, `outcome` |
+| [`perennial.task.queue.duration`](#perennialtaskqueueduration) | `perennial_task_queue_duration_seconds` | histogram | `queue`, `execution` |
+| [`perennial.task.slot_wait.duration`](#perennialtaskslot_waitduration) | `perennial_task_slot_wait_duration_seconds` | histogram | `execution` |
+| [`perennial.task.record.duration`](#perennialtaskrecordduration) | `perennial_task_record_duration_seconds` | histogram | `execution` |
+| [`perennial.task.retries`](#perennialtaskretries) | `perennial_task_retries_total` | counter | `task`, `queue`, `error_code` |
+| [`perennial.task.claims.released`](#perennialtaskclaimsreleased) | `perennial_task_claims_released_total` | counter | `reason` |
+| [`perennial.task.begins.refused`](#perennialtaskbeginsrefused) | `perennial_task_begins_refused_total` | counter | `sqlstate` |
+| [`perennial.end_path.retries`](#perennialend_pathretries) | `perennial_end_path_retries_total` | counter | `cause` |
+| [`perennial.end_path.held_bytes`](#perennialend_pathheld_bytes) | `perennial_end_path_held_bytes` | gauge | none |
+| [`perennial.end_path.held_ends`](#perennialend_pathheld_ends) | `perennial_end_path_held_ends` | gauge | none |
+| [`perennial.end_path.held_ends.refused`](#perennialend_pathheld_endsrefused) | `perennial_end_path_held_ends_refused_total` | counter | none |
+| [`perennial.end_path.span_ended`](#perennialend_pathspan_ended) | `perennial_end_path_span_ended_total` | counter | none |
+| [`perennial.recovery.rows`](#perennialrecoveryrows) | `perennial_recovery_rows_total` | counter | `action` |
+| [`perennial.recovery.pass.failures`](#perennialrecoverypassfailures) | `perennial_recovery_pass_failures_total` | counter | `step` |
+| [`perennial.workflow.wake_ups`](#perennialworkflowwake_ups) | `perennial_workflow_wake_ups_total` | counter | `workflow`, `seat_end` |
+| [`perennial.workflow.wake_ups.unwritten`](#perennialworkflowwake_upsunwritten) | `perennial_workflow_wake_ups_unwritten_total` | counter | `cause` |
+| [`perennial.workflow.wake_up.begins.refused`](#perennialworkflowwake_upbeginsrefused) | `perennial_workflow_wake_up_begins_refused_total` | counter | `sqlstate` |
+| [`perennial.workflow.wake_up.duration`](#perennialworkflowwake_upduration) | `perennial_workflow_wake_up_duration_seconds` | histogram | `workflow`, `execution` |
+| [`perennial.workflow.steps.recorded`](#perennialworkflowstepsrecorded) | `perennial_workflow_steps_recorded_total` | counter | none |
+| [`perennial.schedule.fires.refused`](#perennialschedulefiresrefused) | `perennial_schedule_fires_refused_total` | counter | `schedule`, `cause` |
+| [`perennial.relay.commands`](#perennialrelaycommands) | `perennial_relay_commands_total` | counter | `source`, `result` |
+| [`perennial.held_calls.refused`](#perennialheld_callsrefused) | `perennial_held_calls_refused_total` | counter | `call`, `code` |
+| [`perennial.worker.children.started`](#perennialworkerchildrenstarted) | `perennial_worker_children_started_total` | counter | `execution` |
+| [`perennial.worker.children.replaced`](#perennialworkerchildrenreplaced) | `perennial_worker_children_replaced_total` | counter | `execution`, `reason` |
+| [`perennial.worker.child.boot.duration`](#perennialworkerchildbootduration) | `perennial_worker_child_boot_duration_seconds` | histogram | `execution` |
+| [`perennial.worker.seats`](#perennialworkerseats) | `perennial_worker_seats` | gauge | `execution` |
+| [`perennial.worker.seats.in_use`](#perennialworkerseatsin_use) | `perennial_worker_seats_in_use` | gauge | `execution` |
+| [`perennial.worker.slots.down`](#perennialworkerslotsdown) | `perennial_worker_slots_down` | gauge | `execution` |
+| [`perennial.worker.claim.passes`](#perennialworkerclaimpasses) | `perennial_worker_claim_passes_total` | counter | `result` |
+| [`perennial.worker.beats.failed`](#perennialworkerbeatsfailed) | `perennial_worker_beats_failed_total` | counter | none |
+| [`perennial.worker.listener.events`](#perennialworkerlistenerevents) | `perennial_worker_listener_events_total` | counter | `event` |
+| [`perennial.worker.memory.rss`](#perennialworkermemoryrss) | `perennial_worker_memory_rss_bytes` | gauge | `process` |
+| [`perennial.db.pool.oversized_evictions`](#perennialdbpooloversized_evictions) | `perennial_db_pool_oversized_evictions_total` | counter | none |
+| [`perennial.feed.events`](#perennialfeedevents) | `perennial_feed_events_total` | counter | `kind` |
+| [`perennial.feed.sequencer.groups`](#perennialfeedsequencergroups) | `perennial_feed_sequencer_groups_total` | counter | none |
+| [`perennial.feed.sequencer.stalled_for`](#perennialfeedsequencerstalled_for) | `perennial_feed_sequencer_stalled_for_seconds` | gauge | none |
+| [`perennial.feed.pending.groups`](#perennialfeedpendinggroups) | `perennial_feed_pending_groups` | gauge | none |
+| [`perennial.runs.ended`](#perennialrunsended) | `perennial_runs_ended_total` | counter | `family`, `end` |
+| [`perennial.workflow.quarantines`](#perennialworkflowquarantines) | `perennial_workflow_quarantines_total` | counter | `reason` |
+| [`perennial.workflow.hooks.started`](#perennialworkflowhooksstarted) | `perennial_workflow_hooks_started_total` | counter | `family` |
+| [`perennial.workflow.hooks.not_started`](#perennialworkflowhooksnot_started) | `perennial_workflow_hooks_not_started_total` | counter | `cause` |
+| [`perennial.workflow.signals`](#perennialworkflowsignals) | `perennial_workflow_signals_total` | counter | `outcome` |
+| [`perennial.retention.pinned.ranges`](#perennialretentionpinnedranges) | `perennial_retention_pinned_ranges` | gauge | none |
+| [`perennial.retention.pinned.oldest_open_age`](#perennialretentionpinnedoldest_open_age) | `perennial_retention_pinned_oldest_open_age_seconds` | gauge | none |
+| [`perennial.telemetry.events.dropped`](#perennialtelemetryeventsdropped) | `perennial_telemetry_events_dropped_total` | counter | `cause` |
+| [`perennial.telemetry.series.dropped`](#perennialtelemetryseriesdropped) | `perennial_telemetry_series_dropped_total` | counter | `metric` |
+| [`perennial.telemetry.handler.errors`](#perennialtelemetryhandlererrors) | `perennial_telemetry_handler_errors_total` | counter | none |
+| [`perennial.telemetry.handler.dropped`](#perennialtelemetryhandlerdropped) | `perennial_telemetry_handler_dropped_total` | counter | none |
+| [`perennial.worker.info`](#perennialworkerinfo) | `perennial_worker_info` | gauge | `version`, `profile` |
 
-### horsies.task.attempts
+### perennial.task.attempts
 
 Attempts that ended with a known outcome, by task, execution class, outcome and error code. A stopped attempt (outcome CANCELLED) has no error code.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_attempts_total` |
+| Prometheus name | `perennial_task_attempts_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
-| `outcome` / `horsies.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE`, `CANCELLED` |
+| `task` / `perennial.task.name` | the declared task names; any other value is `(unregistered)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `outcome` / `perennial.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE`, `CANCELLED` |
 | `error_code` / `error.type` | `""`, `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RESULT_DOES_NOT_READ_BACK`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `STEP_TRANSACTION_ABORTED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, `ATTEMPT_LOST_SEAT_START_FAILED`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, `WORKER_RESOLUTION_ERROR`, `RESULT_REFUSED_BY_VALUE_CODEC`, `RESULT_REFUSED_BY_DATABASE`, `TASK_CANCELLED`, `VALUE_TOO_LARGE_TO_RECORD`, `VALUE_TOO_LARGE_TO_PUBLISH`, then the declared custom error codes; any other value is `undeclared` |
 
-### horsies.task.attempts.end_not_known
+### perennial.task.attempts.end_not_known
 
 Attempts whose child was killed before its exit was seen; recovery decides the row.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_attempts_end_not_known_total` |
+| Prometheus name | `perennial_task_attempts_end_not_known_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `task` / `perennial.task.name` | the declared task names; any other value is `(unregistered)` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.task.run.duration
+### perennial.task.run.duration
 
 Time from the placement of an attempt on a child to the end that the worker saw, with the frame transit.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_run_duration_seconds` |
+| Prometheus name | `perennial_task_run_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Lines per series | 24: 21 buckets, `+Inf`, `_sum`, `_count` |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
-| `outcome` / `horsies.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE`, `CANCELLED` |
+| `task` / `perennial.task.name` | the declared task names; any other value is `(unregistered)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `outcome` / `perennial.task.outcome` | `COMPLETED`, `FAILED`, `WORKER_FAILURE`, `CANCELLED` |
 
-### horsies.task.queue.duration
+### perennial.task.queue.duration
 
 Time from the due time of a task to its claim, both from the database.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_queue_duration_seconds` |
+| Prometheus name | `perennial_task_queue_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Lines per series | 24: 21 buckets, `+Inf`, `_sum`, `_count` |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.task.slot_wait.duration
+### perennial.task.slot_wait.duration
 
 Time from the claim result in the worker to the placement of the attempt on a child.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_slot_wait_duration_seconds` |
+| Prometheus name | `perennial_task_slot_wait_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Series | At most 3 |
@@ -177,15 +177,15 @@ Time from the claim result in the worker to the placement of the attempt on a ch
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.task.record.duration
+### perennial.task.record.duration
 
 Time from the end that the worker saw to the end of the outcome write.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_record_duration_seconds` |
+| Prometheus name | `perennial_task_record_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Series | At most 3 |
@@ -193,46 +193,46 @@ Time from the end that the worker saw to the end of the outcome write.
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.task.retries
+### perennial.task.retries
 
 Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_retries_total` |
+| Prometheus name | `perennial_task_retries_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `task` / `horsies.task.name` | the declared task names; any other value is `(unregistered)` |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
+| `task` / `perennial.task.name` | the declared task names; any other value is `(unregistered)` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
 | `error_code` / `error.type` | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RESULT_DOES_NOT_READ_BACK`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT`, `TASK_STUCK`, `TASK_STUCK_AFTER_RETURN`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `STEP_TRANSACTION_ABORTED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_LOST_WITH_WORKER`, `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, `ATTEMPT_LOST_SEAT_LEASE_EXPIRED`, `ATTEMPT_LOST_SEAT_DEFECT`, `ATTEMPT_LOST_SEAT_START_TIMED_OUT`, `ATTEMPT_LOST_SEAT_START_FAILED`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED`, `SIGNAL_WAIT_TIMED_OUT`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME`, `WORKER_RESOLUTION_ERROR`, `RESULT_REFUSED_BY_VALUE_CODEC`, `RESULT_REFUSED_BY_DATABASE`, `TASK_CANCELLED`, `VALUE_TOO_LARGE_TO_RECORD`, `VALUE_TOO_LARGE_TO_PUBLISH`, then the declared custom error codes; any other value is `undeclared` |
 
-### horsies.task.claims.released
+### perennial.task.claims.released
 
 Claimed tasks that the worker released or dropped before they ran, by reason.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_claims_released_total` |
+| Prometheus name | `perennial_task_claims_released_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 16 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `source_state_conflict`, `task_absent`, `no_body`, `no_seat`, `moved_to_isolated_route`, `value_codec_refused`, `record_unreadable`, `claim_pass_ended_early`, `database_refused`, `not_due`, `not_begun_in_time` |
+| `reason` / `perennial.reason` | `pool_stopping`, `pool_failed`, `queue_full`, `no_child_of_its_kind`, `runner_beats_failed_closed`, `source_state_conflict`, `task_absent`, `no_body`, `no_seat`, `moved_to_isolated_route`, `value_codec_refused`, `record_unreadable`, `claim_pass_ended_early`, `database_refused`, `not_due`, `not_begun_in_time` |
 
-### horsies.task.begins.refused
+### perennial.task.begins.refused
 
 Begins of claimed attempts that the database refused with nothing counted for their run, by SQLSTATE: the cause is not of the run, or no begin of the same claim pass showed that it is. The attempt waits again after the release delay and uses no attempt, so a count that keeps rising needs an operator.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_begins_refused_total` |
+| Prometheus name | `perennial_task_begins_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 29 |
@@ -241,140 +241,140 @@ Begins of claimed attempts that the database refused with nothing counted for th
 | ------------------- | ------ |
 | `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `22001`, `22003`, `22P02`, `23502`, `23503`, `23505`, `23514`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
 
-### horsies.end_path.retries
+### perennial.end_path.retries
 
 End writes of attempts and of wake-ups that were sent again, by cause: a send that failed in a way that may clear, a full queue of the end batcher, or a lock that another transaction holds.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_end_path_retries_total` |
+| Prometheus name | `perennial_end_path_retries_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.end_path.resend_cause` | `send_failed`, `queue_full`, `lock_held` |
+| `cause` / `perennial.end_path.resend_cause` | `send_failed`, `queue_full`, `lock_held` |
 
-### horsies.end_path.held_bytes
+### perennial.end_path.held_bytes
 
 Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_end_path_held_bytes` |
+| Prometheus name | `perennial_end_path_held_bytes` |
 | Kind | gauge |
 | Unit | `By` (bytes) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.end_path.held_ends
+### perennial.end_path.held_ends
 
 Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_end_path_held_ends` |
+| Prometheus name | `perennial_end_path_held_ends` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.end_path.held_ends.refused
+### perennial.end_path.held_ends.refused
 
 Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_end_path_held_ends_refused_total` |
+| Prometheus name | `perennial_end_path_held_ends_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.end_path.span_ended
+### perennial.end_path.span_ended
 
 Ends whose end-write span ended before a send applied; stale recovery decides each row.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_end_path_span_ended_total` |
+| Prometheus name | `perennial_end_path_span_ended_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.recovery.rows
+### perennial.recovery.rows
 
 Rows that a reaper pass of the worker changed, by action.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_recovery_rows_total` |
+| Prometheus name | `perennial_recovery_rows_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 24 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `action` / `horsies.recovery.action` | `worker_declared_dead`, `worker_reaped`, `dead_worker_claim_released`, `claim_lease_expired`, `task_run_expired_before_attempt`, `task_run_expired_while_queue_paused`, `task_run_expired_waiting_for_place`, `workflow_run_expired_waiting_for_place`, `workflow_run_cancelled_by_end_window_waiting_for_place`, `workflow_run_ending_by_end_window_while_queue_paused`, `workflow_run_ending_by_deadline_while_queue_paused`, `arrival_admitted`, `arrival_queued`, `arrival_refused`, `workflow_arrival_admitted`, `workflow_arrival_queued`, `workflow_arrival_refused`, `limit_waiter_promoted`, `idle_limit_key_swept`, `change_waiter_woken`, `purged_workflow_runs`, `purged_workflow_owned_task_runs`, `purged_plain_task_runs`, `purged_fact_rows` |
+| `action` / `perennial.recovery.action` | `worker_declared_dead`, `worker_reaped`, `dead_worker_claim_released`, `claim_lease_expired`, `task_run_expired_before_attempt`, `task_run_expired_while_queue_paused`, `task_run_expired_waiting_for_place`, `workflow_run_expired_waiting_for_place`, `workflow_run_cancelled_by_end_window_waiting_for_place`, `workflow_run_ending_by_end_window_while_queue_paused`, `workflow_run_ending_by_deadline_while_queue_paused`, `arrival_admitted`, `arrival_queued`, `arrival_refused`, `workflow_arrival_admitted`, `workflow_arrival_queued`, `workflow_arrival_refused`, `limit_waiter_promoted`, `idle_limit_key_swept`, `change_waiter_woken`, `purged_workflow_runs`, `purged_workflow_owned_task_runs`, `purged_plain_task_runs`, `purged_fact_rows` |
 
-### horsies.recovery.pass.failures
+### perennial.recovery.pass.failures
 
 Recovery pass steps of the worker that failed, by step
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_recovery_pass_failures_total` |
+| Prometheus name | `perennial_recovery_pass_failures_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 17 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `step` / `horsies.recovery.step` | `declare_dead`, `reap_dead_workers`, `lease_expiry`, `task_deadlines`, `wake_up_deadlines`, `task_arrivals`, `workflow_arrivals`, `limit_grow`, `idle_limit_keys`, `partition_coverage`, `partition_close`, `partition_drop`, `partition_analyze`, `operational_sweeps`, `relay`, `change_waiters`, `purge` |
+| `step` / `perennial.recovery.step` | `declare_dead`, `reap_dead_workers`, `lease_expiry`, `task_deadlines`, `wake_up_deadlines`, `task_arrivals`, `workflow_arrivals`, `limit_grow`, `idle_limit_keys`, `partition_coverage`, `partition_close`, `partition_drop`, `partition_analyze`, `operational_sweeps`, `relay`, `change_waiters`, `purge` |
 
-### horsies.workflow.wake_ups
+### perennial.workflow.wake_ups
 
 Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. The seat end tells if the run waits, ended, or was quarantined. This worker wrote the end, or settled the child exit that owed it.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_ups_total` |
+| Prometheus name | `perennial_workflow_wake_ups_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `workflow` / `horsies.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
-| `seat_end` / `horsies.workflow.seat_end` | `SUSPENDED`, `RE_ARMED`, `YIELDED`, `WORKFLOW_RUN_ENDED`, `QUARANTINED_WORKFLOW_RUN`, `NEW_SEGMENT`, `WORKER_SHUTDOWN_DRAIN_BOUND`, `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`, `TIME_LIMIT_ALONE_IN_OWN_CODE`, `WORKER_LOST`, `LOST_WITH_SHARED_CHILD_PROCESS`, `KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP`, `BLOCKED_SHARED_EVENT_LOOP`, `STUCK_CHILD_KILLED`, `END_NOT_RECORDED`, `LOST_IN_REUSED_CHILD_PROCESS`, `TIME_LIMIT_ON_SHARED_SEAT`, `TIME_LIMIT_IN_DATABASE_CALL`, `BODY_ENDED`, `STOPPED_AT_STOP_REQUEST`, `KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `STORED_INPUT_UNREADABLE`, `SEAT_OCCUPANT_LEASE_EXPIRED`, `SEAT_DEFECT`, `DATABASE_CALL_FAILED`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE`, `RESULT_REFUSED_BY_VALUE_CODEC` |
+| `workflow` / `perennial.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
+| `seat_end` / `perennial.workflow.seat_end` | `SUSPENDED`, `RE_ARMED`, `YIELDED`, `WORKFLOW_RUN_ENDED`, `QUARANTINED_WORKFLOW_RUN`, `NEW_SEGMENT`, `WORKER_SHUTDOWN_DRAIN_BOUND`, `CRASHED_ALONE_IN_FRESH_CHILD_PROCESS`, `TIME_LIMIT_ALONE_IN_OWN_CODE`, `WORKER_LOST`, `LOST_WITH_SHARED_CHILD_PROCESS`, `KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP`, `BLOCKED_SHARED_EVENT_LOOP`, `STUCK_CHILD_KILLED`, `END_NOT_RECORDED`, `LOST_IN_REUSED_CHILD_PROCESS`, `TIME_LIMIT_ON_SHARED_SEAT`, `TIME_LIMIT_IN_DATABASE_CALL`, `BODY_ENDED`, `STOPPED_AT_STOP_REQUEST`, `KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT`, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, `STORED_INPUT_UNREADABLE`, `SEAT_OCCUPANT_LEASE_EXPIRED`, `SEAT_DEFECT`, `DATABASE_CALL_FAILED`, `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, `DATABASE_STATEMENT_REFUSED`, `RECORD_UNREADABLE`, `RESULT_REFUSED_BY_VALUE_CODEC` |
 
-### horsies.workflow.wake_ups.unwritten
+### perennial.workflow.wake_ups.unwritten
 
 Wake-ups for which this worker holds no written end; recovery decides each run. By cause: the end is not known, the wake-up was not dispatched, or it was not begun.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_ups_unwritten_total` |
+| Prometheus name | `perennial_workflow_wake_ups_unwritten_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 4 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.workflow.wake_up.cause` | `end_unknown`, `not_dispatched`, `not_begun`, `write_failed` |
+| `cause` / `perennial.workflow.wake_up.cause` | `end_unknown`, `not_dispatched`, `not_begun`, `write_failed` |
 
-### horsies.workflow.wake_up.begins.refused
+### perennial.workflow.wake_up.begins.refused
 
 Begins of claimed wake-ups that the database refused for a cause that stays, by SQLSTATE. The wake-up waits again after a delay that grows. In a pass that began another wake-up the refusal also counts toward the quarantine of its run, so a count that keeps rising needs an operator.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_up_begins_refused_total` |
+| Prometheus name | `perennial_workflow_wake_up_begins_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 29 |
@@ -383,120 +383,120 @@ Begins of claimed wake-ups that the database refused for a cause that stays, by 
 | ------------------- | ------ |
 | `sqlstate` / `db.response.status_code` | `42501`, `42P01`, `42703`, `42883`, `3F000`, `25006`, `22001`, `22003`, `22P02`, `23502`, `23503`, `23505`, `23514`, `23P01`, `40001`, `40P01`, `53000`, `53100`, `53200`, `53300`, `55000`, `55006`, `55P03`, `57014`, `58030`, `XX000`, `XX001`, `P0001`, `other` |
 
-### horsies.workflow.wake_up.duration
+### perennial.workflow.wake_up.duration
 
 Time from the placement of a wake-up on a child to its end that the worker saw, by workflow and execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_up_duration_seconds` |
+| Prometheus name | `perennial_workflow_wake_up_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Lines per series | 24: 21 buckets, `+Inf`, `_sum`, `_count` |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `workflow` / `horsies.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `workflow` / `perennial.workflow.name` | the declared workflow names; any other value is `(unregistered)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.workflow.steps.recorded
+### perennial.workflow.steps.recorded
 
 Steps that the wake-ups of this worker recorded.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_steps_recorded_total` |
+| Prometheus name | `perennial_workflow_steps_recorded_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.schedule.fires.refused
+### perennial.schedule.fires.refused
 
 Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_schedule_fires_refused_total` |
+| Prometheus name | `perennial_schedule_fires_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `schedule` / `horsies.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
-| `cause` / `horsies.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE`, `TARGET_IS_NOT_A_QUEUED_TASK` |
+| `schedule` / `perennial.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
+| `cause` / `perennial.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE`, `TARGET_IS_NOT_A_QUEUED_TASK` |
 
-### horsies.relay.commands
+### perennial.relay.commands
 
-Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in horsies.held_calls.refused, not here.
+Caller commands that a relay pass of this worker handled, by source database and result. A command that its apply refused counts in perennial.held_calls.refused, not here.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_relay_commands_total` |
+| Prometheus name | `perennial_relay_commands_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 10 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `source` / `horsies.relay.source` | `horsies_database`, `app_database` |
-| `result` / `horsies.result` | `applied`, `replayed`, `already_applied_cleaned`, `deferred`, `failed` |
+| `source` / `perennial.relay.source` | `perennial_database`, `app_database` |
+| `result` / `perennial.result` | `applied`, `replayed`, `already_applied_cleaned`, `deferred`, `failed` |
 
-### horsies.held_calls.refused
+### perennial.held_calls.refused
 
 Calls of tx.after_commit and of an app outbox that a relay pass of this worker refused at their apply, by call and refusal code. The caller transaction committed, and the call never applies. A batch counts once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_held_calls_refused_total` |
+| Prometheus name | `perennial_held_calls_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 420 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `call` / `horsies.held_call` | `SEND`, `SEND_BATCH`, `START`, `START_BATCH`, `SIGNAL`, `SIGNAL_OR_START`, `RERUN` |
-| `code` / `horsies.held_call.refusal.code` | `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED`, `RERUN_REFUSED_SOURCE_COMPLETED`, `RERUN_REFUSED_SOURCE_NOT_ENDED`, `RERUN_SOURCE_IS_CHILD`, `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_DROPPED_OUTSIDE_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_OF_ANOTHER_DEFINITION`, `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL`, `SIGNAL_DEDUP_KEY_CONFLICT`, `KEY_RUN_ENDING`, `KEY_RUN_ENDED_INSIDE_WINDOW`, `KEY_RUN_ENDED_KEY_KEPT_FOREVER`, `RUN_ID_TAKEN`, `CALL_NOT_READABLE`, `DATABASE_AUTHENTICATION_REFUSED`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, `DATABASE_OF_OTHER_CLIENT_FAMILY`, `TASK_NOT_REGISTERED`, `WORKFLOW_VERSION_NOT_REGISTERED`, `QUEUE_NOT_REGISTERED`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `RETENTION_CLASS_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `RUN_LIMIT_OF_DEFINITION_DIFFERS`, `CLUSTER_SETTINGS_NOT_REGISTERED`, `SENDS_AND_STARTS_TURNED_OFF`, `CLIENT_CLOCK_SKEW_TOO_LARGE`, `VALUE_OVER_REGISTERED_LIMIT`, `BATCH_TOO_LARGE`, `RUN_VALUE_UNREADABLE`, `VALUE_CODEC_REFUSED`, `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, `DATABASE_INSTALLATION_NOT_RECORDED`, `DATABASE_INSTALLATION_TABLE_MISSING`, `WAKE_UP_ROUTE_NOT_REGISTERED`, `TASK_NOT_QUEUED`, `DATABASE_CONNECTION_VARIABLE_REFUSED`, `SESSION_URL_KEEPS_NO_SESSION_STATE`, `DATABASE_PASSWORD_MISSING`, `DATABASE_AUTHENTICATION_FAILED_IN_CLIENT`, `INPUT_REFUSED`, `PAYLOAD_REFUSED`, `VALUE_TOO_LARGE`, `DEADLINE_NOT_AFTER_DUE_TIME`, `DUE_TIME_OVER_MAXIMUM`, `NAME_INVALID`, `SIGNAL_NOT_DECLARED`, `SIGNAL_NAME_RESERVED`, `INPUT_NOT_JSON`, `(unlisted)` |
+| `call` / `perennial.held_call` | `SEND`, `SEND_BATCH`, `START`, `START_BATCH`, `SIGNAL`, `SIGNAL_OR_START`, `RERUN` |
+| `code` / `perennial.held_call.refusal.code` | `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED`, `VALUE_ERASED`, `RERUN_REFUSED_SOURCE_COMPLETED`, `RERUN_REFUSED_SOURCE_NOT_ENDED`, `RERUN_SOURCE_IS_CHILD`, `RUN_NOT_FOUND`, `RUN_DROPPED_BY_RETENTION`, `RUN_DROPPED_OUTSIDE_RETENTION`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_OF_ANOTHER_DEFINITION`, `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL`, `SIGNAL_DEDUP_KEY_CONFLICT`, `KEY_RUN_ENDING`, `KEY_RUN_ENDED_INSIDE_WINDOW`, `KEY_RUN_ENDED_KEY_KEPT_FOREVER`, `RUN_ID_TAKEN`, `CALL_NOT_READABLE`, `DATABASE_AUTHENTICATION_REFUSED`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`, `DATABASE_OF_OTHER_CLIENT_FAMILY`, `TASK_NOT_REGISTERED`, `WORKFLOW_VERSION_NOT_REGISTERED`, `QUEUE_NOT_REGISTERED`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `RETENTION_CLASS_NOT_REGISTERED`, `RUN_LIMIT_NOT_REGISTERED`, `RUN_LIMIT_OF_DEFINITION_DIFFERS`, `CLUSTER_SETTINGS_NOT_REGISTERED`, `SENDS_AND_STARTS_TURNED_OFF`, `CLIENT_CLOCK_SKEW_TOO_LARGE`, `VALUE_OVER_REGISTERED_LIMIT`, `BATCH_TOO_LARGE`, `RUN_VALUE_UNREADABLE`, `VALUE_CODEC_REFUSED`, `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, `DATABASE_INSTALLATION_NOT_RECORDED`, `DATABASE_INSTALLATION_TABLE_MISSING`, `WAKE_UP_ROUTE_NOT_REGISTERED`, `TASK_NOT_QUEUED`, `DATABASE_CONNECTION_VARIABLE_REFUSED`, `SESSION_URL_KEEPS_NO_SESSION_STATE`, `DATABASE_PASSWORD_MISSING`, `DATABASE_AUTHENTICATION_FAILED_IN_CLIENT`, `INPUT_REFUSED`, `PAYLOAD_REFUSED`, `VALUE_TOO_LARGE`, `DEADLINE_NOT_AFTER_DUE_TIME`, `DUE_TIME_OVER_MAXIMUM`, `NAME_INVALID`, `SIGNAL_NOT_DECLARED`, `SIGNAL_NAME_RESERVED`, `INPUT_NOT_JSON`, `(unlisted)` |
 
-### horsies.worker.children.started
+### perennial.worker.children.started
 
 Child processes that sent their ready frame, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_children_started_total` |
+| Prometheus name | `perennial_worker_children_started_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.worker.children.replaced
+### perennial.worker.children.replaced
 
 Child processes that ended and were replaced, by execution class and reason.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_children_replaced_total` |
+| Prometheus name | `perennial_worker_children_replaced_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 54 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
-| `reason` / `horsies.reason` | `child_died`, `channel_lost`, `protocol_violation`, `protocol_mismatch`, `killed_by_parent`, `slot_defect`, `spawner_stopped`, `task_count`, `memory_limit`, `second_cancel`, `loop_blocked`, `leftover_work`, `at_deadline`, `core_stopped`, `claim_lost`, `fresh_child`, `drain_time_reached`, `wake_up_stuck` |
+| `execution` / `perennial.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `reason` / `perennial.reason` | `child_died`, `channel_lost`, `protocol_violation`, `protocol_mismatch`, `killed_by_parent`, `slot_defect`, `spawner_stopped`, `task_count`, `memory_limit`, `second_cancel`, `loop_blocked`, `leftover_work`, `at_deadline`, `core_stopped`, `claim_lost`, `fresh_child`, `drain_time_reached`, `wake_up_stuck` |
 
-### horsies.worker.child.boot.duration
+### perennial.worker.child.boot.duration
 
 Time from the start of a child process to its ready frame, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_child_boot_duration_seconds` |
+| Prometheus name | `perennial_worker_child_boot_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Series | At most 3 |
@@ -504,423 +504,423 @@ Time from the start of a child process to its ready frame, by execution class.
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.worker.seats
+### perennial.worker.seats
 
 Seats that the worker runs, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_seats` |
+| Prometheus name | `perennial_worker_seats` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.worker.seats.in_use
+### perennial.worker.seats.in_use
 
 Seats that hold a task or a workflow wake-up, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_seats_in_use` |
+| Prometheus name | `perennial_worker_seats_in_use` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.worker.slots.down
+### perennial.worker.slots.down
 
 Child slots that are down, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_slots_down` |
+| Prometheus name | `perennial_worker_slots_down` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.child.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.worker.claim.passes
+### perennial.worker.claim.passes
 
 Passes of the claim loop, by result.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_claim_passes_total` |
+| Prometheus name | `perennial_worker_claim_passes_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `result` / `horsies.result` | `claimed`, `empty`, `failed` |
+| `result` / `perennial.result` | `claimed`, `empty`, `failed` |
 
-### horsies.worker.beats.failed
+### perennial.worker.beats.failed
 
 Beats of this worker that failed to commit. The worker stops itself when no beat commits for its self-stop time.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_beats_failed_total` |
+| Prometheus name | `perennial_worker_beats_failed_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.worker.listener.events
+### perennial.worker.listener.events
 
 Events of the notice listener of the claim wakes, by event. After a reconnect, notices may be lost and the claim loop polls until the listener serves again; after a stop, the worker stops.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_listener_events_total` |
+| Prometheus name | `perennial_worker_listener_events_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 2 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `event` / `horsies.listener.event` | `reconnected`, `stopped` |
+| `event` / `perennial.listener.event` | `reconnected`, `stopped` |
 
-### horsies.worker.memory.rss
+### perennial.worker.memory.rss
 
 Resident memory of the worker parent, of the task children together, and of the handler child.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_memory_rss_bytes` |
+| Prometheus name | `perennial_worker_memory_rss_bytes` |
 | Kind | gauge |
 | Unit | `By` (bytes) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `process` / `horsies.process` | `parent`, `children`, `handler_child` |
+| `process` / `perennial.process` | `parent`, `children`, `handler_child` |
 
-### horsies.db.pool.oversized_evictions
+### perennial.db.pool.oversized_evictions
 
 Pooled database connections of the worker parent that were closed when they were given back, because a statement on them sent more than 8 MiB of parameters or read a row of more than 8 MiB.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_db_pool_oversized_evictions_total` |
+| Prometheus name | `perennial_db_pool_oversized_evictions_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.feed.events
+### perennial.feed.events
 
 Feed events that the sequencer of this worker moved into the feed, by kind. Only the sequencer that holds the sequencer lock moves events, so the sum over the workers is each event once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_feed_events_total` |
+| Prometheus name | `perennial_feed_events_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 10 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `kind` / `horsies.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED`, `HELD_CALL_REFUSED` |
+| `kind` / `perennial.feed.kind` | `TASK_RUN_SENT`, `TASK_RUN_ENDED`, `ATTEMPT_SUPERSEDED`, `WORKFLOW_RUN_STARTED`, `SIGNAL_RECEIVED`, `WAKE_UP_ENDED`, `WORKFLOW_RUN_EVENT`, `CHILD_PROCESS_INCIDENT`, `SCHEDULE_FIRE_REFUSED`, `HELD_CALL_REFUSED` |
 
-### horsies.feed.sequencer.groups
+### perennial.feed.sequencer.groups
 
 Groups of feed events (one per writing statement) that the sequencer of this worker moved into the feed.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_feed_sequencer_groups_total` |
+| Prometheus name | `perennial_feed_sequencer_groups_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.feed.sequencer.stalled_for
+### perennial.feed.sequencer.stalled_for
 
 Time since the oldest pending feed group last changed while groups wait to be sequenced; 0 when none waits or the oldest one moved at the last read.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_feed_sequencer_stalled_for_seconds` |
+| Prometheus name | `perennial_feed_sequencer_stalled_for_seconds` |
 | Kind | gauge |
 | Unit | `s` (seconds) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.feed.pending.groups
+### perennial.feed.pending.groups
 
 Feed groups that wait to be sequenced at the last read of this worker; the count stops at 100000.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_feed_pending_groups` |
+| Prometheus name | `perennial_feed_pending_groups` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.runs.ended
+### perennial.runs.ended
 
 Runs that ended, by family and end kind, counted by the worker whose sequencer moved the event. The sum over the workers is each end once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_runs_ended_total` |
+| Prometheus name | `perennial_runs_ended_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 8 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `family` / `horsies.run.family` | `task`, `workflow` |
-| `end` / `horsies.run.end` | `COMPLETED`, `FAILED`, `CANCELLED`, `DEADLINE_PASSED` |
+| `family` / `perennial.run.family` | `task`, `workflow` |
+| `end` / `perennial.run.end` | `COMPLETED`, `FAILED`, `CANCELLED`, `DEADLINE_PASSED` |
 
-### horsies.workflow.quarantines
+### perennial.workflow.quarantines
 
 Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_quarantines_total` |
+| Prometheus name | `perennial_workflow_quarantines_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 24 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `RESULT_DOES_NOT_READ_BACK`, `RESULT_REFUSED_BY_VALUE_CODEC` |
+| `reason` / `perennial.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED`, `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`, `NEW_SEGMENT_CHANGES_RUN_LIMIT`, `RETURN_TYPE_MISMATCH`, `RETURN_NOT_A_TASK_RESULT`, `RETURN_VALUE_NOT_STORABLE`, `RETURN_TEXT_NOT_JSON`, `RESULT_DOES_NOT_READ_BACK`, `RESULT_REFUSED_BY_VALUE_CODEC` |
 
-### horsies.workflow.hooks.started
+### perennial.workflow.hooks.started
 
 End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_hooks_started_total` |
+| Prometheus name | `perennial_workflow_hooks_started_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 2 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `family` / `horsies.run.family` | `task`, `workflow` |
+| `family` / `perennial.run.family` | `task`, `workflow` |
 
-### horsies.workflow.hooks.not_started
+### perennial.workflow.hooks.not_started
 
 End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_hooks_not_started_total` |
+| Prometheus name | `perennial_workflow_hooks_not_started_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.workflow.hook.cause` | `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL`, `TARGET_IS_NOT_A_QUEUED_TASK` |
+| `cause` / `perennial.workflow.hook.cause` | `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL`, `TARGET_IS_NOT_A_QUEUED_TASK` |
 
-### horsies.workflow.signals
+### perennial.workflow.signals
 
 Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_signals_total` |
+| Prometheus name | `perennial_workflow_signals_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 2 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `outcome` / `horsies.workflow.signal.outcome` | `CONSUMED`, `NOT_CONSUMED_AT_END` |
+| `outcome` / `perennial.workflow.signal.outcome` | `CONSUMED`, `NOT_CONSUMED_AT_END` |
 
-### horsies.retention.pinned.ranges
+### perennial.retention.pinned.ranges
 
 Id ranges that an open run keeps past the period of their retention class, at the last read of this worker.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_retention_pinned_ranges` |
+| Prometheus name | `perennial_retention_pinned_ranges` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.retention.pinned.oldest_open_age
+### perennial.retention.pinned.oldest_open_age
 
 Age of the oldest open run that pins a range, from the time in its id; 0 when no range is pinned by an open run.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_retention_pinned_oldest_open_age_seconds` |
+| Prometheus name | `perennial_retention_pinned_oldest_open_age_seconds` |
 | Kind | gauge |
 | Unit | `s` (seconds) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.telemetry.events.dropped
+### perennial.telemetry.events.dropped
 
 Notices (on_notice) that did not reach the handler child, by cause.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_telemetry_events_dropped_total` |
+| Prometheus name | `perennial_telemetry_events_dropped_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 5 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `cause` / `horsies.drop.cause` | `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group`, `name_read_failed` |
+| `cause` / `perennial.drop.cause` | `queue_full`, `child_down`, `forwarder_queue_full`, `undecodable_group`, `name_read_failed` |
 
-### horsies.telemetry.series.dropped
+### perennial.telemetry.series.dropped
 
 Samples that were dropped because their metric holds its greatest number of series, by metric.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_telemetry_series_dropped_total` |
+| Prometheus name | `perennial_telemetry_series_dropped_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 71 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `metric` / `horsies.metric` | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration`, `horsies.task.queue.duration`, `horsies.task.slot_wait.duration`, `horsies.task.record.duration`, `horsies.task.retries`, `horsies.task.claims.released`, `horsies.task.begins.refused`, `horsies.end_path.retries`, `horsies.end_path.held_bytes`, `horsies.end_path.held_ends`, `horsies.end_path.held_ends.refused`, `horsies.end_path.span_ended`, `horsies.recovery.rows`, `horsies.recovery.pass.failures`, `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.begins.refused`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.schedule.fires.refused`, `horsies.relay.commands`, `horsies.held_calls.refused`, `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration`, `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down`, `horsies.worker.claim.passes`, `horsies.worker.beats.failed`, `horsies.worker.listener.events`, `horsies.worker.memory.rss`, `horsies.db.pool.oversized_evictions`, `horsies.feed.events`, `horsies.feed.sequencer.groups`, `horsies.feed.sequencer.stalled_for`, `horsies.feed.pending.groups`, `horsies.runs.ended`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started`, `horsies.workflow.signals`, `horsies.retention.pinned.ranges`, `horsies.retention.pinned.oldest_open_age`, `horsies.telemetry.events.dropped`, `horsies.telemetry.series.dropped`, `horsies.telemetry.handler.errors`, `horsies.telemetry.handler.dropped`, `horsies.worker.info`, `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started`, `horsies.workflow.start.duration`, `horsies.queue.tasks`, `horsies.queue.waiting.more_than`, `horsies.queue.oldest_waiting.age`, `horsies.workflow.wake_ups.waiting`, `horsies.workflow.wake_ups.oldest_waiting.age`, `horsies.fleet.workers`, `horsies.fleet.workers.telemetry_down`, `horsies.fleet.seats`, `horsies.fleet.seats.in_use`, `horsies.fleet.unserved_classes`, `horsies.workflows`, `horsies.workflow.open_waits`, `horsies.schedule.last_run.age`, `horsies.fleet.query.duration`, `horsies.fleet.query.errors`, `horsies.fleet.query.failed` |
+| `metric` / `perennial.metric` | `perennial.task.attempts`, `perennial.task.attempts.end_not_known`, `perennial.task.run.duration`, `perennial.task.queue.duration`, `perennial.task.slot_wait.duration`, `perennial.task.record.duration`, `perennial.task.retries`, `perennial.task.claims.released`, `perennial.task.begins.refused`, `perennial.end_path.retries`, `perennial.end_path.held_bytes`, `perennial.end_path.held_ends`, `perennial.end_path.held_ends.refused`, `perennial.end_path.span_ended`, `perennial.recovery.rows`, `perennial.recovery.pass.failures`, `perennial.workflow.wake_ups`, `perennial.workflow.wake_ups.unwritten`, `perennial.workflow.wake_up.begins.refused`, `perennial.workflow.wake_up.duration`, `perennial.workflow.steps.recorded`, `perennial.schedule.fires.refused`, `perennial.relay.commands`, `perennial.held_calls.refused`, `perennial.worker.children.started`, `perennial.worker.children.replaced`, `perennial.worker.child.boot.duration`, `perennial.worker.seats`, `perennial.worker.seats.in_use`, `perennial.worker.slots.down`, `perennial.worker.claim.passes`, `perennial.worker.beats.failed`, `perennial.worker.listener.events`, `perennial.worker.memory.rss`, `perennial.db.pool.oversized_evictions`, `perennial.feed.events`, `perennial.feed.sequencer.groups`, `perennial.feed.sequencer.stalled_for`, `perennial.feed.pending.groups`, `perennial.runs.ended`, `perennial.workflow.quarantines`, `perennial.workflow.hooks.started`, `perennial.workflow.hooks.not_started`, `perennial.workflow.signals`, `perennial.retention.pinned.ranges`, `perennial.retention.pinned.oldest_open_age`, `perennial.telemetry.events.dropped`, `perennial.telemetry.series.dropped`, `perennial.telemetry.handler.errors`, `perennial.telemetry.handler.dropped`, `perennial.worker.info`, `perennial.task.sent`, `perennial.task.send.duration`, `perennial.workflow.started`, `perennial.workflow.start.duration`, `perennial.queue.tasks`, `perennial.queue.waiting.more_than`, `perennial.queue.oldest_waiting.age`, `perennial.workflow.wake_ups.waiting`, `perennial.workflow.wake_ups.oldest_waiting.age`, `perennial.fleet.workers`, `perennial.fleet.workers.telemetry_down`, `perennial.fleet.seats`, `perennial.fleet.seats.in_use`, `perennial.fleet.unserved_classes`, `perennial.workflows`, `perennial.workflow.open_waits`, `perennial.schedule.last_run.age`, `perennial.fleet.query.duration`, `perennial.fleet.query.errors`, `perennial.fleet.query.failed` |
 
-### horsies.telemetry.handler.errors
+### perennial.telemetry.handler.errors
 
 Notices for which an on_notice handler failed.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_telemetry_handler_errors_total` |
+| Prometheus name | `perennial_telemetry_handler_errors_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.telemetry.handler.dropped
+### perennial.telemetry.handler.dropped
 
 Notices that the full queue of an on_notice handler dropped.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_telemetry_handler_dropped_total` |
+| Prometheus name | `perennial_telemetry_handler_dropped_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.worker.info
+### perennial.worker.info
 
-Always 1. version is the horsies version of the process; profile is the name of the Worker that the process runs.
+Always 1. version is the Perennial version of the process; profile is the name of the Worker that the process runs.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_worker_info` |
+| Prometheus name | `perennial_worker_info` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `version` / `horsies.version` | The version of the process: one value |
-| `profile` / `horsies.worker.profile` | The Worker name of the process: one value |
+| `version` / `perennial.version` | The version of the process: one value |
+| `profile` / `perennial.worker.profile` | The Worker name of the process: one value |
 
 ## Producer Metrics
 
-The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of horsies serves them. Their attributes have keys such as `horsies.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.
+The client, in each process that sends tasks, with the OpenTelemetry meter of the process and the task name and queue name of each send. No endpoint of Perennial serves them. Their attributes have keys such as `perennial.task.name`, and no Prometheus label names. Each send call adds 1 to a count, whatever the number of tasks in a batch. The Rust client writes a name that is not declared as the fallback value; the Python and TypeScript clients record the name as given.
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
-| [`horsies.task.sent`](#horsiestasksent) | `horsies_task_sent_total` | counter | `horsies.task.name`, `horsies.queue`, `horsies.result` |
-| [`horsies.task.send.duration`](#horsiestasksendduration) | `horsies_task_send_duration_seconds` | histogram | `horsies.queue` |
-| [`horsies.workflow.started`](#horsiesworkflowstarted) | `horsies_workflow_started_total` | counter | `horsies.workflow.name`, `horsies.result` |
-| [`horsies.workflow.start.duration`](#horsiesworkflowstartduration) | `horsies_workflow_start_duration_seconds` | histogram | `horsies.workflow.name` |
+| [`perennial.task.sent`](#perennialtasksent) | `perennial_task_sent_total` | counter | `perennial.task.name`, `perennial.queue`, `perennial.result` |
+| [`perennial.task.send.duration`](#perennialtasksendduration) | `perennial_task_send_duration_seconds` | histogram | `perennial.queue` |
+| [`perennial.workflow.started`](#perennialworkflowstarted) | `perennial_workflow_started_total` | counter | `perennial.workflow.name`, `perennial.result` |
+| [`perennial.workflow.start.duration`](#perennialworkflowstartduration) | `perennial_workflow_start_duration_seconds` | histogram | `perennial.workflow.name` |
 
-### horsies.task.sent
+### perennial.task.sent
 
 Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_sent_total` |
+| Prometheus name | `perennial_task_sent_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Attribute key and exporter name | Values |
 | ------------------------------- | ------ |
-| `horsies.task.name` / `horsies_task_name` | the declared task names; any other value is `(unregistered)` |
-| `horsies.queue` / `horsies_queue` | the declared queue names; any other value is `(unknown)` |
-| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
+| `perennial.task.name` / `perennial_task_name` | the declared task names; any other value is `(unregistered)` |
+| `perennial.queue` / `perennial_queue` | the declared queue names; any other value is `(unknown)` |
+| `perennial.result` / `perennial_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
 
-### horsies.task.send.duration
+### perennial.task.send.duration
 
 Time of one send from this producer.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_task_send_duration_seconds` |
+| Prometheus name | `perennial_task_send_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Lines per series | 14: 11 buckets, `+Inf`, `_sum`, `_count` |
 
 | Attribute key and exporter name | Values |
 | ------------------------------- | ------ |
-| `horsies.queue` / `horsies_queue` | the declared queue names; any other value is `(unknown)` |
+| `perennial.queue` / `perennial_queue` | the declared queue names; any other value is `(unknown)` |
 
-### horsies.workflow.started
+### perennial.workflow.started
 
 Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_started_total` |
+| Prometheus name | `perennial_workflow_started_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 
 | Attribute key and exporter name | Values |
 | ------------------------------- | ------ |
-| `horsies.workflow.name` / `horsies_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
-| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
+| `perennial.workflow.name` / `perennial_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
+| `perennial.result` / `perennial_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
 
-### horsies.workflow.start.duration
+### perennial.workflow.start.duration
 
 Time of one start of a workflow run from this producer.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_start_duration_seconds` |
+| Prometheus name | `perennial_workflow_start_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Lines per series | 14: 11 buckets, `+Inf`, `_sum`, `_count` |
 
 | Attribute key and exporter name | Values |
 | ------------------------------- | ------ |
-| `horsies.workflow.name` / `horsies_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
+| `perennial.workflow.name` / `perennial_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
 
 ## Fleet Metrics
 
@@ -928,223 +928,223 @@ The fleet collector: `GET <mount>/metrics` of the web UI. It reads them from Pos
 
 | Metric | Prometheus name | Kind | Labels |
 | ------ | --------------- | ---- | ------ |
-| [`horsies.queue.tasks`](#horsiesqueuetasks) | `horsies_queue_tasks` | gauge | `queue`, `execution`, `status` |
-| [`horsies.queue.waiting.more_than`](#horsiesqueuewaitingmore_than) | `horsies_queue_waiting_more_than` | gauge | `queue`, `execution` |
-| [`horsies.queue.oldest_waiting.age`](#horsiesqueueoldest_waitingage) | `horsies_queue_oldest_waiting_age_seconds` | gauge | `queue`, `execution` |
-| [`horsies.workflow.wake_ups.waiting`](#horsiesworkflowwake_upswaiting) | `horsies_workflow_wake_ups_waiting` | gauge | `queue`, `execution` |
-| [`horsies.workflow.wake_ups.oldest_waiting.age`](#horsiesworkflowwake_upsoldest_waitingage) | `horsies_workflow_wake_ups_oldest_waiting_age_seconds` | gauge | `queue`, `execution` |
-| [`horsies.fleet.workers`](#horsiesfleetworkers) | `horsies_fleet_workers` | gauge | `state` |
-| [`horsies.fleet.workers.telemetry_down`](#horsiesfleetworkerstelemetry_down) | `horsies_fleet_workers_telemetry_down` | gauge | none |
-| [`horsies.fleet.seats`](#horsiesfleetseats) | `horsies_fleet_seats` | gauge | `execution` |
-| [`horsies.fleet.seats.in_use`](#horsiesfleetseatsin_use) | `horsies_fleet_seats_in_use` | gauge | `execution` |
-| [`horsies.fleet.unserved_classes`](#horsiesfleetunserved_classes) | `horsies_fleet_unserved_classes` | gauge | `queue`, `execution` |
-| [`horsies.workflows`](#horsiesworkflows) | `horsies_workflows` | gauge | `status` |
-| [`horsies.workflow.open_waits`](#horsiesworkflowopen_waits) | `horsies_workflow_open_waits` | gauge | `kind` |
-| [`horsies.schedule.last_run.age`](#horsiesschedulelast_runage) | `horsies_schedule_last_run_age_seconds` | gauge | `schedule` |
-| [`horsies.fleet.query.duration`](#horsiesfleetqueryduration) | `horsies_fleet_query_duration_seconds` | histogram | `query` |
-| [`horsies.fleet.query.errors`](#horsiesfleetqueryerrors) | `horsies_fleet_query_errors_total` | counter | `query` |
-| [`horsies.fleet.query.failed`](#horsiesfleetqueryfailed) | `horsies_fleet_query_failed` | gauge | `query` |
+| [`perennial.queue.tasks`](#perennialqueuetasks) | `perennial_queue_tasks` | gauge | `queue`, `execution`, `status` |
+| [`perennial.queue.waiting.more_than`](#perennialqueuewaitingmore_than) | `perennial_queue_waiting_more_than` | gauge | `queue`, `execution` |
+| [`perennial.queue.oldest_waiting.age`](#perennialqueueoldest_waitingage) | `perennial_queue_oldest_waiting_age_seconds` | gauge | `queue`, `execution` |
+| [`perennial.workflow.wake_ups.waiting`](#perennialworkflowwake_upswaiting) | `perennial_workflow_wake_ups_waiting` | gauge | `queue`, `execution` |
+| [`perennial.workflow.wake_ups.oldest_waiting.age`](#perennialworkflowwake_upsoldest_waitingage) | `perennial_workflow_wake_ups_oldest_waiting_age_seconds` | gauge | `queue`, `execution` |
+| [`perennial.fleet.workers`](#perennialfleetworkers) | `perennial_fleet_workers` | gauge | `state` |
+| [`perennial.fleet.workers.telemetry_down`](#perennialfleetworkerstelemetry_down) | `perennial_fleet_workers_telemetry_down` | gauge | none |
+| [`perennial.fleet.seats`](#perennialfleetseats) | `perennial_fleet_seats` | gauge | `execution` |
+| [`perennial.fleet.seats.in_use`](#perennialfleetseatsin_use) | `perennial_fleet_seats_in_use` | gauge | `execution` |
+| [`perennial.fleet.unserved_classes`](#perennialfleetunserved_classes) | `perennial_fleet_unserved_classes` | gauge | `queue`, `execution` |
+| [`perennial.workflows`](#perennialworkflows) | `perennial_workflows` | gauge | `status` |
+| [`perennial.workflow.open_waits`](#perennialworkflowopen_waits) | `perennial_workflow_open_waits` | gauge | `kind` |
+| [`perennial.schedule.last_run.age`](#perennialschedulelast_runage) | `perennial_schedule_last_run_age_seconds` | gauge | `schedule` |
+| [`perennial.fleet.query.duration`](#perennialfleetqueryduration) | `perennial_fleet_query_duration_seconds` | histogram | `query` |
+| [`perennial.fleet.query.errors`](#perennialfleetqueryerrors) | `perennial_fleet_query_errors_total` | counter | `query` |
+| [`perennial.fleet.query.failed`](#perennialfleetqueryfailed) | `perennial_fleet_query_failed` | gauge | `query` |
 
-### horsies.queue.tasks
+### perennial.queue.tasks
 
-Live task runs, by queue, execution class and state; a WAITING count past the count limit is in horsies.queue.waiting.more_than instead.
+Live task runs, by queue, execution class and state; a WAITING count past the count limit is in perennial.queue.waiting.more_than instead.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_queue_tasks` |
+| Prometheus name | `perennial_queue_tasks` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
-| `status` / `horsies.status` | `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `status` / `perennial.status` | `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` |
 
-### horsies.queue.waiting.more_than
+### perennial.queue.waiting.more_than
 
 WAITING tasks of a queue and execution class whose count passed the count limit: the count is more than this value.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_queue_waiting_more_than` |
+| Prometheus name | `perennial_queue_waiting_more_than` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.queue.oldest_waiting.age
+### perennial.queue.oldest_waiting.age
 
 Age of the oldest due WAITING task, by queue and execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_queue_oldest_waiting_age_seconds` |
+| Prometheus name | `perennial_queue_oldest_waiting_age_seconds` |
 | Kind | gauge |
 | Unit | `s` (seconds) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.workflow.wake_ups.waiting
+### perennial.workflow.wake_ups.waiting
 
 Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_ups_waiting` |
+| Prometheus name | `perennial_workflow_wake_ups_waiting` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.workflow.wake_ups.oldest_waiting.age
+### perennial.workflow.wake_ups.oldest_waiting.age
 
 Age of the oldest due workflow wake-up that waits to be claimed, by queue and execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_wake_ups_oldest_waiting_age_seconds` |
+| Prometheus name | `perennial_workflow_wake_ups_oldest_waiting_age_seconds` |
 | Kind | gauge |
 | Unit | `s` (seconds) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.fleet.workers
+### perennial.fleet.workers
 
 Live workers at the last read, by state; a stopped worker and a worker that the reaper declared dead are not counted. serving: no slot is down, or the worker sent no snapshot yet; degraded: one or more slots are down; draining: a drain was requested. A state with no worker is 0.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_workers` |
+| Prometheus name | `perennial_fleet_workers` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `state` / `horsies.worker.state` | `serving`, `degraded`, `draining` |
+| `state` / `perennial.worker.state` | `serving`, `degraded`, `draining` |
 
-### horsies.fleet.workers.telemetry_down
+### perennial.fleet.workers.telemetry_down
 
 Live workers whose metrics endpoint is down.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_workers_telemetry_down` |
+| Prometheus name | `perennial_fleet_workers_telemetry_down` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 1 |
 
 No labels: one series.
 
-### horsies.fleet.seats
+### perennial.fleet.seats
 
 Seats of the live workers, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_seats` |
+| Prometheus name | `perennial_fleet_seats` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.fleet.seats.in_use
+### perennial.fleet.seats.in_use
 
 Seats of the live workers that hold a task or a workflow wake-up, by execution class.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_seats_in_use` |
+| Prometheus name | `perennial_fleet_seats_in_use` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 3 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.fleet.unserved_classes
+### perennial.fleet.unserved_classes
 
 1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_unserved_classes` |
+| Prometheus name | `perennial_fleet_unserved_classes` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `queue` / `horsies.queue` | the declared queue names; any other value is `(unknown)` |
-| `execution` / `horsies.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
+| `queue` / `perennial.queue` | the declared queue names; any other value is `(unknown)` |
+| `execution` / `perennial.task.execution` | `ISOLATED`, `SHARED_ASYNC`, `SHARED_THREAD` |
 
-### horsies.workflows
+### perennial.workflows
 
 Workflow runs that have not ended, by state.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflows` |
+| Prometheus name | `perennial_workflows` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 6 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `status` / `horsies.status` | `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` |
+| `status` / `perennial.status` | `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` |
 
-### horsies.workflow.open_waits
+### perennial.workflow.open_waits
 
 Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_workflow_open_waits` |
+| Prometheus name | `perennial_workflow_open_waits` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 5 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `kind` / `horsies.workflow.wait.kind` | `SLEEP`, `SIGNAL_WAIT`, `WAIT_FOR_FIRST`, `WAIT_FOR_ALL`, `STOP_STEPS` |
+| `kind` / `perennial.workflow.wait.kind` | `SLEEP`, `SIGNAL_WAIT`, `WAIT_FOR_FIRST`, `WAIT_FOR_ALL`, `STOP_STEPS` |
 
-### horsies.schedule.last_run.age
+### perennial.schedule.last_run.age
 
 Time since the last run of a schedule, by schedule. The schedules that data owns count together under (data_schedule), with the age of the newest run among them.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_schedule_last_run_age_seconds` |
+| Prometheus name | `perennial_schedule_last_run_age_seconds` |
 | Kind | gauge |
 | Unit | `s` (seconds) |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `schedule` / `horsies.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
+| `schedule` / `perennial.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
 
-### horsies.fleet.query.duration
+### perennial.fleet.query.duration
 
 Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_query_duration_seconds` |
+| Prometheus name | `perennial_fleet_query_duration_seconds` |
 | Kind | histogram |
 | Unit | `s` (seconds) |
 | Series | At most 8 |
@@ -1152,34 +1152,34 @@ Time of one database query of the fleet collector, by query. class_coverage runs
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `query` / `horsies.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |
+| `query` / `perennial.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |
 
-### horsies.fleet.query.errors
+### perennial.fleet.query.errors
 
 Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_query_errors_total` |
+| Prometheus name | `perennial_fleet_query_errors_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
 | Series | At most 8 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `query` / `horsies.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |
+| `query` / `perennial.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |
 
-### horsies.fleet.query.failed
+### perennial.fleet.query.failed
 
 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
 
 | Item | Value |
 | ---- | ----- |
-| Prometheus name | `horsies_fleet_query_failed` |
+| Prometheus name | `perennial_fleet_query_failed` |
 | Kind | gauge |
 | Unit | `1` (a count) |
 | Series | At most 8 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `query` / `horsies.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |
+| `query` / `perennial.collector.query` | `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `class_coverage`, `workflows`, `open_waits`, `schedules` |

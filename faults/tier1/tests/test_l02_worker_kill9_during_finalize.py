@@ -2,7 +2,7 @@
 
 Holds the worker's finalize write in flight using a Toxiproxy ``latency`` toxic,
 waits for the task body to commit external state and return, verifies via public
-``horsies.monitoring.get_task_detail`` that the task is still ``RUNNING``, then
+``perennial.monitoring.get_task_detail`` that the task is still ``RUNNING``, then
 sends ``SIGKILL`` to the ``worker`` container (asserting exit code 137) and
 drops buffered proxy traffic before clearing the toxic. Exercises both:
 

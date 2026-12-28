@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, InvalidConfig, SharedAsyncProcesses, SharedProcessSpec,
     Worker,
 };

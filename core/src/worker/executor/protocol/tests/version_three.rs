@@ -751,7 +751,7 @@ pub(super) fn handler_init() -> InitFrame {
             database_url: DatabaseUrl::new("postgresql://u@h/db".to_owned()),
             connection: ChildConnection::default(),
         }),
-        process_name: "horsies-handlers".to_owned(),
+        process_name: "perennial-handlers".to_owned(),
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
         stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
             1_048_576,
@@ -776,7 +776,7 @@ fn the_init_frame_of_a_handler_child() {
                 r#""connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"#,
                 r#""interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","#,
                 r#""microseconds":30000000},"server_sessions":{"kind":"kept"}}},"#,
-                r#""process_name":"horsies-handlers","#,
+                r#""process_name":"perennial-handlers","#,
                 r#""child_kind":{"kind":"handler"},"#,
                 r#""start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}"#,
             ),

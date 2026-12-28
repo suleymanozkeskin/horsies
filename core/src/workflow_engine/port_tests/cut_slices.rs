@@ -105,9 +105,9 @@ async fn repeat_an_end_and_send_go(h: &GraphTestHarness, run: Uuid, count: usize
     let _written =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_inbox \
+                "INSERT INTO perennial.perennial_workflow_run_inbox \
                  (workflow_run_id, seq, step_seq, kind, outcome_kind) \
-             SELECT $1, nextval('horsies.horsies_workflow_run_inbox_seq'), 1, 1::smallint, \
+             SELECT $1, nextval('perennial.perennial_workflow_run_inbox_seq'), 1, 1::smallint, \
                     1::smallint \
              FROM generate_series(1, $2::integer)",
                 &[&run, &count],
@@ -196,15 +196,15 @@ async fn a_signal_that_a_slice_left_in_the_inbox_ends_its_wait_after_the_due_tim
 const SLICE_SECONDS: u32 = 4;
 const SLOW_ITEMS: usize = 20;
 const MAKE_EVENTS_SLOW: &str = "\
-    CREATE FUNCTION horsies.test_slow_event() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+    CREATE FUNCTION perennial.test_slow_event() RETURNS trigger LANGUAGE plpgsql AS $body$ \
     BEGIN \
         PERFORM pg_sleep(0.25); \
         RETURN NEW; \
     END $body$; \
-    CREATE TRIGGER test_slow_event BEFORE INSERT ON horsies.horsies_workflow_run_events \
-        FOR EACH ROW EXECUTE FUNCTION horsies.test_slow_event()";
+    CREATE TRIGGER test_slow_event BEFORE INSERT ON perennial.perennial_workflow_run_events \
+        FOR EACH ROW EXECUTE FUNCTION perennial.test_slow_event()";
 const MAKE_EVENTS_FAST: &str =
-    "DROP TRIGGER test_slow_event ON horsies.horsies_workflow_run_events";
+    "DROP TRIGGER test_slow_event ON perennial.perennial_workflow_run_events";
 
 /// A slice that would pass its deadline commits what it did, so the next one does
 /// not meet the same work again.
@@ -330,7 +330,7 @@ fn hooked_tasks(count: usize) -> GraphBlueprint {
 async fn step_hook_runs(h: &GraphTestHarness, run: Uuid) -> i64 {
     h.db.client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs \
+            "SELECT count(*) FROM perennial.perennial_task_runs \
              WHERE workflow_run_id = $1 AND origin = 5",
             &[&run],
         )

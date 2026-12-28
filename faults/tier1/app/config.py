@@ -19,12 +19,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Literal
 
-import horsies
+import perennial
 
 ProfileName = Literal['fast', 'default-bounds']
 
 DEFAULT_DB_URL: Final = (
-    'postgresql://horsies:horsies@postgres:5432/horsies_faults?application_name=fault_default'
+    'postgresql://perennial:perennial@postgres:5432/perennial_faults?application_name=fault_default'
 )
 # Mirror core/src/worker/liveness.rs, ride_through.rs, core/src/db/listener.rs, and url.rs.
 # Guarded against drift by core::worker::liveness::ride_through::tests::
@@ -625,17 +625,17 @@ class Tier1AppConfig:
     """The redesigned public configuration for one Tier 1 fault process."""
 
     timing: ProfileTiming
-    database: horsies.Database
-    worker_profiles: dict[str, horsies.Worker]
+    database: perennial.Database
+    worker_profiles: dict[str, perennial.Worker]
     recovery: Tier1RecoveryConfig
-    telemetry: horsies.Telemetry
+    telemetry: perennial.Telemetry
 
     @property
-    def worker(self) -> horsies.Worker:
+    def worker(self) -> perennial.Worker:
         return self.worker_profiles['fault-worker']
 
     @property
-    def reaper(self) -> horsies.Worker:
+    def reaper(self) -> perennial.Worker:
         return self.worker_profiles['fault-reaper']
 
 
@@ -648,23 +648,23 @@ def _worker_profile(
     shared_async_seats: int,
     shared_thread_count: int,
     shared_thread_seats: int,
-) -> horsies.Worker:
+) -> perennial.Worker:
     """Build one redesigned worker profile for ``name`` from the timing values."""
     claim_lease_ms = timing.claim_lease_ms if timing.claim_lease_ms is not None else 60_000
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=isolated_count),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=isolated_count),
+        shared_async=perennial.SharedAsyncProcesses(
             count=shared_async_count,
             seats_per_process=shared_async_seats,
             max_drain_time=timedelta(seconds=timing.drain_timeout_s),
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=shared_thread_count,
             seats_per_process=shared_thread_seats,
             max_drain_time=timedelta(seconds=timing.drain_timeout_s),
         ),
-        workflows=horsies.WorkflowPolicy(
+        workflows=perennial.WorkflowPolicy(
             wake_up_crash_limit=timing.workflow_recovery_failure_limit,
         ),
         claim_lease=timedelta(milliseconds=claim_lease_ms),
@@ -677,7 +677,7 @@ def _worker_profile(
 
 def fault_worker_profiles(
     timing: ProfileTiming,
-) -> dict[str, horsies.Worker]:
+) -> dict[str, perennial.Worker]:
     """Worker profiles used by the ``worker`` and ``reaper`` containers."""
     return {
         'fault-worker': _worker_profile(
@@ -746,16 +746,16 @@ def build_app_config(
         else os.environ.get('FAULT_SESSION_DB_URL', '')
     )
     resolved_session_url = with_connect_timeout(raw_session, timing.connect_timeout_s) if raw_session else ''
-    database = horsies.Database(
+    database = perennial.Database(
         url=resolved_db_url,
         pool_size=pool_size,
         pooler_session_url=resolved_session_url or None,
     )
     profiles = fault_worker_profiles(timing)
     metrics = _metrics_port()
-    telemetry = horsies.Telemetry(
-        logs=horsies.LogFormat.TEXT,
-        metrics=None if metrics is None else horsies.MetricsEndpoint(port=metrics),
+    telemetry = perennial.Telemetry(
+        logs=perennial.LogFormat.TEXT,
+        metrics=None if metrics is None else perennial.MetricsEndpoint(port=metrics),
     )
     return Tier1AppConfig(
         timing=timing,

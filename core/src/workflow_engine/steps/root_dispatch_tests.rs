@@ -206,7 +206,7 @@ async fn a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run() {
     let observer = h.db.connect().await;
     observer
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET run_trace_id = $2 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET run_trace_id = $2 WHERE id = $1",
             &[&run, &run_trace],
         )
         .await
@@ -215,8 +215,8 @@ async fn a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run() {
     let tasks = observer
         .query(
             "SELECT t.trace_id, t.trace_carrier, \
-                    horsies.horsies_span_carrier($2, horsies.horsies_step_span_id($1, t.step_seq)) \
-             FROM horsies.horsies_task_runs t WHERE t.workflow_run_id = $1",
+                    perennial.perennial_span_carrier($2, perennial.perennial_step_span_id($1, t.step_seq)) \
+             FROM perennial.perennial_task_runs t WHERE t.workflow_run_id = $1",
             &[&run, &run_trace],
         )
         .await
@@ -235,8 +235,8 @@ async fn a_graph_start_gives_every_task_and_child_root_the_trace_of_its_run() {
     let children = observer
         .query(
             "SELECT c.trace_id, c.run_trace_id, c.trace_carrier, \
-                    horsies.horsies_span_carrier($2, horsies.horsies_step_span_id($1, c.parent_step_seq)) \
-             FROM horsies.horsies_workflow_runs c WHERE c.parent_workflow_run_id = $1",
+                    perennial.perennial_span_carrier($2, perennial.perennial_step_span_id($1, c.parent_step_seq)) \
+             FROM perennial.perennial_workflow_runs c WHERE c.parent_workflow_run_id = $1",
             &[&run, &run_trace],
         )
         .await
@@ -269,7 +269,7 @@ async fn a_graph_start_reads_no_row_of_a_run_for_the_trace_of_its_roots() {
         let named: Vec<usize> = events
             .iter()
             .filter(|event| event.field("statement") == Some(statement))
-            .map(|event| event.message.matches("horsies_workflow_runs").count())
+            .map(|event| event.message.matches("perennial_workflow_runs").count())
             .collect();
         assert_eq!(named, [times], "{statement} names the runs");
     }
@@ -301,7 +301,7 @@ async fn a_graph_start_runs_a_second_group_statement_for_the_roots_past_one_feed
 async fn feed_groups_of(observer: &Client, run: Uuid) -> Vec<usize> {
     observer
         .query(
-            "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            "SELECT event_count, events FROM perennial.perennial_feed_pending ORDER BY xact_id, seq",
             &[],
         )
         .await
@@ -368,14 +368,14 @@ async fn a_graph_start_owes_one_notice_on_each_distinct_route_of_its_roots() {
     let observer = h.db.connect().await;
     let task_routes = routes_of(
         &observer,
-        "SELECT DISTINCT route_id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+        "SELECT DISTINCT route_id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
         run,
     )
     .await;
     let child_routes = routes_of(
         &observer,
-        "SELECT DISTINCT q.route_id FROM horsies.horsies_workflow_runs r \
-         JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+        "SELECT DISTINCT q.route_id FROM perennial.perennial_workflow_runs r \
+         JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
          WHERE r.parent_workflow_run_id = $1",
         run,
     )
@@ -388,7 +388,7 @@ async fn a_graph_start_owes_one_notice_on_each_distinct_route_of_its_roots() {
     );
     let owed: Vec<(String, String)> = observer
         .query(
-            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            "SELECT channel, payload FROM perennial.perennial_notice_outbox ORDER BY id",
             &[],
         )
         .await
@@ -397,7 +397,7 @@ async fn a_graph_start_owes_one_notice_on_each_distinct_route_of_its_roots() {
         .map(|row| (row.get(0), row.get(1)))
         .collect();
     for route in task_routes.iter().chain(&child_routes) {
-        let channel = format!("horsies_route_{route}");
+        let channel = format!("perennial_route_{route}");
         let on_route = owed
             .iter()
             .filter(|(owed_on, _)| *owed_on == channel)
@@ -425,7 +425,7 @@ async fn a_graph_start_writes_each_distinct_route_priority_pair_once() {
     let observer = h.db.connect().await;
     let pairs: Vec<(i32, i16)> = observer
         .query(
-            "SELECT route_id, priority FROM horsies.horsies_route_priorities \
+            "SELECT route_id, priority FROM perennial.perennial_route_priorities \
              WHERE priority = ANY($1::int2[]) ORDER BY route_id, priority",
             &[&vec![
                 TASK_PRIORITIES[0],
@@ -440,14 +440,14 @@ async fn a_graph_start_writes_each_distinct_route_priority_pair_once() {
         .collect();
     let task_route = routes_of(
         &observer,
-        "SELECT DISTINCT route_id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+        "SELECT DISTINCT route_id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
         run,
     )
     .await;
     let child_routes = routes_of(
         &observer,
-        "SELECT DISTINCT q.route_id FROM horsies.horsies_workflow_runs r \
-         JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+        "SELECT DISTINCT q.route_id FROM perennial.perennial_workflow_runs r \
+         JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
          WHERE r.parent_workflow_run_id = $1",
         run,
     )
@@ -483,8 +483,8 @@ const TASK_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
             a.state, a.attempt, a.claims, a.origin AS entry_origin, a.route_id AS entry_route, \
             a.priority AS entry_priority, a.parked_at IS NULL AS entry_unparked, \
             a.limit_wait_seq, a.due_at = t.due_at AS entry_due_with_run \
-     FROM horsies.horsies_task_runs t \
-     JOIN horsies.horsies_attempt_queue a ON a.task_run_id = t.id \
+     FROM perennial.perennial_task_runs t \
+     JOIN perennial.perennial_attempt_queue a ON a.task_run_id = t.id \
      WHERE t.workflow_run_id = $1 ORDER BY t.step_seq) x";
 
 const CHILD_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
@@ -495,8 +495,8 @@ const CHILD_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
             r.deadline IS NULL AS no_deadline, q.route_id, q.priority, q.state AS entry_state, \
             q.run_limit_id AS entry_limit, q.deadline IS NULL AS entry_no_deadline, \
             q.parked_at IS NULL AS entry_unparked, q.limit_wait_seq \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+     FROM perennial.perennial_workflow_runs r \
+     JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
      WHERE r.parent_workflow_run_id = $1 ORDER BY r.parent_step_seq) x";
 
 const STEP_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
@@ -504,7 +504,7 @@ const STEP_ROWS: &str = "SELECT to_jsonb(x)::text FROM ( \
             failed_dependencies, input_rank_bound, task_run_id IS NOT NULL AS has_task_run, \
             child_workflow_run_id IS NOT NULL AS has_child_run, ended_rank, \
             encode(static_input, 'hex') AS static_input \
-     FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq) x";
+     FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 ORDER BY step_seq) x";
 
 async fn started_rows_of(observer: &Client, run: Uuid) -> StartedRows {
     let step_of_subject = step_of_subject(observer, run).await;
@@ -512,7 +512,7 @@ async fn started_rows_of(observer: &Client, run: Uuid) -> StartedRows {
     let mut feed_groups = Vec::new();
     for row in observer
         .query(
-            "SELECT events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            "SELECT events FROM perennial.perennial_feed_pending ORDER BY xact_id, seq",
             &[],
         )
         .await
@@ -542,9 +542,9 @@ async fn started_rows_of(observer: &Client, run: Uuid) -> StartedRows {
 async fn step_of_subject(observer: &Client, run: Uuid) -> BTreeMap<Uuid, i32> {
     observer
         .query(
-            "SELECT id, step_seq FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 \
+            "SELECT id, step_seq FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 \
              UNION ALL \
-             SELECT id, parent_step_seq FROM horsies.horsies_workflow_runs \
+             SELECT id, parent_step_seq FROM perennial.perennial_workflow_runs \
              WHERE parent_workflow_run_id = $1",
             &[&run],
         )
@@ -644,7 +644,7 @@ async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
     let observer = h.db.connect().await;
     let parked: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT count(*) FROM perennial.perennial_attempt_queue \
              WHERE workflow_run_id = $1 AND state = 4",
             &[&run],
         )
@@ -662,7 +662,7 @@ async fn a_resume_that_unparks_step_tasks_of_one_route_owes_one_notice_on_it() {
     );
     let waiting: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT count(*) FROM perennial.perennial_attempt_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -709,8 +709,8 @@ fn deadlines_blueprint() -> GraphBlueprint {
     }
 }
 
-/// Graph task and child node deadlines are written to `horsies_task_runs`,
-/// `horsies_attempt_queue`, and `horsies_workflow_runs`, and a past `At`
+/// Graph task and child node deadlines are written to `perennial_task_runs`,
+/// `perennial_attempt_queue`, and `perennial_workflow_runs`, and a past `At`
 /// deadline fails the step immediately with `DEADLINE_PASSED_BEFORE_ATTEMPT`.
 #[tokio::test]
 async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
@@ -727,8 +727,8 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
         .query_one(
             "SELECT extract(epoch FROM t.deadline - t.due_at)::float8, t.deadline_scope, \
                     a.deadline = t.deadline \
-             FROM horsies.horsies_task_runs t \
-             JOIN horsies.horsies_attempt_queue a ON a.task_run_id = t.id \
+             FROM perennial.perennial_task_runs t \
+             JOIN perennial.perennial_attempt_queue a ON a.task_run_id = t.id \
              WHERE t.workflow_run_id = $1 AND t.step_seq = 1",
             &[&run],
         )
@@ -740,7 +740,7 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
     let child_row = observer
         .query_one(
             "SELECT extract(epoch FROM deadline - due_at)::float8 \
-             FROM horsies.horsies_workflow_runs \
+             FROM perennial.perennial_workflow_runs \
              WHERE parent_workflow_run_id = $1 AND parent_step_seq = 3",
             &[&run],
         )
@@ -749,7 +749,7 @@ async fn graph_task_and_child_node_deadlines_are_written_to_runs_and_entries() {
     assert_eq!(child_row.get::<_, f64>(0), 90.0);
     let past_state: i16 = observer
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_run_steps \
+            "SELECT state FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = 2",
             &[&run],
         )
@@ -816,10 +816,10 @@ async fn a_node_with_a_deadline_that_no_client_reads_quarantines_its_run() {
                 .await
                 .query_one(
                     "SELECT quarantine_detail, \
-                        (SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1) \
-                        + (SELECT count(*) FROM horsies.horsies_workflow_runs \
+                        (SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1) \
+                        + (SELECT count(*) FROM perennial.perennial_workflow_runs \
                            WHERE parent_workflow_run_id = $1) \
-                     FROM horsies.horsies_workflow_runs WHERE id = $1",
+                     FROM perennial.perennial_workflow_runs WHERE id = $1",
                     &[&run],
                 )
                 .await

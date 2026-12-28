@@ -17,8 +17,8 @@ attempt can run again after a crash.
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, NoError,
+use perennial::{
+    Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, PerennialError, NoError,
     RunDeadline, RunStop, Task, TaskSpec, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -35,15 +35,15 @@ pub struct Receipt {
     pub amount: i64,
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum PaymentError {
-    #[horsies(code = "DECLINED")]
+    #[perennial(code = "DECLINED")]
     Declined { reason: String },
 }
 
 pub struct ChargeCard;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ChargeCard {
     const NAME: &'static str = "charge_card";
     type Input = Order;
@@ -65,7 +65,7 @@ impl Task for ChargeCard {
 
 pub struct EmailReceipt;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for EmailReceipt {
     const NAME: &'static str = "email_receipt";
     type Input = Receipt;
@@ -83,7 +83,7 @@ impl Task for EmailReceipt {
 
 pub struct Checkout;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Checkout {
     const NAME: &'static str = "checkout";
     const VERSION: u16 = 1;
@@ -98,8 +98,8 @@ impl DurableFunction for Checkout {
     async fn run(ctx: WorkflowContext, input: Order) -> Result<Receipt, RunStop<PaymentError>> {
         let receipt = match ctx.run_step(ChargeCard::step_call(input)).await {
             Ok(receipt) => receipt,
-            Err(horsies::StepError::Failed(error)) => return Err(error.into()),
-            Err(horsies::StepError::NotCompleted(failure)) => return Err(failure.into()),
+            Err(perennial::StepError::Failed(error)) => return Err(error.into()),
+            Err(perennial::StepError::NotCompleted(failure)) => return Err(failure.into()),
         };
         let _ = ctx.run_step(EmailReceipt::step_call(receipt.clone())).await?;
         ctx.sleep(Duration::from_secs(60)).await;
@@ -108,10 +108,10 @@ impl DurableFunction for Checkout {
 }
 ```
 
-- The impl of a durable function carries `#[horsies::workflow]`, which is required. It scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O. Do the side effects in tasks.
+- The impl of a durable function carries `#[perennial::workflow]`, which is required. It scans the body at compile time and refuses a clock read, randomness, file access, network or other I/O. Do the side effects in tasks.
 - A body returns `Result<T, RunStop<E>>`. `Err(error.into())` ends the run with the declared error. `Err(failure.into())` ends it failed with a step that did not complete as its cause. `?` works on a step with no declared error; a step with a declared error must be matched or converted to the error of the run.
 - `ctx.sleep(until).await` suspends with no worker seat. A durable function has no cancel grace; cleanup time belongs on the tasks that do the work.
-- A replay that differs from the record quarantines the run. Declare a `Patch::new("name")` and branch on `ctx.patch_applies(PATCH).await` for a small change of a deployed body. See [Workflow API](/horsies/rust/concepts/workflows/workflow-api/).
+- A replay that differs from the record quarantines the run. Declare a `Patch::new("name")` and branch on `ctx.patch_applies(PATCH).await` for a small change of a deployed body. See [Workflow API](/perennial/rust/concepts/workflows/workflow-api/).
 
 ## Start Each Checkout Once
 
@@ -122,7 +122,7 @@ another start with the same key gives `KeyConflict`. A lost reply of a keyed sta
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, KeyedStartOutcome, Once, Reason};
+use perennial::{Client, KeyedStartOutcome, Once, Reason};
 
 pub async fn start_checkout(app: &Client, order: Order) -> String {
     let key = Once::keep(format!("checkout-{}", order.order_id), Duration::from_secs(86_400));
@@ -145,4 +145,4 @@ lost process, a lost claim or a retry policy; the key makes the repeated call sa
 `TestRuntime::run(definitions, TestSettings::new(url), async |rt| { .. }).await` runs the engine in the test process
 on a real PostgreSQL test database. Use `rt.crash_at(CrashPoint::ChildProcessDiesInBody)`, `rt.lose_worker()`,
 `rt.lose_next_reply(CallName::Send)` and `rt.clock().advance(by)` to test a crash, a lost worker, a lost reply and a
-timer after a restart. See [Testing](/horsies/rust/operations/testing/).
+timer after a restart. See [Testing](/perennial/rust/operations/testing/).

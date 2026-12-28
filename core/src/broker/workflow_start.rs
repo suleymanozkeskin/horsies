@@ -335,14 +335,14 @@ mod tests {
             other => panic!("expected Started, got {other:?}"),
         };
 
-        // Verify horsies_workflow_runs row directly.
+        // Verify perennial_workflow_runs row directly.
         let run_row = fx
             .db
             .client()
             .query_one(
                 "SELECT root_workflow_run_id, form, state, build_stage, shape_id, segment, \
                         segment_first_seq, depth, origin, wake_up_state, wake_up_placement, input \
-                 FROM horsies.horsies_workflow_runs \
+                 FROM perennial.perennial_workflow_runs \
                  WHERE id = $1 AND retention_class_id = $2",
                 &[&graph_id, &fx.period_class_id],
             )
@@ -362,13 +362,13 @@ mod tests {
         // Stored bytes must be ValueCodec-framed (not raw plaintext).
         assert_ne!(run_row.get::<_, Vec<u8>>("input"), br#"{"order":101}"#);
 
-        // Verify horsies_wake_up_queue entry.
+        // Verify perennial_wake_up_queue entry.
         let wq_row = fx
             .db
             .client()
             .query_one(
                 "SELECT state, route_id, priority, retention_class_id \
-                 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                 FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&graph_id],
             )
             .await
@@ -381,12 +381,12 @@ mod tests {
             fx.period_class_id
         );
 
-        // Verify packed feed event kind 4 in horsies_feed_pending.
+        // Verify packed feed event kind 4 in perennial_feed_pending.
         let feed_row = fx
             .db
             .client()
             .query_one(
-                "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                "SELECT event_count, events FROM perennial.perennial_feed_pending ORDER BY seq DESC LIMIT 1",
                 &[],
             )
             .await
@@ -398,13 +398,13 @@ mod tests {
         assert_eq!(&events_bytes[2..18], graph_id.as_bytes());
         let _typed = crate::feed::support::assert_pending_events_known(fx.db.url()).await;
 
-        // Verify owed wake-up route notice in horsies_notice_outbox.
-        let expected_channel = format!("horsies_route_{graph_route_id}");
+        // Verify owed wake-up route notice in perennial_notice_outbox.
+        let expected_channel = format!("perennial_route_{graph_route_id}");
         let notice_count: i64 = fx
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1",
+                "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1",
                 &[&expected_channel],
             )
             .await
@@ -471,7 +471,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT form, build_stage, shape_id, segment, segment_first_seq \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1 AND retention_class_id = $2",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1 AND retention_class_id = $2",
                 &[&durable_id, &fx.forever_class_id],
             )
             .await
@@ -555,7 +555,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT event_count FROM horsies.horsies_feed_pending ORDER BY seq DESC LIMIT 1",
+                "SELECT event_count FROM perennial.perennial_feed_pending ORDER BY seq DESC LIMIT 1",
                 &[],
             )
             .await
@@ -566,7 +566,10 @@ mod tests {
         let before_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -608,7 +611,10 @@ mod tests {
         let after_conflict_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -657,7 +663,10 @@ mod tests {
         let after_full_runs: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -689,7 +698,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&prepared.workflow_run_id, &fx.period_class_id],
             )
             .await
@@ -790,12 +799,12 @@ mod tests {
             } if existing_workflow_run_id == run1
         ));
 
-        // End run1 via horsies_end_workflow_run -> keep=0 expires immediately -> key moves to run2!
+        // End run1 via perennial_end_workflow_run -> keep=0 expires immediately -> key moves to run2!
         let end_status: String = fx
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&run1, &fx.period_class_id],
             )
             .await
@@ -851,7 +860,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&pos_id, &fx.period_class_id],
             )
             .await
@@ -910,7 +919,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&for_id, &fx.period_class_id],
             )
             .await
@@ -921,7 +930,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT (expires_at = 'infinity'::timestamptz) AND (keep IS NULL) \
-                 FROM horsies.horsies_idempotency_keys WHERE key_digest = $1",
+                 FROM perennial.perennial_idempotency_keys WHERE key_digest = $1",
                 &[&for_digest],
             )
             .await
@@ -1062,7 +1071,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, limit_wait_seq, deadline FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state, limit_wait_seq, deadline FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wait_ids[2]],
             )
             .await
@@ -1078,7 +1087,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&wait_ids[0], &fx.period_class_id],
             )
             .await
@@ -1087,7 +1096,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state, limit_wait_seq, deadline FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT state, limit_wait_seq, deadline FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wait_ids[2]],
             )
             .await
@@ -1121,7 +1130,10 @@ mod tests {
         let count_before: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -1139,7 +1151,10 @@ mod tests {
         let count_after: i64 = fx
             .db
             .client()
-            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .query_one(
+                "SELECT count(*) FROM perennial.perennial_workflow_runs",
+                &[],
+            )
             .await
             .unwrap()
             .get(0);
@@ -1178,7 +1193,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_notice_outbox \
+                "SELECT count(*) FROM perennial.perennial_notice_outbox \
                  WHERE channel = $1 AND payload = $2",
                 &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
             )
@@ -1202,9 +1217,9 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET due_at = horsies.horsies_now() - interval '1 second', \
-                     arrives_at = horsies.horsies_now() - interval '1 second' \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET due_at = perennial.perennial_now() - interval '1 second', \
+                     arrives_at = perennial.perennial_now() - interval '1 second' \
                  WHERE workflow_run_id = $1",
                 &[&delayed_id],
             )
@@ -1280,26 +1295,26 @@ mod tests {
             other => panic!("expected Started, got {other:?}"),
         };
 
-        // 1. horsies_workflow_fact_leaf_name validates table whitelist + period/forever formats.
+        // 1. perennial_workflow_fact_leaf_name validates table whitelist + period/forever formats.
         let leaf_period: Option<String> = fx
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                "SELECT perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', $1, $2)",
                 &[&fx.period_class_id, &wf_id],
             )
             .await
             .unwrap()
             .get(0);
         assert!(leaf_period.as_deref().is_some_and(
-            |n| n.starts_with(&format!("horsies_workflow_runs_c{}_", fx.period_class_id))
+            |n| n.starts_with(&format!("perennial_workflow_runs_c{}_", fx.period_class_id))
         ));
 
         let leaf_forever: Option<String> = fx
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                "SELECT perennial.perennial_workflow_fact_leaf_name('perennial_workflow_runs', $1, $2)",
                 &[&fx.forever_class_id, &wf_id],
             )
             .await
@@ -1307,14 +1322,14 @@ mod tests {
             .get(0);
         assert_eq!(
             leaf_forever.as_deref(),
-            Some(format!("horsies_workflow_runs_c{}", fx.forever_class_id).as_str())
+            Some(format!("perennial_workflow_runs_c{}", fx.forever_class_id).as_str())
         );
 
         let leaf_bad: Option<String> = fx
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_task_runs', $1, $2)",
+                "SELECT perennial.perennial_workflow_fact_leaf_name('perennial_task_runs', $1, $2)",
                 &[&fx.period_class_id, &wf_id],
             )
             .await
@@ -1326,8 +1341,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET state = 2, worker_id = $2, claim_generation = 10, claimed_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 10, claimed_at = perennial.perennial_now() \
                  WHERE workflow_run_id = $1",
                 &[&wf_id, &fx.worker_id],
             )
@@ -1336,8 +1351,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 10, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                "UPDATE perennial.perennial_workflow_runs \
+                 SET wake_up_state = 2, wake_up_span_id = perennial.perennial_mint_span_id(), wake_up_generation = 10, wake_up_began_at = perennial.perennial_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1348,7 +1363,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_release_wake_up($1, $2, $3, 10::bigint, 1::smallint, NULL, NULL, 2)",
+                "SELECT perennial.perennial_release_wake_up($1, $2, $3, 10::bigint, 1::smallint, NULL, NULL, 2)",
                 &[&wf_id, &fx.period_class_id, &fx.worker_id],
             )
             .await
@@ -1360,7 +1375,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&wf_id],
             )
             .await
@@ -1368,12 +1383,12 @@ mod tests {
             .get(0);
         assert_eq!(wq_cnt, 0);
 
-        // 3. Re-arm via horsies_arm_wake_up, then simulate blamed crash (ended_how = 8) hitting crash_limit = 1 -> QUARANTINED!
+        // 3. Re-arm via perennial_arm_wake_up, then simulate blamed crash (ended_how = 8) hitting crash_limit = 1 -> QUARANTINED!
         let armed: String = fx
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_arm_wake_up($1, $2, $3, 50::smallint, horsies.horsies_now())",
+                "SELECT perennial.perennial_arm_wake_up($1, $2, $3, 50::smallint, perennial.perennial_now())",
                 &[&wf_id, &fx.period_class_id, &route_id],
             )
             .await
@@ -1384,8 +1399,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
-                 SET state = 2, worker_id = $2, claim_generation = 11, claimed_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_wake_up_queue \
+                 SET state = 2, worker_id = $2, claim_generation = 11, claimed_at = perennial.perennial_now() \
                  WHERE workflow_run_id = $1",
                 &[&wf_id, &fx.worker_id],
             )
@@ -1394,8 +1409,8 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
-                 SET wake_up_state = 2, wake_up_span_id = horsies.horsies_mint_span_id(), wake_up_generation = 11, wake_up_began_at = horsies.horsies_now(), wake_up_worker_id = $2 \
+                "UPDATE perennial.perennial_workflow_runs \
+                 SET wake_up_state = 2, wake_up_span_id = perennial.perennial_mint_span_id(), wake_up_generation = 11, wake_up_began_at = perennial.perennial_now(), wake_up_worker_id = $2 \
                  WHERE id = $1 AND retention_class_id = $3",
                 &[&wf_id, &fx.worker_id, &fx.period_class_id],
             )
@@ -1406,7 +1421,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT horsies.horsies_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint)",
+                "SELECT perennial.perennial_release_wake_up($1, $2, $3, 11::bigint, 8::smallint, 1::smallint, 11, 0, NULL, NULL, 1::smallint)",
                 &[&wf_id, &fx.period_class_id, &fx.worker_id],
             )
             .await
@@ -1418,7 +1433,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1 AND quarantine_reason = 4",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_quarantines WHERE workflow_run_id = $1 AND quarantine_reason = 4",
                 &[&wf_id],
             )
             .await
@@ -1426,12 +1441,12 @@ mod tests {
             .get(0);
         assert_eq!(q_cnt, 1);
 
-        // 4. End quarantined run via horsies_end_workflow_run -> cleans quarantine row & idempotent on repeat.
+        // 4. End quarantined run via perennial_end_workflow_run -> cleans quarantine row & idempotent on repeat.
         let end1: String = fx
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 8::smallint, NULL, NULL, 0, '\\x00'::bytea)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 8::smallint, NULL, NULL, 0, '\\x00'::bytea)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1443,7 +1458,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_quarantines WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_quarantines WHERE workflow_run_id = $1",
                 &[&wf_id],
             )
             .await
@@ -1455,7 +1470,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 8::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 8::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1467,7 +1482,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
@@ -1594,7 +1609,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1",
+                "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = perennial.perennial_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -1621,7 +1636,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() WHERE range_id = $1",
+                "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -1736,7 +1751,7 @@ mod tests {
         let class_id = *ids.retention_classes.get(&wf_rc).unwrap();
 
         let cycle_after_tree: Option<String> = client
-            .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
+            .query_one("SELECT perennial.perennial_limit_wait_cycle()", &[])
             .await
             .unwrap()
             .get(0);
@@ -1803,7 +1818,7 @@ mod tests {
         };
         let err = register_worker(&mut client, &bad_req)
             .await
-            .expect_err("WholeLimit cycle must be rejected by horsies_limit_wait_cycle()");
+            .expect_err("WholeLimit cycle must be rejected by perennial_limit_wait_cycle()");
         assert!(matches!(
             err,
             RegistrationError::RunLimitWaitCycle { ref cycle } if cycle.contains("lim.cycle -> lim.cycle")
@@ -1870,7 +1885,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
+                "UPDATE perennial.perennial_wake_up_queue \
                  SET state = 1, parked_at = NULL, limit_wait_seq = NULL, deadline = NULL \
                  WHERE workflow_run_id = $1",
                 &[&waiting_id],
@@ -1922,7 +1937,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
+                "UPDATE perennial.perennial_wake_up_queue \
                  SET state = 1, parked_at = NULL, arrives_at = NULL WHERE workflow_run_id = $1",
                 &[&delayed_id],
             )
@@ -1970,10 +1985,10 @@ mod tests {
         let item = WorkflowStartItem::new("wf.graph", Some(1), class, b"{}".to_vec());
         let prepared =
             prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default()).unwrap();
-        for table in ["horsies_workflow_run_events", "horsies_workflow_runs"] {
+        for table in ["perennial_workflow_run_events", "perennial_workflow_runs"] {
             fx.db
                 .client()
-                .batch_execute(&format!("DROP TABLE horsies.{table}_c{class}"))
+                .batch_execute(&format!("DROP TABLE perennial.{table}_c{class}"))
                 .await
                 .expect("drop a partition of the class");
 
@@ -2035,7 +2050,7 @@ mod tests {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = perennial.perennial_now() \
                  WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
                 &[&fx.period_class_id, &prepared.workflow_run_id],
             )
@@ -2066,14 +2081,14 @@ mod tests {
             other => panic!("expected IdRangeNotOpen, got {other:?}"),
         }
         for table in [
-            "horsies_workflow_runs",
-            "horsies_wake_up_queue",
-            "horsies_feed_events",
+            "perennial_workflow_runs",
+            "perennial_wake_up_queue",
+            "perennial_feed_events",
         ] {
             let rows: i64 = fx
                 .db
                 .client()
-                .query_one(&format!("SELECT count(*) FROM horsies.{table}"), &[])
+                .query_one(&format!("SELECT count(*) FROM perennial.{table}"), &[])
                 .await
                 .expect("count the rows")
                 .get(0);

@@ -1,6 +1,6 @@
 //! Captures one Rust scenario's ledger and engine reads for the history checker.
 //!
-//! The capture runs only when `HORSIES_HISTORY_CAPTURE` names an output file. It writes one JSON line per scenario with
+//! The capture runs only when `PERENNIAL_HISTORY_CAPTURE` names an output file. It writes one JSON line per scenario with
 //! the ledger rows in snake_case and the engine's own history, steps, attempts, wait and state reads. adapter_rs.py
 //! turns that line into the shared history form.
 
@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, Config, Database, Definitions, EncodedWorkflowRunRef,
     HistoryRow, RunEndKind, StepFacts, TaskRunFacts, TaskRunState, WaitAnswer, WaitError,
     WorkflowRunEvent, WorkflowRunFacts, WorkflowRunState,
@@ -24,7 +24,7 @@ use crate::invariants;
 use crate::ledger;
 
 /// The variable that names the capture file (the same name as the Python recorder).
-pub const CAPTURE_ENV: &str = "HORSIES_HISTORY_CAPTURE";
+pub const CAPTURE_ENV: &str = "PERENNIAL_HISTORY_CAPTURE";
 
 static CAPTURE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -43,25 +43,25 @@ fn code_of<T: std::fmt::Debug>(value: T) -> String {
     screaming(&format!("{value:?}"))
 }
 
-fn run_id_text(run: &horsies::WorkflowRunId) -> String {
+fn run_id_text(run: &perennial::WorkflowRunId) -> String {
     run.to_string()
 }
 
-fn end_cause_text(cause: &Option<horsies::WorkflowRunEndCause>) -> Option<String> {
+fn end_cause_text(cause: &Option<perennial::WorkflowRunEndCause>) -> Option<String> {
     cause.as_ref().map(|value| match value {
-        horsies::WorkflowRunEndCause::BuiltIn(code) => code_of(code),
-        horsies::WorkflowRunEndCause::Failure(failure) => code_of(failure),
-        horsies::WorkflowRunEndCause::Cancel(cancel) => code_of(cancel),
-        horsies::WorkflowRunEndCause::Deadline(deadline) => code_of(deadline),
-        horsies::WorkflowRunEndCause::DeclaredError(error) => error.code.clone(),
+        perennial::WorkflowRunEndCause::BuiltIn(code) => code_of(code),
+        perennial::WorkflowRunEndCause::Failure(failure) => code_of(failure),
+        perennial::WorkflowRunEndCause::Cancel(cancel) => code_of(cancel),
+        perennial::WorkflowRunEndCause::Deadline(deadline) => code_of(deadline),
+        perennial::WorkflowRunEndCause::DeclaredError(error) => error.code.clone(),
     })
 }
 
 /// The reason of an end request: its text, or the marker of an erased one.
-pub(crate) fn end_request_reason_json(reason: &horsies::EndRequestReason) -> Value {
+pub(crate) fn end_request_reason_json(reason: &perennial::EndRequestReason) -> Value {
     match reason {
-        horsies::EndRequestReason::Given(text) => json!(text),
-        horsies::EndRequestReason::Erased(_) => json!({"kind": "END_REQUEST_REASON_ERASED"}),
+        perennial::EndRequestReason::Given(text) => json!(text),
+        perennial::EndRequestReason::Erased(_) => json!({"kind": "END_REQUEST_REASON_ERASED"}),
     }
 }
 
@@ -238,10 +238,9 @@ fn step_json(step: &StepFacts) -> Value {
     match step {
         StepFacts::Open(open) => {
             let linked = match &open.run {
-                horsies::OpenStepRun::StepHasRun(has) => Some(has.run_id.to_string()),
-                horsies::OpenStepRun::StepHasNoRun | horsies::OpenStepRun::StepRunNotMadeYet => {
-                    None
-                }
+                perennial::OpenStepRun::StepHasRun(has) => Some(has.run_id.to_string()),
+                perennial::OpenStepRun::StepHasNoRun
+                | perennial::OpenStepRun::StepRunNotMadeYet => None,
             };
             json!({
                 "variant": "StepOpen",
@@ -254,8 +253,8 @@ fn step_json(step: &StepFacts) -> Value {
         }
         StepFacts::Ended(ended) => {
             let linked = match &ended.run {
-                horsies::StepRun::StepHasRun(has) => Some(has.run_id.to_string()),
-                horsies::StepRun::StepHasNoRun => None,
+                perennial::StepRun::StepHasRun(has) => Some(has.run_id.to_string()),
+                perennial::StepRun::StepHasNoRun => None,
             };
             let state = match ended.end {
                 RunEndKind::Completed => "SUCCEEDED",
@@ -313,8 +312,8 @@ fn attempt_json(attempt: &AttemptFacts) -> Value {
             let (end_kind, end_code, ended_by) = match &ended.end {
                 AttemptEnd::Completed { .. } => ("completed", None, None),
                 AttemptEnd::Failed { error, .. } => ("failed", Some(error.code.clone()), None),
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => (
-                    "ended_by_horsies",
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => (
+                    "ended_by_engine",
                     Some(code.text().to_owned()),
                     Some(code_of(ended_by)),
                 ),
@@ -346,7 +345,7 @@ impl EndReason for TaskRunEndReason {
     }
 }
 
-impl EndReason for horsies::sets::DurableRunEndReason {
+impl EndReason for perennial::sets::DurableRunEndReason {
     fn end_word(&self) -> &'static str {
         match self {
             Self::Cancelled(_) => "CANCELLED",
@@ -356,7 +355,7 @@ impl EndReason for horsies::sets::DurableRunEndReason {
     }
 }
 
-impl EndReason for horsies::sets::GraphRunEndReason {
+impl EndReason for perennial::sets::GraphRunEndReason {
     fn end_word(&self) -> &'static str {
         match self {
             Self::Cancelled(_) => "CANCELLED",
@@ -487,35 +486,38 @@ async fn read_workflow_runs(
         .map_err(|error| error.to_string())?;
     let schema_stands: bool = db
         .query_one(
-            "SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL",
+            "SELECT to_regclass('perennial.perennial_workflow_runs') IS NOT NULL",
             &[],
         )
         .await
-        .map_err(|error| format!("query the horsies tables: {error}"))?
+        .map_err(|error| format!("query the Perennial tables: {error}"))?
         .get(0);
-    // A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+    // A test that deploys nothing leaves a database with no Perennial tables, so there are no runs to read.
     if !schema_stands {
         return Ok((serde_json::Map::new(), serde_json::Map::new()));
     }
     let workflow_rows = db
         .query(
-            "SELECT id FROM horsies.horsies_workflow_runs ORDER BY id",
+            "SELECT id FROM perennial.perennial_workflow_runs ORDER BY id",
             &[],
         )
         .await
         .map_err(|error| format!("query workflow runs: {error}"))?;
     let task_rows = db
-        .query("SELECT id FROM horsies.horsies_task_runs ORDER BY id", &[])
+        .query(
+            "SELECT id FROM perennial.perennial_task_runs ORDER BY id",
+            &[],
+        )
         .await
         .map_err(|error| format!("query task runs: {error}"))?;
     let mut workflow_runs = serde_json::Map::new();
 
     for row in workflow_rows {
         let uuid: Uuid = row.get(0);
-        let text = horsies_core::text_forms::WorkflowRunIdText(uuid)
+        let text = perennial_core::text_forms::WorkflowRunIdText(uuid)
             .to_text()
             .map_err(|error| format!("workflow id text: {error}"))?;
-        let run_id: horsies::WorkflowRunId = text
+        let run_id: perennial::WorkflowRunId = text
             .parse()
             .map_err(|error| format!("workflow id parse: {error}"))?;
         let found = client
@@ -544,13 +546,13 @@ async fn read_workflow_runs(
     let mut task_runs = serde_json::Map::new();
     for row in task_rows {
         let uuid: Uuid = row.get(0);
-        let text = horsies_core::text_forms::TaskRunIdText(uuid)
+        let text = perennial_core::text_forms::TaskRunIdText(uuid)
             .to_text()
             .map_err(|error| format!("task id text: {error}"))?;
-        let task_id: horsies::TaskRunId = text
+        let task_id: perennial::TaskRunId = text
             .parse()
             .map_err(|error| format!("task id parse: {error}"))?;
-        let reference = horsies::TaskRunRef::of_id(task_id);
+        let reference = perennial::TaskRunRef::of_id(task_id);
         let attempts = client
             .attempts(&reference)
             .await
@@ -712,7 +714,7 @@ fn capture_values(url: &str, label: &str) -> Result<BTreeMap<String, Value>, Str
     Ok(map)
 }
 
-/// Capture the scenario database when `HORSIES_HISTORY_CAPTURE` is set.
+/// Capture the scenario database when `PERENNIAL_HISTORY_CAPTURE` is set.
 pub fn capture_if_requested(url: &str, label: &str) -> Result<(), String> {
     let Some(target) = std::env::var_os(CAPTURE_ENV) else {
         return Ok(());

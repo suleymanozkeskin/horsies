@@ -41,7 +41,7 @@ describe("the process-wide rules of the addon", () => {
     const child = runAbortingChildCase(SCRIPT, "defect-under-abort-process", CHILD_CASE_BOUND_MS);
 
     assert.equal(child.signal, ABORT_SIGNAL, child.stderr);
-    assert.match(child.stderr, /aborts: defect CLIENT_DEFECT of the horsies package: a defect of the horsies package: taskId: a UUID/u);
+    assert.match(child.stderr, /aborts: defect CLIENT_DEFECT of the Perennial package: a defect of the Perennial package: taskId: a UUID/u);
     assert.equal(child.stdout, "");
   });
 
@@ -49,7 +49,7 @@ describe("the process-wide rules of the addon", () => {
     const child = runAbortingChildCase(SCRIPT, "task-child-panic-before-read", CHILD_CASE_BOUND_MS);
 
     assert.equal(child.signal, ABORT_SIGNAL, child.stderr);
-    assert.match(child.stderr, /aborts: panic in core background task thread horsies-log-forwarder: planned forwarder panic/u);
+    assert.match(child.stderr, /aborts: panic in core background task thread perennial-log-forwarder: planned forwarder panic/u);
     assert.equal(child.stdout, "");
   });
 
@@ -57,7 +57,7 @@ describe("the process-wide rules of the addon", () => {
     const child = runAbortingChildCase(SCRIPT, "task-child-defect-after-read", CHILD_CASE_BOUND_MS);
 
     assert.equal(child.signal, ABORT_SIGNAL, child.stderr);
-    assert.match(child.stderr, /aborts: defect CLIENT_DEFECT of the horsies package/u);
+    assert.match(child.stderr, /aborts: defect CLIENT_DEFECT of the Perennial package/u);
     assert.equal(child.stdout, "");
   });
 });

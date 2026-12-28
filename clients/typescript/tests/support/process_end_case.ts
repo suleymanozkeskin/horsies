@@ -3,7 +3,7 @@
 
 import { writeSync } from "node:fs";
 
-import { endProcess } from "../../horsies/src/engine/process_end.ts";
+import { endProcess } from "../../perennial/src/engine/process_end.ts";
 
 /** The exit status of each case: not 0, so that a lost status is seen. */
 export const CASE_EXIT_STATUS = 3;

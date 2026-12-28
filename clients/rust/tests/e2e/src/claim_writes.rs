@@ -18,8 +18,8 @@
 //! The begin of an attempt is not here: it is a statement of the core, not an SQL function, so only a worker can send it.
 
 use chrono::{DateTime, Utc};
-use horsies::{TaskRunId, WorkflowRunId};
-use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
+use perennial::{TaskRunId, WorkflowRunId};
+use perennial_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
@@ -39,7 +39,7 @@ pub enum ClaimState {
     Begun,
 }
 
-/// The answer of horsies to a write under a claim.
+/// The answer of Perennial to a write under a claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteAnswer {
     Applied,
@@ -124,7 +124,7 @@ pub async fn find_attempt_claim(url: &str, run: &TaskRunId) -> Option<AttemptCla
     let rows = rows_of(
         url,
         "SELECT retention_class_id, state, worker_id, claim_generation, attempt \
-         FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND state IN (2, 3)",
+         FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 AND state IN (2, 3)",
         &[&task_run_id],
     )
     .await;
@@ -148,8 +148,8 @@ pub async fn wake_up_claim(url: &str, run: &WorkflowRunId) -> WakeUpClaim {
     let row = one_row(
         url,
         "SELECT r.retention_class_id, q.worker_id, q.claim_generation \
-         FROM horsies.horsies_wake_up_queue q \
-         JOIN horsies.horsies_workflow_runs r ON r.id = q.workflow_run_id \
+         FROM perennial.perennial_wake_up_queue q \
+         JOIN perennial.perennial_workflow_runs r ON r.id = q.workflow_run_id \
          WHERE q.workflow_run_id = $1 AND q.state = 2 AND r.wake_up_state = 2",
         &[&workflow_run_id],
         "the claim of the wake-up",
@@ -168,8 +168,8 @@ pub async fn inline_attempt(url: &str, wake_up: &WakeUpClaim, number: u32) -> In
     let row = one_row(
         url,
         "SELECT s.task_run_id, t.task_name_id, s.inline_attempt_claimed_at, s.inline_attempt_began_at \
-         FROM horsies.horsies_workflow_run_steps s \
-         JOIN horsies.horsies_task_runs t ON t.id = s.task_run_id \
+         FROM perennial.perennial_workflow_run_steps s \
+         JOIN perennial.perennial_task_runs t ON t.id = s.task_run_id \
          WHERE s.workflow_run_id = $1 AND s.inline_attempt_claim_generation = $2",
         &[&wake_up.workflow_run_id, &wake_up.claim_generation],
         "the inline step that the wake-up runs",
@@ -189,7 +189,7 @@ pub async fn inline_attempt(url: &str, wake_up: &WakeUpClaim, number: u32) -> In
 pub async fn end_attempt(url: &str, claim: &AttemptClaim) -> WriteAnswer {
     answer_of(
         url,
-        "SELECT write_status FROM horsies.horsies_end_task_run_batch(\
+        "SELECT write_status FROM perennial.perennial_end_task_run_batch(\
          p_task_run_ids => ARRAY[$1::uuid], p_retention_class_ids => ARRAY[$2::smallint], \
          p_ended_bys => ARRAY[1::smallint], p_outcomes => ARRAY[1::smallint], \
          p_worker_ids => ARRAY[$3::integer], p_claim_generations => ARRAY[$4::bigint], \
@@ -228,19 +228,19 @@ pub struct SeenRelease {
 }
 
 /// The SQL function with which a worker gives back a claim that reached no child process. A core that has no
-/// `horsies_release_unreached_attempt` uses `horsies_release_attempt`.
+/// `perennial_release_unreached_attempt` uses `perennial_release_attempt`.
 pub async fn release_function(url: &str) -> &'static str {
     let row = one_row(
         url,
-        "SELECT to_regproc('horsies.horsies_release_unreached_attempt') IS NOT NULL",
+        "SELECT to_regproc('perennial.perennial_release_unreached_attempt') IS NOT NULL",
         &[],
         "the release function",
     )
     .await;
     if row.get::<_, bool>(0) {
-        "horsies_release_unreached_attempt"
+        "perennial_release_unreached_attempt"
     } else {
-        "horsies_release_attempt"
+        "perennial_release_attempt"
     }
 }
 
@@ -248,7 +248,7 @@ pub async fn release_function(url: &str) -> &'static str {
 /// queue row from the first read to the second one, so no other write comes between them.
 pub async fn release_attempt(url: &str, claim: &AttemptClaim) -> SeenRelease {
     let release = format!(
-        "SELECT horsies.{}($1::uuid, $2::integer, $3::bigint, NULL)",
+        "SELECT perennial.{}($1::uuid, $2::integer, $3::bigint, NULL)",
         release_function(url).await
     );
     let mut client = ledger::connect(url)
@@ -287,7 +287,7 @@ async fn held_queue_row(transaction: &Transaction<'_>, task_run_id: &Uuid) -> Qu
     let row = match transaction
         .query_one(
             "SELECT state, worker_id, claim_generation, claimed_at, begun_at, due_at, attempt, claims \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
             &[task_run_id],
         )
         .await
@@ -312,7 +312,7 @@ pub async fn end_inline_attempt(url: &str, attempt: &InlineAttempt) -> WriteAnsw
     let wake_up = &attempt.wake_up;
     answer_of(
         url,
-        "SELECT write_status FROM horsies.horsies_end_task_run_batch(\
+        "SELECT write_status FROM perennial.perennial_end_task_run_batch(\
          p_task_run_ids => ARRAY[$1::uuid], p_retention_class_ids => ARRAY[$2::smallint], \
          p_ended_bys => ARRAY[1::smallint], p_outcomes => ARRAY[1::smallint], \
          p_worker_ids => ARRAY[$3::integer], p_claim_generations => ARRAY[$4::bigint], \
@@ -340,7 +340,7 @@ pub async fn end_inline_attempt(url: &str, attempt: &InlineAttempt) -> WriteAnsw
 pub async fn end_wake_up(url: &str, claim: &WakeUpClaim) -> WriteAnswer {
     answer_of(
         url,
-        "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, $5)",
+        "SELECT perennial.perennial_release_wake_up($1, $2, $3, $4, $5)",
         &[
             &claim.workflow_run_id,
             &claim.retention_class_id,

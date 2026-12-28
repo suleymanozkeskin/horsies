@@ -1,6 +1,6 @@
 //! Scenario FLT-04: a durable batch import with six queued steps at the gate `import`.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, NoError, Retry, RunStop, Task, TaskRunRef, TaskSpec, Worker,
     WorkflowContext,
@@ -53,7 +53,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct ImportItem;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ImportItem {
                 const NAME: &'static str = "flt04_import_item";
                 type Input = ImportIn;
@@ -74,7 +74,7 @@ macro_rules! async_program {
             }
 
             pub struct BatchImport;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for BatchImport {
                 const NAME: &'static str = "flt04_batch_import";
                 const VERSION: u16 = 1;
@@ -154,9 +154,9 @@ pub fn batch_import_call(
 
 pub type BatchImportRef = DurableRunRef<BatchIn, Batched, NoError>;
 pub type ImportTaskRef = TaskRunRef<ImportIn, Imported, NoError>;
-pub fn batch_import_ref(id: horsies::WorkflowRunId) -> BatchImportRef {
+pub fn batch_import_ref(id: perennial::WorkflowRunId) -> BatchImportRef {
     isolated::BatchImport::ref_of(id)
 }
-pub fn import_task_ref(id: horsies::TaskRunId) -> ImportTaskRef {
+pub fn import_task_ref(id: perennial::TaskRunId) -> ImportTaskRef {
     isolated::ImportItem::ref_of(id)
 }

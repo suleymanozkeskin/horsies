@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -15,7 +15,7 @@ import * as ps from "./programs/parked_step.ts";
 const STEP_BOUND = harness.STEP_BOUND;
 
 async function waitStepTaskRef<E>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<ps.ClaimIn, ps.StepDone, never>,
   definition: H.TaskDefinition<ps.ClaimIn, ps.StepDone, E>,
   what: string,
@@ -39,7 +39,7 @@ async function waitStepTaskRef<E>(
 }
 
 async function waitTaskCode<E>(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.TaskRunRef<ps.ClaimIn, ps.StepDone, E>,
   code: string,
   what: string,
@@ -67,7 +67,7 @@ async function waitTaskCode<E>(
 }
 
 async function waitRunState(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.DurableRunRef<ps.ClaimIn, ps.StepDone, never>,
   predicate: (status: H.WorkflowRunState) => boolean,
   what: string,

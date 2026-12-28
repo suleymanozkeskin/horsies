@@ -287,7 +287,7 @@ async fn clear_stop_inbox(url: &str, run: Uuid) -> u64 {
     let client = crate::test_support::connect(url).await;
     client
         .execute(
-            "DELETE FROM horsies.horsies_workflow_run_inbox \
+            "DELETE FROM perennial.perennial_workflow_run_inbox \
              WHERE workflow_run_id = $1 AND kind = 4 AND command IN (3, 5)",
             &[&run],
         )
@@ -301,9 +301,9 @@ async fn counts(fx: &DurableFixture, run: Uuid) -> (i64, i64, i64) {
         .client()
         .query_one(
             "SELECT \
-                 (SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_runs)",
+                 (SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1), \
+                 (SELECT count(*) FROM perennial.perennial_workflow_runs)",
             &[&run],
         )
         .await
@@ -357,7 +357,7 @@ async fn assert_paused_call_refused(
         .db
         .client()
         .query_one(
-            "SELECT state, wake_up_state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state, wake_up_state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -510,7 +510,7 @@ async fn a_paused_run_records_a_new_signal_call() {
         .db
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -651,7 +651,7 @@ async fn an_ending_run_drains_after_a_new_work_call_refusal() {
         .db
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -665,7 +665,7 @@ async fn step_kinds(fx: &DurableFixture, run: Uuid) -> Vec<i16> {
     fx.db
         .client()
         .query(
-            "SELECT kind FROM horsies.horsies_workflow_run_steps \
+            "SELECT kind FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 ORDER BY step_seq",
             &[&run],
         )
@@ -680,7 +680,7 @@ async fn run_state(fx: &DurableFixture, run: Uuid) -> i16 {
     fx.db
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -743,7 +743,7 @@ async fn a_paused_run_does_not_quarantine_an_unregistered_inline_step() {
 async fn hook_target_count(fx: &DurableFixture) -> i64 {
     fx.db
         .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_hook_targets", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_hook_targets", &[])
         .await
         .expect("hook target count")
         .get(0)
@@ -846,7 +846,7 @@ async fn resumed_run_passes_sleep_without_new_step(fx: &DurableFixture, run: Uui
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await

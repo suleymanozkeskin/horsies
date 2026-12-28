@@ -27,7 +27,7 @@ Covers cell ``beats-independent-of-task-code/cpu-starve``:
 
 Heartbeat sampling notes:
 - The redesigned worker writes one monotonic ``beat_count`` and ``alive_at`` in
-  ``horsies.horsies_workers`` per runner beat. The harness samples that row over
+  ``perennial.perennial_workers`` per runner beat. The harness samples that row over
   the burn window and maps each observed ``alive_at`` (PostgreSQL server clock)
   to the task attempt windows.
 """
@@ -42,7 +42,7 @@ import time
 from typing import Any, Final
 from uuid import UUID
 
-import horsies
+import perennial
 
 import psycopg
 import pytest
@@ -345,7 +345,7 @@ async def test_l45_cpu_starvation(fault_env: FaultEnv) -> None:
     )
     worker_id_db = worker_row.get('worker_id')
     expected_worker_text = (
-        horsies.WorkerId._from_int(int(worker_id_db)).to_text()  # pyright: ignore[reportPrivateUsage]
+        perennial.WorkerId._from_int(int(worker_id_db)).to_text()  # pyright: ignore[reportPrivateUsage]
         if isinstance(worker_id_db, int)
         else None
     )

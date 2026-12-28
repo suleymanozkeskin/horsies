@@ -14,7 +14,7 @@ describe('the boot gates of the shell', () => {
   it('stops with its own screen for an absent schema', async () => {
     stubServer({ '/meta': { ...meta, schema: { state: 'ABSENT', version: null, expected_version: 1 } } });
     renderWithQueries(<AppShell />);
-    expect(await screen.findByText('No horsies schema')).toBeTruthy();
+    expect(await screen.findByText('No Perennial schema')).toBeTruthy();
   });
 
   it('shows the code of a failed probe, never an empty-schema screen', async () => {
@@ -25,7 +25,7 @@ describe('the boot gates of the shell', () => {
     renderWithQueries(<AppShell />);
     // The meta query retries a failure twice before the shell shows it.
     expect(await screen.findByText('DATABASE_UNAVAILABLE: down')).toBeTruthy();
-    expect(screen.queryByText('No horsies schema')).toBeNull();
+    expect(screen.queryByText('No Perennial schema')).toBeNull();
   });
 
   it('has a screen for each schema state that differs', async () => {

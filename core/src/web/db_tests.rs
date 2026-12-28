@@ -371,7 +371,7 @@ async fn a_read_on_a_database_with_no_schema_answers_409_and_creates_nothing() {
     let objects: i64 = database
         .client()
         .query_one(
-            "SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = 'horsies') \
+            "SELECT (SELECT count(*) FROM pg_namespace WHERE nspname = 'perennial') \
                   + (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast'))",
             &[],
@@ -418,7 +418,7 @@ async fn a_cold_failure_of_the_connect_is_not_kept() {
     assert_eq!(cold_body["code"], "DATABASE_UNAVAILABLE");
     assert_eq!(back, StatusCode::OK);
     assert_eq!(back_body["schema"]["state"], "MATCH", "{back_body}");
-    let count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+    let count: i64 = sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs")
         .fetch_one(&fx.pool)
         .await
         .expect("count");

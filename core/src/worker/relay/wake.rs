@@ -61,7 +61,7 @@ use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::reconnect_flush::JitterFraction;
 
 /// The longest a listening relay (of a separate app database, or of the held
-/// commands of the horsies database) waits after its last pass before it reads
+/// commands of the Perennial database) waits after its last pass before it reads
 /// its queue again with no notice: the bound of the relay delay of a call
 /// whose notice was lost. It is the claim poll of a worker
 /// ([`CLAIM_POLL_INTERVAL`]), so a call that waits for a relay waits no longer

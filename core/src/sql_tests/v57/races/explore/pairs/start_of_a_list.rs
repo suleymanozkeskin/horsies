@@ -174,9 +174,9 @@ async fn record_failures(observer: &Client, begun: &BegunWakeUp, other: Other) -
                     count(s.step_seq) FILTER (WHERE s.state = 3) AS open_rows, \
                     count(t.id) AS task_runs, \
                     r.open_steps::int8 AS open_steps \
-             FROM horsies.horsies_workflow_runs r \
-             LEFT JOIN horsies.horsies_workflow_run_steps s ON s.workflow_run_id = r.id \
-             LEFT JOIN horsies.horsies_task_runs t ON t.id = s.task_run_id \
+             FROM perennial.perennial_workflow_runs r \
+             LEFT JOIN perennial.perennial_workflow_run_steps s ON s.workflow_run_id = r.id \
+             LEFT JOIN perennial.perennial_task_runs t ON t.id = s.task_run_id \
              WHERE r.id = $1 GROUP BY r.open_steps",
             &[&begun.workflow_run_id],
         )
@@ -207,11 +207,11 @@ async fn limit_failures(observer: &Client) -> Vec<String> {
     observer
         .query(
             "SELECT k.holders::int8, k.waiters::int8, e.places, e.waiting \
-             FROM horsies.horsies_run_limit_keys k \
+             FROM perennial.perennial_run_limit_keys k \
              CROSS JOIN LATERAL ( \
                  SELECT count(*) FILTER (WHERE q.state <> 6) AS places, \
                         count(*) FILTER (WHERE q.state = 6) AS waiting \
-                 FROM horsies.horsies_attempt_queue q \
+                 FROM perennial.perennial_attempt_queue q \
                  WHERE q.run_limit_id = k.run_limit_id AND q.limit_key_digest = k.key_digest) e \
              WHERE (k.holders, k.waiters) IS DISTINCT FROM (e.places, e.waiting) OR k.holders > 1",
             &[],

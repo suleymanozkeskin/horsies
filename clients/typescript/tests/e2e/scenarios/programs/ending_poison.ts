@@ -22,7 +22,7 @@ import {
   type RunEndHookInput,
   type TaskDefinition,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -51,7 +51,7 @@ export const SEATS_PER_SHARED_PROCESS = 4;
 export const GATE = "ending_poison";
 
 /** A worker with this variable set to `1` runs the fixed build: the inline step returns and kills nothing. */
-export const FIX_VARIABLE = "HORSIES_E2E_ENDING_POISON_FIX";
+export const FIX_VARIABLE = "PERENNIAL_E2E_ENDING_POISON_FIX";
 export const LABEL = "ending";
 
 export const EndingNote = defineSignal({

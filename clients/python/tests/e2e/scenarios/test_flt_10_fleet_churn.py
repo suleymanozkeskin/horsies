@@ -9,7 +9,7 @@ from typing import Final, Never
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -44,11 +44,11 @@ def tree_pids(worker: WorkerProcess) -> set[int]:
     return {worker.pid} | {process.pid for process in worker.descendants()}
 
 
-async def wait_all_live(app: horsies.AsyncHorsies, workers: dict[str, WorkerProcess]) -> dict[str, horsies.WorkerId]:
+async def wait_all_live(app: perennial.AsyncPerennial, workers: dict[str, WorkerProcess]) -> dict[str, perennial.WorkerId]:
     return {name: await live_worker_id(app, worker.pid) for name, worker in workers.items()}
 
 
-async def wait_active_on(app: horsies.AsyncHorsies, url: str, worker: WorkerProcess, *, what: str) -> None:
+async def wait_active_on(app: perennial.AsyncPerennial, url: str, worker: WorkerProcess, *, what: str) -> None:
     """Wait until `worker` has a started step body whose effect is not applied yet."""
     async def read() -> bool | None:
         applied = {effect.key for effect in ledger.effects(url) if effect.effect == 'step'}
@@ -94,21 +94,21 @@ async def wait_recovered(url: str, victim_pids: set[int], *, what: str) -> None:
 
 
 async def check_bounds(
-    app: horsies.AsyncHorsies, url: str, roots: dict[str, horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]]
+    app: perennial.AsyncPerennial, url: str, roots: dict[str, perennial.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]]
 ) -> None:
     running = await app.ops.list_runs(
-        horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.RUNNING})), page_size=inv.PAGE_SIZE
+        perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.RUNNING})), page_size=inv.PAGE_SIZE
     )
-    assert isinstance(running, horsies.Found), running
+    assert isinstance(running, perennial.Found), running
     # guarantee: C5
     assert len(running.value.items) <= fc.STEP_QUEUE_CAP, (
         f'{len(running.value.items)} step task runs RUNNING, the queue cap is {fc.STEP_QUEUE_CAP}'
     )
     for label, root in roots.items():
         held = await app.limits.list_runs(
-            fc.STEP_LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, key=root.id, page_size=inv.PAGE_SIZE,
+            fc.STEP_LIMIT_NAME, role=perennial.LimitPlace.HOLDS_PLACE, key=root.id, page_size=inv.PAGE_SIZE,
         )
-        assert isinstance(held, horsies.Found), (label, held)
+        assert isinstance(held, perennial.Found), (label, held)
         # guarantee: C4
         assert len(held.value.items) <= fc.STEP_LIMIT_MAX_OPEN, (
             f'{label}: {len(held.value.items)} steps hold a place, the per-creating-run limit is {fc.STEP_LIMIT_MAX_OPEN}'
@@ -130,19 +130,19 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
     }
     async with open_app(prog.definitions, url) as app:
         ids = await wait_all_live(app, workers)
-        roots: dict[str, horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]] = {}
+        roots: dict[str, perennial.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]] = {}
         for label in LABELS:
             started = await when_range_open(lambda label=label: app.start(prog.churn, fc.ChurnIn(label=label)))
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             roots[label] = started.run
         await wait_queue_cap_reached(url)
         early = await active_counts(url)
         assert sum(early.values()) == fc.STEP_QUEUE_CAP, early
         assert max(early.values()) <= fc.STEP_LIMIT_MAX_OPEN, early
         await check_bounds(app, url, roots)
-        deliveries: dict[str, list[horsies.SignalDelivery]] = {label: [] for label in LABELS}
+        deliveries: dict[str, list[perennial.SignalDelivery]] = {label: [] for label in LABELS}
 
-        killed_ids: set[horsies.WorkerId] = set()
+        killed_ids: set[perennial.WorkerId] = set()
 
         # Round 1: kill one mixed worker that holds a running step body.
         await wait_active_on(app, url, workers['mixed1'], what='mixed1 holding a step body')
@@ -154,8 +154,8 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
 
         for label in LABELS:
             sent = await app.signal(roots[label], fc.FleetSignal(amount=SIGNAL_AMOUNTS[0]), match_key=label)
-            assert isinstance(sent, horsies.Signaled), (label, sent)
-            assert sent.sent.delivery in (horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED), sent
+            assert isinstance(sent, perennial.Signaled), (label, sent)
+            assert sent.sent.delivery in (perennial.SignalDelivery.DELIVERED, perennial.SignalDelivery.BUFFERED), sent
             deliveries[label].append(sent.sent.delivery)
         await wait_recovered(url, victim_pids, what='a step body of mixed1 retried on another worker')
 
@@ -180,8 +180,8 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
 
         for label in LABELS:
             sent = await app.signal(roots[label], fc.FleetSignal(amount=SIGNAL_AMOUNTS[1]), match_key=label)
-            assert isinstance(sent, horsies.Signaled), (label, sent)
-            assert sent.sent.delivery in (horsies.SignalDelivery.DELIVERED, horsies.SignalDelivery.BUFFERED), sent
+            assert isinstance(sent, perennial.Signaled), (label, sent)
+            assert sent.sent.delivery in (perennial.SignalDelivery.DELIVERED, perennial.SignalDelivery.BUFFERED), sent
             deliveries[label].append(sent.sent.delivery)
         await wait_recovered(url, victim_pids, what=f'a step body of {victim_name} retried on another worker')
 
@@ -196,43 +196,43 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
         replacement3_id = await live_worker_id(app, replacement3.pid)
         _ = (replacement2_id, replacement3_id, replacement_pids)
 
-        ends: list[tuple[horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never], object]] = []
+        ends: list[tuple[perennial.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never], object]] = []
         for label in LABELS:
             end = await wait_for_end(app, roots[label], bound=END_BOUND)
             # guarantee: D17p
             # guarantee: L2
-            assert end == horsies.Completed(
+            assert end == perennial.Completed(
                 fc.ChurnOut(label=label, steps=EXPECTED_STEPS_SUM, signals=EXPECTED_SIGNALS_SUM)
             ), (label, end)
             ends.append((roots[label], end))
-            await inv.check_workflow_end(app, roots[label], horsies.RunEndKind.COMPLETED, end)
+            await inv.check_workflow_end(app, roots[label], perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, url, ends)
 
         # outcome_everywhere, signals_once, lineage and no quarantine for every run.
         for label in LABELS:
             events = await inv.history(app, roots[label])
             # guarantee: D60p
-            assert not any(isinstance(event, horsies.WorkflowRunQuarantinedEvent) for _, event in events), (
+            assert not any(isinstance(event, perennial.WorkflowRunQuarantinedEvent) for _, event in events), (
                 f'{label}: a run of the fleet was quarantined'
             )
             await inv.check_signals_once(
                 app, roots[label], [(delivery, inv.SignalResolution.CONSUMED) for delivery in deliveries[label]]
             )
-            await inv.check_origin(app, roots[label], horsies.SentByCaller())
+            await inv.check_origin(app, roots[label], perennial.SentByCaller())
             await inv.check_lost_wake_ups_on(app, roots[label], killed_ids, require_loss=False)
 
         # Every step task run: one body start per attempt, one effect, no lost attempt on another worker.
-        all_refs: dict[tuple[str, str], horsies.TaskRunRef[fc.StepIn, fc.StepDone, Never]] = {}
-        attempts_by_key: dict[str, tuple[horsies.AttemptFacts, ...]] = {}
+        all_refs: dict[tuple[str, str], perennial.TaskRunRef[fc.StepIn, fc.StepDone, Never]] = {}
+        attempts_by_key: dict[str, tuple[perennial.AttemptFacts, ...]] = {}
         expected_starts: dict[tuple[str, str], int] = {}
         loss_count = 0
         for label in LABELS:
-            steps = [step for step in await inv.steps(app, roots[label]) if step.kind is horsies.StepKind.TASK]
+            steps = [step for step in await inv.steps(app, roots[label]) if step.kind is perennial.StepKind.TASK]
             assert len(steps) == fc.STEPS_PER_RUN, (label, len(steps))
             for step in steps:
-                assert isinstance(step, horsies.StepEnded) and isinstance(step.run, horsies.StepHasRun), step
+                assert isinstance(step, perennial.StepEnded) and isinstance(step.run, perennial.StepHasRun), step
                 made = step.run.run_id
-                assert isinstance(made, horsies.TaskRunId), step
+                assert isinstance(made, perennial.TaskRunId), step
                 ref = prog.step.ref(made)
                 key = f'{label}:{step.number}'
                 all_refs[('step', key)] = ref
@@ -240,22 +240,22 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
                 # guarantee: C1
                 assert len({attempt.number for attempt in attempts}) == len(attempts), (key, attempts)
                 # guarantee: R7
-                assert attempts and isinstance(attempts[-1], horsies.AttemptEnded), (key, attempts)
-                assert isinstance(attempts[-1].end, horsies.AttemptCompleted), (key, attempts[-1])
+                assert attempts and isinstance(attempts[-1], perennial.AttemptEnded), (key, attempts)
+                assert isinstance(attempts[-1].end, perennial.AttemptCompleted), (key, attempts[-1])
                 loss_here = 0
                 for attempt in attempts[:-1]:
-                    assert isinstance(attempt, horsies.AttemptEnded), (key, attempt)
+                    assert isinstance(attempt, perennial.AttemptEnded), (key, attempt)
                     end = attempt.end
-                    assert isinstance(end, horsies.AttemptEndedByHorsies) and end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (
+                    assert isinstance(end, perennial.AttemptEndedByEngine) and end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, (
                         key, attempt,
                     )
-                    assert end.ended_by is horsies.EndedBy.RECOVERY, (key, attempt)
+                    assert end.ended_by is perennial.EndedBy.RECOVERY, (key, attempt)
                     assert attempt.worker in killed_ids, f'{key}: loss on worker {attempt.worker}, not a killed worker'
                     loss_here += 1
                 loss_count += loss_here
                 attempts_by_key[key] = attempts
                 expected_starts[('step', key)] = len(attempts)
-                await inv.check_origin(app, ref, horsies.SentByRun(run_id=roots[label].id, step=step.number))
+                await inv.check_origin(app, ref, perennial.SentByRun(run_id=roots[label].id, step=step.number))
 
         inv.check_effects_once(url, {'step': {f'{label}:{number}' for label in LABELS for number in range(1, fc.STEPS_PER_RUN + 1)}})
         inv.check_body_starts(url, expected_starts)
@@ -269,9 +269,9 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
 
         # The queue cap and the per-creating-run limit hold at every sample and leave no place behind.
         await check_bounds(app, url, roots)
-        for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
+        for role in (perennial.LimitPlace.HOLDS_PLACE, perennial.LimitPlace.WAITS_FOR_PLACE):
             left = await app.limits.list_runs(fc.STEP_LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)
-            assert isinstance(left, horsies.Found) and left.value.items == (), (role, left)
+            assert isinstance(left, perennial.Found) and left.value.items == (), (role, left)
 
         await inv.check_no_stuck_run(app)
 

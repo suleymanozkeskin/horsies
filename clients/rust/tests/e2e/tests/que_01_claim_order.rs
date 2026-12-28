@@ -5,20 +5,22 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{Client, HorsiesError, NoError, Reason, RunEndKind, RunRef, SendOutcome, TaskRunRef};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{self, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{send_task, wait_completed};
-use horsies_e2e::programs::claim_order::{
+use perennial::{
+    Client, NoError, PerennialError, Reason, RunEndKind, RunRef, SendOutcome, TaskRunRef,
+};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{self, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{send_task, wait_completed};
+use perennial_e2e::programs::claim_order::{
     self as program, NamedLikeOptions, OPTION_PRIORITY, OPTION_START_BY, OrderIn, Ordered,
     RETRY_GATE, hold_gate,
 };
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::waiting_entry::{task_run_uuid, waiting_due_at};
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::waiting_entry::{task_run_uuid, waiting_due_at};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -73,7 +75,7 @@ async fn wait_past(app: &Client, moment: DateTime<Utc>, what: &str) {
 async fn check_completed<R>(app: &Client, run: &R, key: &str)
 where
     R: RunRef<Output = Ordered>,
-    R::Error: HorsiesError + Debug,
+    R::Error: PerennialError + Debug,
     R::EndReason: Reason,
 {
     let done = wait_completed(app, run, STEP_BOUND).await;

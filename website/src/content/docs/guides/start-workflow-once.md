@@ -24,8 +24,8 @@ A key is also the safe way to repair a lost reply. A keyed start that gives `May
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AsyncAttempt,
     Definitions,
@@ -49,17 +49,17 @@ class WelcomeInput:
     email: str
 
 
-@horsies.task("create_profile", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("create_profile", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def create_profile(attempt: AsyncAttempt, input: Customer) -> TaskResult[str]:
     return Ok(f"profile-{input.customer_id}")
 
 
-@horsies.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult[str]:
     return Ok(f"welcome sent to {input.email}")
 
 
-@horsies.graph(
+@perennial.graph(
     "onboard_customer",
     version=1,
     execution=Execution.SHARED,
@@ -86,7 +86,7 @@ DEFINITIONS = Definitions(tasks=(create_profile, send_welcome), workflows=(onboa
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from onboarding import DEFINITIONS
 
@@ -97,8 +97,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -106,7 +106,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -119,9 +119,9 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadyStarted,
-    AsyncHorsies,
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -143,7 +143,7 @@ from onboarding import DEFINITIONS, Customer, onboard_customer
 WAIT = timedelta(seconds=30)
 
 
-async def start_once(app: AsyncHorsies, customer: Customer) -> GraphRunRef[Customer, str]:
+async def start_once(app: AsyncPerennial, customer: Customer) -> GraphRunRef[Customer, str]:
     """One run per customer. A keyed start is safe to repeat: after a lost reply, the same call again is the repair."""
     key = Once(f"onboard-{customer.customer_id}", keep=timedelta(days=1))
     for _ in range(2):
@@ -164,11 +164,11 @@ async def start_once(app: AsyncHorsies, customer: Customer) -> GraphRunRef[Custo
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         customer = Customer(customer_id="c-1", email="ada@example.test")
@@ -210,8 +210,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -244,7 +244,7 @@ key holds an ended run: COMPLETED
 
 `Once(key, keep=)` has two parts.
 
-- `key` is text of 1 to 255 bytes. Build it from the entity: `onboard-{customer_id}`. horsies does not know your entity. It knows the name of the workflow and the key, so the same text on another workflow names another request.
+- `key` is text of 1 to 255 bytes. Build it from the entity: `onboard-{customer_id}`. Perennial does not know your entity. It knows the name of the workflow and the key, so the same text on another workflow names another request.
 - `keep` is how long the key stays after the run ends. While the run is open, and for `keep` after its end, the same request gives the existing run (`AlreadyStarted(run)`), and another request gives `KeyConflict`. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Started`. `keep=timedelta(0)` frees the key when the run ends: a start after the end makes a new run. `Once.forever(key)` never frees it.
 
 The key names a run for `keep` after the end, so a repeat of an old request is still answered with the old run. After that, the key is free.
@@ -265,16 +265,16 @@ The key names a run for `keep` after the end, so a repeat of an old request is s
 
 ## Start or Signal
 
-A workflow that takes signals can be addressed by one call: `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts a new run with the signal. See [Signals](/horsies/concepts/workflows/signals/#start-or-signal).
+A workflow that takes signals can be addressed by one call: `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts a new run with the signal. See [Signals](/perennial/concepts/workflows/signals/#start-or-signal).
 
 ## Batches
 
-`app.start_batch(workflow, items)` starts 1 to 1,000 runs with no key in one transaction. An item is `StartItem(input, ...)`. The options of an item are in [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#starts).
+`app.start_batch(workflow, items)` starts 1 to 1,000 runs with no key in one transaction. An item is `StartItem(input, ...)`. The options of an item are in [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/#starts).
 
 `app.start_batch_keyed(workflow, items)` starts 1 to 1,000 keyed items in one transaction. An item is `KeyedStartItem(input, key=Once(...))`. `KeyedBatchStarted(answers)` has one `Started` or `AlreadyStarted` per item. A key that repeats inside one batch is refused with `KEY_REPEATED_IN_BATCH`. A key conflict refuses the whole batch with `NotStarted(BatchItemKeyConflict)`: `item` is the index of the item, from 0, and `existing` is the run that the key names.
 
 ## Next Steps
 
-- [Graphs](/horsies/concepts/workflows/graphs/)
-- [Signals](/horsies/concepts/workflows/signals/)
-- [Sending Tasks](/horsies/tasks/sending-tasks/)
+- [Graphs](/perennial/concepts/workflows/graphs/)
+- [Signals](/perennial/concepts/workflows/signals/)
+- [Sending Tasks](/perennial/tasks/sending-tasks/)

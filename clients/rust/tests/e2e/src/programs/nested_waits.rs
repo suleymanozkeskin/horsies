@@ -4,7 +4,7 @@
 //! `gather_crew` starts one step `work` for each worker of its crew and waits for all of them. The body of `work` stands
 //! at the gate of its crew, so the test decides when the members of each inner wait end.
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, NoError, RunStop, Task, TaskSpec, Worker,
     WorkflowContext, WorkflowRunId,
@@ -63,7 +63,7 @@ pub fn shift_key(crew: &str, number: u32) -> String {
 }
 
 pub struct Work;
-#[horsies::task]
+#[perennial::task]
 impl Task for Work {
     const NAME: &'static str = "cmp02_work";
     type Input = Shift;
@@ -85,7 +85,7 @@ impl Task for Work {
 }
 
 pub struct GatherCrew;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for GatherCrew {
     const NAME: &'static str = "cmp02_gather_crew";
     const VERSION: u16 = 1;
@@ -118,7 +118,7 @@ impl DurableFunction for GatherCrew {
 }
 
 pub struct GatherCrews;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for GatherCrews {
     const NAME: &'static str = "cmp02_gather_crews";
     const VERSION: u16 = 1;

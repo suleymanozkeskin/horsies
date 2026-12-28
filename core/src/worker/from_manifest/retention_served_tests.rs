@@ -57,9 +57,9 @@ async fn oldest_range(database: &TestDatabase, class: i16) -> Option<(i16, i64)>
         .client()
         .query_opt(
             "SELECT state, \
-                    round(extract(epoch FROM horsies.horsies_uuid_time(upper_id) \
-                                           - horsies.horsies_uuid_time(lower_id)) / 86400)::bigint \
-             FROM horsies.horsies_partition_ranges \
+                    round(extract(epoch FROM perennial.perennial_uuid_time(upper_id) \
+                                           - perennial.perennial_uuid_time(lower_id)) / 86400)::bigint \
+             FROM perennial.perennial_partition_ranges \
              WHERE retention_class_id = $1 ORDER BY range_id LIMIT 1",
             &[&class],
         )
@@ -72,7 +72,7 @@ async fn range_count(database: &TestDatabase, class: i16) -> i64 {
     database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+            "SELECT count(*) FROM perennial.perennial_partition_ranges WHERE retention_class_id = $1",
             &[&class],
         )
         .await
@@ -84,7 +84,7 @@ async fn advance_clock_days(database: &TestDatabase, days: i64) {
     database
         .client()
         .query_one(
-            "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::float8))",
+            "SELECT perennial.perennial_test_clock_advance(make_interval(secs => $1::float8))",
             &[&(days as f64 * DAY_SECONDS)],
         )
         .await
@@ -99,9 +99,9 @@ async fn oldest_leaf_name(database: &TestDatabase, class: i16) -> Option<String>
              FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname LIKE $1 \
+             WHERE n.nspname = 'perennial' AND c.relname LIKE $1 \
              ORDER BY c.relname LIMIT 1",
-            &[&format!("horsies\\_task\\_runs\\_c{class}\\_%")],
+            &[&format!("perennial\\_task\\_runs\\_c{class}\\_%")],
         )
         .await
         .expect("read the oldest leaf name")
@@ -116,7 +116,7 @@ async fn leaf_detach_pending(database: &TestDatabase, leaf_name: &str) -> bool {
              FROM pg_inherits i \
              JOIN pg_class c ON c.oid = i.inhrelid \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = 'horsies' AND c.relname = $1",
+             WHERE n.nspname = 'perennial' AND c.relname = $1",
             &[&leaf_name],
         )
         .await
@@ -166,7 +166,7 @@ async fn a_served_worker_closes_detaches_and_drops_a_range_as_the_test_clock_pas
     let reader = database.connect().await;
     reader.batch_execute("BEGIN").await.expect("begin");
     reader
-        .query_one("SELECT count(*) FROM horsies.horsies_task_runs", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_task_runs", &[])
         .await
         .expect("hold the parent");
     advance_clock_days(&database, PAST_THE_PERIOD_DAYS).await;
@@ -299,7 +299,7 @@ async fn queue_state(database: &TestDatabase, run: Uuid) -> i16 {
     database
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&run],
         )
         .await
@@ -324,12 +324,12 @@ async fn a_recovery_turn_returns_an_expired_claim_while_the_purge_of_the_worker_
     let claimed = database
         .client()
         .execute(
-            "UPDATE horsies.horsies_attempt_queue \
+            "UPDATE perennial.perennial_attempt_queue \
              SET state = 2, \
-                 worker_id = (SELECT min(worker_id) FROM horsies.horsies_workers), \
-                 claim_generation = nextval('horsies.horsies_claim_generation'), \
-                 claimed_at = horsies.horsies_now() - interval '120 seconds', \
-                 lease_until = horsies.horsies_now() - interval '60 seconds', claims = 1 \
+                 worker_id = (SELECT min(worker_id) FROM perennial.perennial_workers), \
+                 claim_generation = nextval('perennial.perennial_claim_generation'), \
+                 claimed_at = perennial.perennial_now() - interval '120 seconds', \
+                 lease_until = perennial.perennial_now() - interval '60 seconds', claims = 1 \
              WHERE task_run_id = $1 AND state = 1",
             &[&pinning],
         )
@@ -400,10 +400,10 @@ async fn a_worker_logs_each_unit_that_its_first_coverage_pass_could_not_make() {
     database
         .client()
         .batch_execute(
-            "INSERT INTO horsies.horsies_retention_classes \
+            "INSERT INTO perennial.perennial_retention_classes \
                  (retention_class_id, family, kind, period_days, leaf_days) \
              VALUES (1, 1, 1, 14, 1); \
-             CREATE TABLE horsies.horsies_task_run_output_c1 (stray integer)",
+             CREATE TABLE perennial.perennial_task_run_output_c1 (stray integer)",
         )
         .await
         .expect("take the name of a class partition");
@@ -431,7 +431,7 @@ async fn a_worker_logs_each_unit_that_its_first_coverage_pass_could_not_make() {
         .collect();
     assert_eq!(lines.len(), 1, "one line for the failed unit: {lines:?}");
     assert!(
-        lines[0].contains("horsies_task_run_output")
+        lines[0].contains("perennial_task_run_output")
             && lines[0].contains("it exists already as a table that is attached to none"),
         "the line names the unit and its cause: {lines:?}"
     );

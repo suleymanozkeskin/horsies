@@ -55,7 +55,7 @@ use uuid::Uuid;
 use crate::broker::workflow_waits::{ChangeSeen, ChangeToken};
 use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
     WorkflowRunFact,
@@ -902,7 +902,7 @@ fn digest_member(member: &WaitMemberRequest) -> DigestMember<'_> {
 /// Raises the defect of a wait state that does not write as JSON: the state
 /// holds numbers, texts and lists that the core builds, so it always writes.
 fn raise_wait_state_not_writable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::DurableContext),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::DurableWaitStateNotWritable,

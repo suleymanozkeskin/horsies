@@ -28,7 +28,7 @@ def _import_path(command: list[str], *, cwd: pathlib.Path) -> list[str]:
 
 
 def _in_a_child(options: list[str], kind: str, target: str) -> list[str]:
-    return [*options, '-m', 'horsies.core.worker.child_launch', kind, target, '3', str(os.getpid())]
+    return [*options, '-m', 'perennial.core.worker.child_launch', kind, target, '3', str(os.getpid())]
 
 
 @pytest.fixture

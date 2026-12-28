@@ -1,5 +1,5 @@
 //! Solo-at-once probation, fresh-process confirmation, and child process
-//! incident recording (`horsies_child_process_incidents`).
+//! incident recording (`perennial_child_process_incidents`).
 //!
 //! When a shared child process dies without a certain culprit:
 //! - Zero local split child processes are spawned and zero probation claims
@@ -8,8 +8,8 @@
 //!   (`ended_how = 11`), increments `suspect_count` (`min(count + 1, 2)`), and
 //!   retries straight onto the queue's `ISOLATED` route (`state = 1`) if its
 //!   retry policy admits the code.
-//! - One incident row is written atomically to `horsies_child_process_incidents`
-//!   paired with a packed feed event (`kind = 9`) in `horsies_feed_pending`.
+//! - One incident row is written atomically to `perennial_child_process_incidents`
+//!   paired with a packed feed event (`kind = 9`) in `perennial_feed_pending`.
 //! - Running every suspect solo on `ISOLATED` guarantees zero second kills of
 //!   innocent co-tenants.
 //!
@@ -56,13 +56,13 @@ pub const MAX_IDS_PER_INCIDENT_GROUP: usize = 64;
 static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
     "probation_record_child_process_incident",
     "WITH inc AS ( \
-         INSERT INTO horsies.horsies_child_process_incidents ( \
+         INSERT INTO perennial.perennial_child_process_incidents ( \
              incident_id, at, worker_id, exit_value, execution_mode, \
              exit_kind, suspect_count, suspects \
          ) \
          VALUES ( \
-             nextval('horsies.horsies_child_process_incident_id'), \
-             horsies.horsies_now(), \
+             nextval('perennial.perennial_child_process_incident_id'), \
+             perennial.perennial_now(), \
              $1, \
              $2, \
              $3, \
@@ -73,12 +73,12 @@ static RECORD_CHILD_PROCESS_INCIDENT: TypedStatement = TypedStatement::new(
          RETURNING incident_id, at, execution_mode, exit_kind, worker_id, exit_value, suspect_count \
      ), \
      fed AS ( \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
          SELECT \
              pg_current_xact_id()::text::bigint, \
-             nextval('horsies.horsies_feed_pending_seq'), \
+             nextval('perennial.perennial_feed_pending_seq'), \
              1::smallint, \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  9::smallint, \
                  NULL::uuid, \
                  NULL::uuid, \
@@ -111,7 +111,7 @@ pub enum AttemptStuck {
     /// Its body did not stop: after its cancel rounds, or past its timeout on
     /// a thread seat; or its child reported nothing.
     InBody,
-    /// Its body had returned, and the work of horsies after the return made
+    /// Its body had returned, and the work of Perennial after the return made
     /// no progress for its window.
     AfterReturn,
 }
@@ -202,7 +202,7 @@ pub struct ProbationVerdict {
     pub retry_eligible_by_state: bool,
 }
 
-/// Grouped suspects serialized into `horsies_child_process_incidents.suspects`.
+/// Grouped suspects serialized into `perennial_child_process_incidents.suspects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncidentSuspectGroup {
     pub task_name_id: i32,
@@ -213,7 +213,7 @@ pub struct IncidentSuspectGroup {
     pub omitted_ids: u32,
 }
 
-/// Grouped wake-up suspects serialized into `horsies_child_process_incidents.suspects`.
+/// Grouped wake-up suspects serialized into `perennial_child_process_incidents.suspects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeUpIncidentSuspectGroup {
     pub workflow_version_id: i32,
@@ -224,7 +224,7 @@ pub struct WakeUpIncidentSuspectGroup {
     pub omitted_ids: u32,
 }
 
-/// Complete suspect payload stored in `horsies_child_process_incidents.suspects`.
+/// Complete suspect payload stored in `perennial_child_process_incidents.suspects`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncidentSuspectsPayload {
     pub groups: Vec<IncidentSuspectGroup>,
@@ -232,7 +232,7 @@ pub struct IncidentSuspectsPayload {
     pub workflow_groups: Vec<WakeUpIncidentSuspectGroup>,
 }
 
-/// Draft row ready to persist into `horsies_child_process_incidents` when an
+/// Draft row ready to persist into `perennial_child_process_incidents` when an
 /// unexplained shared child death involved 2..=1,000 non-stuck occupants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildProcessIncidentDraft {
@@ -695,8 +695,8 @@ pub fn encode_incident_suspects(
     Ok(bytes)
 }
 
-/// Persists a shared child process incident into `horsies_child_process_incidents`
-/// paired atomically with a kind-9 packed feed event in `horsies_feed_pending`.
+/// Persists a shared child process incident into `perennial_child_process_incidents`
+/// paired atomically with a kind-9 packed feed event in `perennial_feed_pending`.
 pub async fn record_child_process_incident(
     pool: &CorePool,
     log: StatementLog,
@@ -756,9 +756,9 @@ pub struct WakeUpOccupantFacts {
     pub workflow_run_id: Uuid,
     pub workflow_version_id: i32,
     pub workflow_name: String,
-    /// Current `horsies_workflow_runs.wake_up_suspect_count` (`0`, `1`, or `2`).
+    /// Current `perennial_workflow_runs.wake_up_suspect_count` (`0`, `1`, or `2`).
     pub current_suspect_count: u8,
-    /// Current `horsies_workflow_runs.wake_up_placement` (`1` declared, `2` isolated for life).
+    /// Current `perennial_workflow_runs.wake_up_placement` (`1` declared, `2` isolated for life).
     pub current_placement: i16,
     /// Whether this occupant was already marked stuck (draining child).
     pub is_stuck: bool,
@@ -1588,7 +1588,7 @@ mod tests {
 
         let inc_row = sql::query(
             "SELECT worker_id, execution_mode, exit_kind, exit_value, suspect_count, suspects \
-             FROM horsies.horsies_child_process_incidents WHERE incident_id = $1",
+             FROM perennial.perennial_child_process_incidents WHERE incident_id = $1",
         )
         .bind(recorded.incident_id)
         .fetch_one(&fx.pool)
@@ -1605,9 +1605,9 @@ mod tests {
         assert_eq!(decoded.groups[0].count, 2);
         assert_eq!(decoded.groups[0].already_suspects, 1);
 
-        // Kind-9 feed event written atomically in horsies_feed_pending.
+        // Kind-9 feed event written atomically in perennial_feed_pending.
         let pending_count: i64 =
-            sql::query_scalar("SELECT count(*) FROM horsies.horsies_feed_pending")
+            sql::query_scalar("SELECT count(*) FROM perennial.perennial_feed_pending")
                 .fetch_one(&fx.pool)
                 .await
                 .unwrap();
@@ -1631,7 +1631,7 @@ mod tests {
 
         // The retention sweep removes the incident row: the suspects are the
         // only field that goes; every scalar fact stays packed.
-        let _swept = sql::query("DELETE FROM horsies.horsies_child_process_incidents")
+        let _swept = sql::query("DELETE FROM perennial.perennial_child_process_incidents")
             .execute(&fx.pool)
             .await
             .unwrap();

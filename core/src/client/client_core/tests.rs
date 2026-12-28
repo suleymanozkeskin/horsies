@@ -369,7 +369,7 @@ impl CoreOperation for WaitsForClose {
     fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ()> {
         Box::pin(async move {
             on.calls().cancelled().await;
-            Err(Failure::Defect(HorsiesDefect {
+            Err(Failure::Defect(PerennialDefect {
                 subject: DefectSubject::Call(CallName::Wait),
                 cause: DefectCause::ClientClosedDuringCall,
             }))
@@ -410,7 +410,7 @@ impl CoreOperation for SlowWrite {
 // ---- Helpers ----
 
 /// The defect that a call raised, or `None` when it did not panic.
-async fn defect_of<F, A>(call: F) -> Option<HorsiesDefect>
+async fn defect_of<F, A>(call: F) -> Option<PerennialDefect>
 where
     F: std::future::Future<Output = A>,
 {
@@ -590,9 +590,9 @@ async fn a_connect_that_panicked_is_not_kept() {
     database
         .client()
         .batch_execute(
-            "ALTER TABLE horsies.horsies_client_family \
-                 DROP CONSTRAINT horsies_client_family_family_known; \
-             UPDATE horsies.horsies_client_family SET family = 'UNKNOWN'",
+            "ALTER TABLE perennial.perennial_client_family \
+                 DROP CONSTRAINT perennial_client_family_family_known; \
+             UPDATE perennial.perennial_client_family SET family = 'UNKNOWN'",
         )
         .await
         .expect("break the family row");
@@ -607,7 +607,7 @@ async fn a_connect_that_panicked_is_not_kept() {
     assert!(
         message
             .as_str()
-            .contains("horsies_client_family.family holds \"UNKNOWN\""),
+            .contains("perennial_client_family.family holds \"UNKNOWN\""),
         "the call gets the cause of the panic: {lost:?}"
     );
     assert!(is_not_connected(&client), "a lost connect is not kept");
@@ -615,7 +615,7 @@ async fn a_connect_that_panicked_is_not_kept() {
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'RUST'",
+            "UPDATE perennial.perennial_client_family SET family = 'RUST'",
             &[],
         )
         .await
@@ -670,7 +670,7 @@ async fn an_app_on_an_empty_database_is_refused_as_a_missing_schema_and_writes_n
     assert_eq!(refused.subject.call, CallName::Send);
     let present: bool = database
         .client()
-        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .query_one("SELECT to_regnamespace('perennial') IS NOT NULL", &[])
         .await
         .expect("read the catalog")
         .get(0);
@@ -685,7 +685,7 @@ async fn an_app_on_a_database_of_another_family_is_refused() {
     database
         .client()
         .execute(
-            "UPDATE horsies.horsies_client_family SET family = 'PYTHON'",
+            "UPDATE perennial.perennial_client_family SET family = 'PYTHON'",
             &[],
         )
         .await
@@ -708,7 +708,7 @@ async fn an_app_on_a_newer_chain_is_refused_through_a_call() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'a later version', now(), '\\x00'::bytea, 0, 2)",
@@ -748,7 +748,7 @@ async fn a_breaking_migration_after_the_connect_refuses_the_app_after_the_interv
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking', now(), '\\x00'::bytea, 0, 2)",
@@ -894,7 +894,7 @@ async fn a_compatible_migration_after_the_connect_does_not_stop_the_app() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
@@ -920,7 +920,7 @@ async fn an_app_connects_to_a_compatible_newer_chain() {
     database
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'compatible', now(), '\\x00'::bytea, 0, 1)",
@@ -1469,7 +1469,7 @@ impl CallerTransaction for RecordsStatements {
 #[tokio::test]
 async fn a_refused_call_in_the_callers_transaction_runs_the_abort_statement_once() {
     let client = ClientCore::create(checked_on(
-        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        small_config("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused"),
         SendsAndStarts::TurnedOff,
         CheckedWorker::NoWorker,
     ));
@@ -1486,7 +1486,7 @@ async fn a_refused_call_in_the_callers_transaction_runs_the_abort_statement_once
 async fn a_refused_call_whose_abort_statement_gets_no_server_answer_raises_the_not_aborted_defect()
 {
     let client = ClientCore::create(checked_on(
-        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        small_config("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused"),
         SendsAndStarts::TurnedOff,
         CheckedWorker::NoWorker,
     ));
@@ -1547,7 +1547,7 @@ async fn a_call_of_the_app_retries_a_transient_fault_inside_give_up_after() {
 async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_and_then_answered()
 {
     let client = ClientCore::create(checked_giving_up_after(
-        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        small_config("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused"),
         SendsAndStarts::Allowed,
         CheckedWorker::NoWorker,
         empty_definitions(),
@@ -1566,7 +1566,7 @@ async fn a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_
 /// A client of a server that nobody serves, with the app bound `app_bound`.
 fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> ClientCore {
     ClientCore::create(checked_giving_up_after(
-        small_config("postgresql://postgres@127.0.0.1:1/horsies_v10r_unused"),
+        small_config("postgresql://postgres@127.0.0.1:1/perennial_v10r_unused"),
         SendsAndStarts::Allowed,
         CheckedWorker::NoWorker,
         empty_definitions(),
@@ -1670,7 +1670,7 @@ async fn a_replay_test_on_a_database_that_was_never_installed_reports_no_run() {
     assert!(report.clean(), "{report:?}");
     let present: bool = database
         .client()
-        .query_one("SELECT to_regnamespace('horsies') IS NOT NULL", &[])
+        .query_one("SELECT to_regnamespace('perennial') IS NOT NULL", &[])
         .await
         .expect("read the catalog")
         .get(0);

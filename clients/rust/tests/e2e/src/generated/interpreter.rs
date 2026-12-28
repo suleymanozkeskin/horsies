@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, AnyOf, BoundedWaitAnswer, ChildPending, EndHook, GraphBuilder, Join, JoinNode, Pending,
     QuorumOf, RunStop, SignalReceived, SleepNode, StepEndHookInput, StepError, StepNotCompleted,
     WorkflowContext,
@@ -28,13 +28,13 @@ use crate::generated::wait_dispatch::arrival_member;
 
 pub type StepResult = Result<TaskOutput, StepError<GenError>>;
 pub type DurableChildResult =
-    Result<PaletteNodeValue, StepError<GenError, horsies::sets::DurableChildEndReason>>;
+    Result<PaletteNodeValue, StepError<GenError, perennial::sets::DurableChildEndReason>>;
 pub type GraphChildResult =
-    Result<PaletteNodeValue, StepError<horsies::NoError, horsies::sets::GraphChildEndReason>>;
+    Result<PaletteNodeValue, StepError<perennial::NoError, perennial::sets::GraphChildEndReason>>;
 pub type DurablePending =
-    ChildPending<DurableChildResult, horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>>;
+    ChildPending<DurableChildResult, perennial::DurableRunRef<RunIn, PaletteNodeValue, GenError>>;
 pub type GraphPending =
-    ChildPending<GraphChildResult, horsies::GraphRunRef<RunIn, PaletteNodeValue>>;
+    ChildPending<GraphChildResult, perennial::GraphRunRef<RunIn, PaletteNodeValue>>;
 pub type StepPending = Pending<StepResult>;
 
 #[derive(Clone)]
@@ -163,10 +163,10 @@ fn trail_of(entries: &[Value]) -> Vec<String> {
     entries.iter().map(canonical_json).collect()
 }
 
-fn once_of(key: &crate::generated::case_model::SendKey) -> horsies::Once {
+fn once_of(key: &crate::generated::case_model::SendKey) -> perennial::Once {
     match key.keep.as_str() {
-        "forever" => horsies::Once::forever(key.text.clone()),
-        _ => horsies::Once::keep(
+        "forever" => perennial::Once::forever(key.text.clone()),
+        _ => perennial::Once::keep(
             key.text.clone(),
             Duration::from_secs(3600 * KEY_KEEP_LONG_UNITS),
         ),
@@ -342,11 +342,15 @@ pub fn text_of_rs(value: &str) -> String {
 // ----------------------------------------------------------------------------------------------------------------------------
 
 enum NodeRef {
-    Task(horsies::WorkNode<PaletteNodeValue, GenError, horsies::sets::NodeEndReason>),
+    Task(perennial::WorkNode<PaletteNodeValue, GenError, perennial::sets::NodeEndReason>),
     GraphChild(
-        horsies::WorkNode<PaletteNodeValue, horsies::NoError, horsies::sets::GraphNodeEndReason>,
+        perennial::WorkNode<
+            PaletteNodeValue,
+            perennial::NoError,
+            perennial::sets::GraphNodeEndReason,
+        >,
     ),
-    SignalWait(horsies::SignalWaitNode<PaletteNodeValue>),
+    SignalWait(perennial::SignalWaitNode<PaletteNodeValue>),
     Sleep(SleepNode),
     Join(JoinNode),
 }
@@ -495,7 +499,7 @@ pub fn build_graph(
     ops: &PaletteOps,
     g: &mut GraphBuilder,
     input: RunIn,
-) -> horsies::GraphEnd<PaletteNodeValue> {
+) -> perennial::GraphEnd<PaletteNodeValue> {
     let run = crate::generated::case_model::parse_run(&input.text)
         .unwrap_or_else(|cause| panic!("graph input is not a run: {cause}"));
     let Run::Graph {

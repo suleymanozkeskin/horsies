@@ -70,7 +70,7 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT payload FROM horsies.horsies_caller_commands WHERE command_id = $1 AND kind = 2 AND state = 1",
+            "SELECT payload FROM perennial.perennial_caller_commands WHERE command_id = $1 AND kind = 2 AND state = 1",
             &[&command_id],
         )
         .await
@@ -83,7 +83,7 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let op = SignalWorkflowInCaller::on_horsies(
+    let op = SignalWorkflowInCaller::on_perennial(
         request(&h, run_id, None),
         SignalTargetKnowledge::Located,
         app_name(),
@@ -94,7 +94,7 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
         .await
         .expect("held");
     let SignalInCallerAnswer::Held(held) = answer else {
-        panic!("a signal on the horsies database is held");
+        panic!("a signal on the Perennial database is held");
     };
     assert_eq!(held.call.verb, DeferredVerb::Signal);
     assert_eq!(held.call.storage, DeferredCallStorage::SameDbHeld);
@@ -109,7 +109,7 @@ async fn a_signal_is_held_through_a_driver_adapter_and_survives_only_its_commit(
         "rolled back by the caller"
     );
 
-    let again = SignalWorkflowInCaller::on_horsies(
+    let again = SignalWorkflowInCaller::on_perennial(
         request(&h, run_id, None),
         SignalTargetKnowledge::Located,
         app_name(),
@@ -140,8 +140,12 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let req = request(&h, run_id, None);
     let command_id = req.request_id;
     let make = || {
-        SignalWorkflowInCaller::on_horsies(req.clone(), SignalTargetKnowledge::Located, app_name())
-            .expect("op")
+        SignalWorkflowInCaller::on_perennial(
+            req.clone(),
+            SignalTargetKnowledge::Located,
+            app_name(),
+        )
+        .expect("op")
     };
 
     let mut caller = TestCallerTransaction::begin(h.db.url()).await;
@@ -151,7 +155,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let via_adapter = caller
         .client()
         .query_one(
-            "SELECT payload, kind, state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+            "SELECT payload, kind, state FROM perennial.perennial_caller_commands WHERE command_id = $1",
             &[&command_id],
         )
         .await
@@ -176,7 +180,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
         &mut tx,
         StatementLog::Off,
         "held_signal_tests_read",
-        "SELECT payload, kind, state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+        "SELECT payload, kind, state FROM perennial.perennial_caller_commands WHERE command_id = $1",
         &[ParameterType::Uuid],
         &[&command_id],
         deadline,
@@ -351,7 +355,7 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
         fail_on: "outbox_held_caller_command_insert",
         state: "40001",
     };
-    let op = SignalWorkflowInCaller::on_horsies(
+    let op = SignalWorkflowInCaller::on_perennial(
         request(&h, run_id, None),
         SignalTargetKnowledge::Located,
         app_name(),
@@ -387,7 +391,7 @@ async fn a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_inside_the_cal
     let h = fixture().await;
     let on = Connected::for_test_url(h.db.url(), 4).await;
     let run_id = h.start_graph("dur.sig", 1, b"{}").await;
-    let op = SignalWorkflowInCaller::on_horsies(
+    let op = SignalWorkflowInCaller::on_perennial(
         request(&h, run_id, Some(h.task_class_id)),
         SignalTargetKnowledge::Located,
         app_name(),

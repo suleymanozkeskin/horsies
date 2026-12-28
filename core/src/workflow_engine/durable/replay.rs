@@ -48,8 +48,8 @@ use crate::workflow_engine::quarantine::{
     render_quarantine_detail, NextCall, QuarantineDetail, UnreadableRecord,
 };
 
-const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_input:v1";
-const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"horsies:0.9:durable_sleep:v1";
+const DURABLE_INPUT_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_input:v1";
+const DURABLE_SLEEP_DIGEST_DOMAIN: &[u8] = b"perennial:0.9:durable_sleep:v1";
 
 // ---------------------------------------------------------------------------
 // Pre-codec deterministic digests
@@ -207,7 +207,7 @@ pub fn decode_recorded_id(plain_bytes: &[u8]) -> Option<Uuid> {
 // Loaded active-segment step & outcome rows
 // ---------------------------------------------------------------------------
 
-/// Persisted row loaded from `horsies_workflow_run_steps_<leaf>` for the active
+/// Persisted row loaded from `perennial_workflow_run_steps_<leaf>` for the active
 /// segment (`step_seq > segment_first_seq`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedStepRow {
@@ -230,7 +230,7 @@ pub struct RecordedStepRow {
     pub metadata: Option<DurableStepMetadata>,
 }
 
-/// Persisted outcome row loaded from `horsies_workflow_run_step_outcomes_<leaf>`.
+/// Persisted outcome row loaded from `perennial_workflow_run_step_outcomes_<leaf>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedStepOutcomeRow {
     pub step_seq: i32,

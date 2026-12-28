@@ -29,7 +29,7 @@ use crate::workflow_engine::wake_up::give_back_unbegun_wake_up_in;
 
 static COUNT_REFUSED_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_count_refused_begin",
-    "SELECT horsies.horsies_count_refused_wake_up($1, $2, $3, $4, $5) AS crash_count",
+    "SELECT perennial.perennial_count_refused_wake_up($1, $2, $3, $4, $5) AS crash_count",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,

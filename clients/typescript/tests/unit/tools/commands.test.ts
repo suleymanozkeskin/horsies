@@ -1,4 +1,4 @@
-// The commands of the `horsies` tool: the command of the arguments, the refusal of a command of the app's entry, the
+// The commands of the `perennial` tool: the command of the arguments, the refusal of a command of the app's entry, the
 // flags, the output lines and the exit codes of `skills install` and `get-docs`, and the bounded tool run.
 
 import assert from "node:assert/strict";
@@ -7,18 +7,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import type { ToolOutput } from "../../../horsies/src/tools/command-line.ts";
-import { type GetDocsDeps, runGetDocs, runToolBounded } from "../../../horsies/src/tools/docs-command.ts";
-import { DOCS_REPO_PATH } from "../../../horsies/src/tools/docs.ts";
-import { runTool, toolCommandOf } from "../../../horsies/src/tools/run.ts";
-import { runSkillsInstall } from "../../../horsies/src/tools/skills-command.ts";
-import { PACKAGE_SKILL_FOLDER, SKILL_FILE_NAMES } from "../../../horsies/src/tools/skills.ts";
-import { err, ok } from "../../../horsies/src/tools/result.ts";
+import type { ToolOutput } from "../../../perennial/src/tools/command-line.ts";
+import { type GetDocsDeps, runGetDocs, runToolBounded } from "../../../perennial/src/tools/docs-command.ts";
+import { DOCS_REPO_PATH } from "../../../perennial/src/tools/docs.ts";
+import { runTool, toolCommandOf } from "../../../perennial/src/tools/run.ts";
+import { runSkillsInstall } from "../../../perennial/src/tools/skills-command.ts";
+import { PACKAGE_SKILL_FOLDER, SKILL_FILE_NAMES } from "../../../perennial/src/tools/skills.ts";
+import { err, ok } from "../../../perennial/src/tools/result.ts";
 
 const folders: string[] = [];
 
 function newFolder(): string {
-  const folder = mkdtempSync(join(tmpdir(), "horsies-tool-test-"));
+  const folder = mkdtempSync(join(tmpdir(), "perennial-tool-test-"));
 
   folders.push(folder);
 
@@ -49,7 +49,7 @@ function packageWith(version: string): string {
     writeFileSync(join(folder, PACKAGE_SKILL_FOLDER, name), `# ${name}`);
   }
 
-  writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "horsies", version }));
+  writeFileSync(join(folder, "package.json"), JSON.stringify({ name: "perennial-engine", version }));
 
   return folder;
 }
@@ -84,7 +84,7 @@ describe("toolCommandOf", () => {
     const output = recordedOutput();
 
     assert.equal(runTool([], { output, packageFolder: newFolder(), getDocs: getDocsDeps(output, newFolder(), () => ok(undefined)) }), 64);
-    assert.deepEqual(output.error, ["usage: horsies [-h] [-V] {check,worker,get-docs,skills} ...", "horsies: error: the following arguments are required: command"]);
+    assert.deepEqual(output.error, ["usage: perennial [-h] [-V] {check,worker,get-docs,skills} ...", "perennial: error: the following arguments are required: command"]);
   });
 
   test("--version writes the name and the version of the package with exit code 0; an unreadable version gives 1", () => {
@@ -92,13 +92,13 @@ describe("toolCommandOf", () => {
       const output = recordedOutput();
 
       assert.equal(runTool([flag], { output, packageFolder: packageWith("0.8.1"), getDocs: getDocsDeps(output, newFolder(), () => ok(undefined)) }), 0);
-      assert.deepEqual(output.out, ["horsies 0.8.1"]);
+      assert.deepEqual(output.out, ["perennial 0.8.1"]);
     }
 
     const output = recordedOutput();
 
     assert.equal(runTool(["--version"], { output, packageFolder: newFolder(), getDocs: getDocsDeps(output, newFolder(), () => ok(undefined)) }), 1);
-    assert.match(output.error[0] ?? "", /^error: the version of the horsies package cannot be read/u);
+    assert.match(output.error[0] ?? "", /^error: the version of the Perennial package cannot be read/u);
   });
 });
 
@@ -110,9 +110,9 @@ describe("runSkillsInstall", () => {
     const second = recordedOutput();
 
     assert.equal(runSkillsInstall(["--target", target], { output: first, packageFolder }), 0);
-    assert.deepEqual(first.out, [`installed 5 files to ${join(target, "horsies")}`]);
+    assert.deepEqual(first.out, [`installed 5 files to ${join(target, "perennial")}`]);
     assert.equal(runSkillsInstall(["--target", target], { output: second, packageFolder }), 0);
-    assert.deepEqual(second.out, [`${join(target, "horsies")} is already current`]);
+    assert.deepEqual(second.out, [`${join(target, "perennial")} is already current`]);
   });
 
   test("a changed copy is an error with exit code 1; --force replaces it", () => {
@@ -121,7 +121,7 @@ describe("runSkillsInstall", () => {
     const output = recordedOutput();
 
     assert.equal(runSkillsInstall(["--target", target], { output, packageFolder }), 0);
-    writeFileSync(join(target, "horsies", "tasks.md"), "edited");
+    writeFileSync(join(target, "perennial", "tasks.md"), "edited");
     assert.equal(runSkillsInstall(["--target", target], { output, packageFolder }), 1);
     assert.match(output.error[0] ?? "", /^error: .*differs from the packaged skill \(tasks\.md\)/u);
     assert.equal(runSkillsInstall(["--target", target, "--force"], { output, packageFolder }), 0);
@@ -132,7 +132,7 @@ describe("runSkillsInstall", () => {
       const output = recordedOutput();
 
       assert.equal(runSkillsInstall(args, { output, packageFolder: packageWith("0.8.1") }), 64, args.join(" "));
-      assert.equal(output.error[0], "usage: horsies skills install [-h] --target TARGET [--force]");
+      assert.equal(output.error[0], "usage: perennial skills install [-h] --target TARGET [--force]");
     }
   });
 
@@ -193,7 +193,7 @@ describe("runGetDocs", () => {
       const output = recordedOutput();
 
       assert.equal(runGetDocs(args, getDocsDeps(output, packageWith("0.8.1"), () => ok(undefined))), 64, args.join(" "));
-      assert.equal(output.error[0], "usage: horsies get-docs [-h] [--output OUTPUT] [--ref {main}]");
+      assert.equal(output.error[0], "usage: perennial get-docs [-h] [--output OUTPUT] [--ref {main}]");
     }
   });
 
@@ -220,7 +220,7 @@ describe("runToolBounded", () => {
   });
 
   test("a command that does not exist does not start", () => {
-    const ran = runToolBounded({ name: "missing", command: "horsies-no-such-command", args: [], cwd: tmpdir() }, limits);
+    const ran = runToolBounded({ name: "missing", command: "perennial-no-such-command", args: [], cwd: tmpdir() }, limits);
 
     assert.ok(!ran.ok && ran.error.kind === "notStarted");
     assert.equal(ran.error.cause.code, "ENOENT");

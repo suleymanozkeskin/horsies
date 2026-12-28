@@ -135,7 +135,7 @@ macro_rules! core_statement_settings {
             " enable_bitmapscan = off; ",
             $set,
             " search_path = ",
-            $crate::db::horsies_search_path!()
+            $crate::db::perennial_search_path!()
         )
     };
 }
@@ -186,7 +186,7 @@ pub(crate) use server_statement_settings;
 ///   ended row again, and the index scan costs more: 10 waiting entries and 15,000
 ///   ended ones took 5.0 to 6.7 ms and 13,260 pages, with a bitmap scan 3.5 ms and
 ///   2,107 pages. After it ends, the next index scan marks them.
-/// - `search_path`: the path that the baseline functions bind ([`HORSIES_SEARCH_PATH`]).
+/// - `search_path`: the path that the baseline functions bind ([`PERENNIAL_SEARCH_PATH`]).
 ///   PostgreSQL keeps a plan for one search path. A function that binds none (a rule of a
 ///   row, the note of an owed notice) takes the path of its caller, so with two paths on one
 ///   session its plans are made again at each change. Measured: a function of six statements,
@@ -229,7 +229,7 @@ pub(crate) const PING_SQL: &str = "SELECT 1";
 /// default `statement_timeout` would otherwise cancel a migration.
 pub(crate) const SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL: &str = "SET LOCAL statement_timeout = 0;";
 
-const LOG_TARGET: &str = "horsies.db";
+const LOG_TARGET: &str = "perennial.db";
 
 /// What a pool is for. Each role has its own pool and its own size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3693,7 +3693,7 @@ mod tests {
     /// request, the `pg_sleep(60)` of this test runs for 60 s.
     #[tokio::test]
     async fn a_run_with_no_deadline_dropped_before_its_reply_is_cancelled() {
-        const APPLICATION: &str = "horsies_cancel_on_drop_probe";
+        const APPLICATION: &str = "perennial_cancel_on_drop_probe";
         let database = crate::test_support::TestDatabase::create_empty().await;
         let separator = if database.url().contains('?') {
             '&'

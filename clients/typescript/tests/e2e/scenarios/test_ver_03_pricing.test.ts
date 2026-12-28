@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -287,7 +287,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
 
         const quoteStartsBefore = (await ledger.bodyStarts(url, "quote")).length;
 
-        const refusing = H.Horsies.create(everything.definitions, {
+        const refusing = H.Perennial.create(everything.definitions, {
           database: { url },
           refuseSendsAndStarts: true,
         });
@@ -431,7 +431,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
   }, 360_000);
 });
 
-async function waitForChildStep(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<H.StepFacts> {
+async function waitForChildStep(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<H.StepFacts> {
   return await helpersH.waitUntil(
     async () => (await invariants.steps(app, run)).find((step) => step.kind === "CHILD"),
     { bound: H.Duration.seconds(60), what: "the child step of the family" },

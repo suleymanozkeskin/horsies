@@ -1,0 +1,101 @@
+[package]
+name = "perennial-engine"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+description = "Rust client of the Perennial task queue and workflow engine"
+license = "MIT"
+repository = "https://github.com/suleymanozkeskin/perennial"
+readme = "README.md"
+keywords = ["task-queue", "workflow", "distributed", "postgresql", "async"]
+categories = ["asynchronous", "database"]
+# The test programs are named below.
+autotests = false
+
+[lib]
+name = "perennial"
+
+[features]
+default = []
+tokio-postgres = ["dep:tokio-postgres"]
+sqlx = ["dep:sqlx"]
+
+[dependencies]
+perennial-core = { version = "0.9.0", path = "../../../core", features = ["web"] }
+perennial-derive = { version = "0.9.0", path = "../macros" }
+tokio-postgres = { version = "=0.7.18", optional = true, features = ["with-uuid-1", "with-chrono-0_4"] }
+sqlx = { version = "=0.9.1", default-features = false, optional = true, features = ["postgres", "runtime-tokio", "chrono", "uuid"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1", default-features = false, features = ["std"] }
+# `float_roundtrip`: a program gets back each float that it gives, with every bit.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync", "net", "signal"] }
+thiserror = "2"
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
+
+[dev-dependencies]
+base64 = "0.22"
+tracing = "0.1"
+# Databases of the e2e tests on the test server (a path crate of this repository; never published).
+perennial-test-support = { path = "../tests/support" }
+# The list of cases of `body_ends_live`.
+toml = "1"
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["metrics", "internal-logs", "testing"] }
+
+[lints]
+workspace = true
+
+# One program for most test files (`tests/client_integration.rs`). Those below need a process or a `main` of their own.
+[[test]]
+name = "client_integration"
+path = "tests/client_integration.rs"
+
+# It replaces the panic hook of its process.
+[[test]]
+name = "defect_panic_output"
+path = "tests/defect_panic_output.rs"
+
+# It installs a log listener for its whole process.
+[[test]]
+name = "statement_log"
+path = "tests/statement_log.rs"
+
+[[test]]
+name = "id_only_rerun_app_outbox_live"
+path = "tests/id_only_rerun_app_outbox_live.rs"
+harness = false
+required-features = ["tokio-postgres"]
+
+[[test]]
+name = "attempt_live_worker"
+path = "tests/attempt_live_worker.rs"
+harness = false
+
+# Not one of `cargo test --tests`: its cases wait for time limits. `cargo test --test body_ends_live` runs it.
+[[test]]
+name = "body_ends_live"
+path = "tests/body_ends_live.rs"
+harness = false
+test = false
+
+[[test]]
+name = "inline_step_app_calls_live"
+path = "tests/inline_step_app_calls_live.rs"
+harness = false
+
+[[test]]
+name = "isolated_step_reruns_live"
+path = "tests/isolated_step_reruns_live.rs"
+harness = false
+
+[[test]]
+name = "large_returns_live"
+path = "tests/large_returns_live.rs"
+harness = false
+
+[[test]]
+name = "child_boot_failure_live"
+path = "tests/child_boot_failure_live.rs"
+harness = false

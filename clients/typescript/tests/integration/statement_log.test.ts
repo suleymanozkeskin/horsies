@@ -1,10 +1,10 @@
-// The SQL statement log setting: `logStatements: true` logs each statement on the `horsies.sql` logger.
+// The SQL statement log setting: `logStatements: true` logs each statement on the `perennial.sql` logger.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { configureLogging, Definitions, Horsies, TestRuntime } from "../../horsies/src/index.ts";
-import type { LogRecord } from "../../horsies/src/index.ts";
+import { configureLogging, Definitions, Perennial, TestRuntime } from "../../perennial/src/index.ts";
+import type { LogRecord } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 async function waitFor(predicate: () => boolean, milliseconds: number): Promise<void> {
@@ -16,15 +16,15 @@ async function waitFor(predicate: () => boolean, milliseconds: number): Promise<
 }
 
 describe("the SQL statement log setting", () => {
-  test("logStatements logs SQL on horsies.sql and the default logs none", async () => {
+  test("logStatements logs SQL on perennial.sql and the default logs none", async () => {
     await withTempDatabase("stmt_log", async (dbUrl) => {
       const records: LogRecord[] = [];
       configureLogging({
-        levels: { default: "WARNING", loggers: { "horsies.sql": "INFO" } },
+        levels: { default: "WARNING", loggers: { "perennial.sql": "INFO" } },
         sink: {
           kind: "FUNCTION",
           sink: (batch) => {
-            records.push(...batch.filter((record) => record.logger === "horsies.sql"));
+            records.push(...batch.filter((record) => record.logger === "perennial.sql"));
           },
         },
       });
@@ -35,7 +35,7 @@ describe("the SQL statement log setting", () => {
       assert.ok(runtime.kind === "OK");
 
       try {
-        const loud = Horsies.create(Definitions({}), { database: { url: dbUrl, logStatements: true } });
+        const loud = Perennial.create(Definitions({}), { database: { url: dbUrl, logStatements: true } });
 
         assert.equal(loud.kind, "OK", JSON.stringify(loud));
         assert.ok(loud.kind === "OK");
@@ -52,7 +52,7 @@ describe("the SQL statement log setting", () => {
         await loud.value.close();
         records.length = 0;
 
-        const quiet = Horsies.create(Definitions({}), { database: { url: dbUrl } });
+        const quiet = Perennial.create(Definitions({}), { database: { url: dbUrl } });
 
         assert.ok(quiet.kind === "OK");
         const quietTime = await quiet.value.ops.databaseTime();

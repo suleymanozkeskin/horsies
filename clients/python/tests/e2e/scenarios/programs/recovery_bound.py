@@ -11,7 +11,7 @@ import functools
 from dataclasses import dataclass
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
 
@@ -21,17 +21,17 @@ ISOLATED_PROCESSES: Final = 2
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    hold: horsies.Task[Label, Done, Any]
+    definitions: perennial.Definitions
+    hold: perennial.Task[Label, Done, Any]
 
 
 @functools.cache
 def program() -> Program:
     hold = gated_task('flt09_hold', BOUND_STAGE, Mode.ISOLATED, cooperative=False)
-    return Program(definitions=horsies.Definitions(tasks=(hold,)), hold=hold)
+    return Program(definitions=perennial.Definitions(tasks=(hold,)), hold=hold)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app':
         return worker_app(program().definitions, mixed_worker('flt09', isolated=ISOLATED_PROCESSES, shared_seats=2))
     raise AttributeError(name)

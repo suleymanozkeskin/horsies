@@ -13,7 +13,7 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retry,
   defineDurableFunction,
   defineTask,
@@ -21,8 +21,8 @@ import {
   implement,
   ok,
   Retention,
-} from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -53,7 +53,7 @@ function workerScript(seatLoadMs: number): string {
   return [
     `import { appendFileSync } from "node:fs";`,
     `import { isMainThread, threadId } from "node:worker_threads";`,
-    `import { Definitions, Duration, Horsies, Queue, Retention, Retry, TaskRunId, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Queue, Retention, Retry, TaskRunId, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     ``,
     `const sleep = (seconds) => new Promise((resolve) => setTimeout(resolve, Math.floor(seconds * 1000)));`,
     `const append = (file, text) => appendFileSync(file, text + "\\n");`,
@@ -110,8 +110,8 @@ function workerScript(seatLoadMs: number): string {
     `  ],`,
     `  workflows: [implement(inlineHold, async (ctx, input) => ok((await ctx.runInlineStep(threadHold, input)).kind === "COMPLETED"))],`,
     `});`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: ${profile},`,
     `});`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
@@ -163,7 +163,7 @@ const SENDER_DEFINITIONS = Definitions({
 });
 
 const NODE_PATH = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
-const WORKER_RUNTIME = process.env["HORSIES_THREAD_WORKER_RUNTIME"] ?? NODE_PATH;
+const WORKER_RUNTIME = process.env["PERENNIAL_THREAD_WORKER_RUNTIME"] ?? NODE_PATH;
 
 function lines(file: string): string[] {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line.length > 0) : [];
@@ -184,8 +184,8 @@ async function until(holds: () => boolean, label: string): Promise<void> {
 }
 
 async function sendAndWait(
-  client: Horsies,
-  task: Parameters<Horsies["send"]>[0],
+  client: Perennial,
+  task: Parameters<Perennial["send"]>[0],
   input: unknown,
   maxWait = Duration.seconds(25),
 ): Promise<Record<string, unknown>> {
@@ -203,10 +203,10 @@ async function sendAndWait(
 async function withThreadWorker(
   label: string,
   runtimePath: string,
-  body: (client: Horsies, directory: string) => Promise<void>,
+  body: (client: Perennial, directory: string) => Promise<void>,
   seatLoadMs = 0,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-thread-seats-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-thread-seats-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -215,7 +215,7 @@ async function withThreadWorker(
       writeFileSync(scriptPath, workerScript(seatLoadMs), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl, {}, runtimePath);
-      const created = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -242,7 +242,7 @@ async function withThreadWorker(
 
 describe("thread seats of a shared child, on a live worker", () => {
   test("a seat that needs longer to start than the timeout of its task costs the run no time", async () => {
-    const body = async (client: Horsies, directory: string): Promise<void> => {
+    const body = async (client: Perennial, directory: string): Promise<void> => {
       const input = { seconds: 0.5, path: path.join(directory, "slow_seat") };
       const queued = await sendAndWait(client, THREAD_HOLD, input);
 
@@ -261,7 +261,7 @@ describe("thread seats of a shared child, on a live worker", () => {
   }, TIMEOUT_MS);
 
   test("a seat that needs longer to start than the timeout of an inline step costs the step no time", async () => {
-    const body = async (client: Horsies, directory: string): Promise<void> => {
+    const body = async (client: Perennial, directory: string): Promise<void> => {
       const started = await client.start(INLINE_HOLD, { seconds: 0.5, path: path.join(directory, "slow_inline") });
 
       assert.equal(started.kind, "STARTED", JSON.stringify(started));
@@ -360,7 +360,7 @@ describe("thread seats of a shared child, on a live worker", () => {
         assert.equal(first?.kind, "ENDED", JSON.stringify(first));
 
         if (first?.kind === "ENDED") {
-          assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(first));
+          assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(first));
         }
       }
 

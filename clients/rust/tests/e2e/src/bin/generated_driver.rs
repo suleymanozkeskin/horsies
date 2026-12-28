@@ -4,8 +4,8 @@
 
 use std::process::ExitCode;
 
-use horsies_e2e::generated::case_model::{canonical_json, parse_case};
-use horsies_e2e::generated::run_case::run_case;
+use perennial_e2e::generated::case_model::{canonical_json, parse_case};
+use perennial_e2e::generated::run_case::run_case;
 
 fn argument(args: &[String], name: &str) -> Option<String> {
     let mut iter = args.iter();
@@ -44,7 +44,7 @@ async fn main() -> ExitCode {
     };
     if matches!(
         case.runtime,
-        horsies_e2e::generated::case_model::Runtime::Live
+        perennial_e2e::generated::case_model::Runtime::Live
     ) {
         let Some(plan_path) = argument(&args, "--live-plan") else {
             eprintln!("generated-driver: a live case needs --live-plan FILE");
@@ -64,7 +64,7 @@ async fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        return match horsies_e2e::generated::live::run_live_case(&case, &plan).await {
+        return match perennial_e2e::generated::live::run_live_case(&case, &plan).await {
             Ok(value) => {
                 let text = canonical_json(&value);
                 if let Err(cause) = std::fs::write(&out_path, text) {

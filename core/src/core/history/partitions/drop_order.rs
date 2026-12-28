@@ -47,7 +47,7 @@ pub(crate) fn leaves_in_drop_order(leaves: &[(&'static str, &str)]) -> String {
     placed.sort_unstable();
     let named: Vec<String> = placed
         .iter()
-        .map(|(_place, leaf)| format!("horsies.{leaf}"))
+        .map(|(_place, leaf)| format!("perennial.{leaf}"))
         .collect();
     format!("{LEAVES_IN_DROP_ORDER}SELECT FROM {}) ", named.join(", "))
 }
@@ -64,12 +64,12 @@ mod tests {
     fn the_leaves_stand_in_the_order_of_the_drop_whatever_the_order_of_the_call() {
         assert_eq!(
             leaves_in_drop_order(&[
-                ("horsies_workflow_run_published_values", "pv"),
-                ("horsies_workflow_run_steps", "s"),
-                ("horsies_workflow_runs", "r"),
-                ("horsies_task_run_ends", "e"),
+                ("perennial_workflow_run_published_values", "pv"),
+                ("perennial_workflow_run_steps", "s"),
+                ("perennial_workflow_runs", "r"),
+                ("perennial_task_run_ends", "e"),
             ]),
-            "WITH leaves_in_drop_order AS (SELECT FROM horsies.e, horsies.r, horsies.s, horsies.pv) "
+            "WITH leaves_in_drop_order AS (SELECT FROM perennial.e, perennial.r, perennial.s, perennial.pv) "
         );
     }
 

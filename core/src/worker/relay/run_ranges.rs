@@ -38,14 +38,14 @@ use crate::db::{SqlScript, Transaction, WorkDeadline};
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
 static SAVEPOINT_RELAY_RANGES: SqlScript =
-    SqlScript::new("relay_savepoint_ranges", "SAVEPOINT horsies_relay_ranges");
+    SqlScript::new("relay_savepoint_ranges", "SAVEPOINT perennial_relay_ranges");
 static RELEASE_SAVEPOINT_RELAY_RANGES: SqlScript = SqlScript::new(
     "relay_release_savepoint_ranges",
-    "RELEASE SAVEPOINT horsies_relay_ranges",
+    "RELEASE SAVEPOINT perennial_relay_ranges",
 );
 static ROLLBACK_SAVEPOINT_RELAY_RANGES: SqlScript = SqlScript::new(
     "relay_rollback_savepoint_ranges",
-    "ROLLBACK TO SAVEPOINT horsies_relay_ranges",
+    "ROLLBACK TO SAVEPOINT perennial_relay_ranges",
 );
 
 /// The run that the send `item` makes. Pure.

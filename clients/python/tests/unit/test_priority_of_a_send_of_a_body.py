@@ -10,20 +10,20 @@ from typing import cast
 
 import pytest
 
-import horsies
-import horsies._core as _core
-from horsies.core.durable import DurableContextEngine
+import perennial
+import perennial._core as _core
+from perennial.core.durable import DurableContextEngine
 from tests.task_support import WEEK, shared_task
 
-USUAL = horsies.Queue('send_priority_usual', priority=10)
-BULK = horsies.Queue('send_priority_bulk', priority=90)
-KEY = horsies.Once('send_priority_key', keep=timedelta(hours=1))
+USUAL = perennial.Queue('send_priority_usual', priority=10)
+BULK = perennial.Queue('send_priority_bulk', priority=90)
+KEY = perennial.Once('send_priority_key', keep=timedelta(hours=1))
 
 
 @shared_task('send_priority_work', retention=WEEK, queue=USUAL)
-async def work(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[int]:
+async def work(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(number)
+    return perennial.Ok(number)
 
 
 def _engine() -> DurableContextEngine:
@@ -44,9 +44,9 @@ def _engine() -> DurableContextEngine:
     ],
 )
 def test_a_send_holds_the_priority_that_the_call_names_and_no_other(
-    key: horsies.Once | None, queue: horsies.Queue | None, priority: int | None, sent: int | None
+    key: perennial.Once | None, queue: perennial.Queue | None, priority: int | None, sent: int | None
 ) -> None:
     request = _engine().encode_send(work, 1, key, None, None, priority, None, queue)
-    assert not isinstance(request, horsies.InvalidCall), request
+    assert not isinstance(request, perennial.InvalidCall), request
     meta, _ = request
     assert json.loads(meta).get('priority_override') == sent

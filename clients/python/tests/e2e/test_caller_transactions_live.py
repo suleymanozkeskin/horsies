@@ -28,8 +28,8 @@ import psycopg
 import pytest
 from psycopg.rows import TupleRow
 
-import horsies
-from horsies import sets
+import perennial
+from perennial import sets
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.caller_tx_apps import (
     APP_DATABASE_NAME,
@@ -67,58 +67,58 @@ _RECOVERY_CHECK_INTERVAL = timedelta(seconds=30)
 interval after it serves."""
 
 type _HeldVerbAnswer = (
-    sets.HeldSendAnswer[horsies.AnyTaskRunRef]
-    | sets.HeldKeyedSendAnswer[horsies.AnyTaskRunRef]
-    | sets.HeldBatchSendAnswer[horsies.AnyTaskRunRef]
-    | sets.HeldKeyedBatchSendAnswer[horsies.AnyTaskRunRef]
-    | sets.HeldStartAnswer[horsies.AnyWorkflowRunRef]
-    | sets.HeldKeyedStartAnswer[horsies.AnyWorkflowRunRef]
-    | sets.HeldBatchStartAnswer[horsies.AnyWorkflowRunRef]
-    | sets.HeldKeyedBatchStartAnswer[horsies.AnyWorkflowRunRef]
-    | sets.HeldSignalAnswer[horsies.SignalSent]
-    | sets.HeldSignalOrStartAnswer[horsies.AnyWorkflowRunRef, horsies.SignalSent]
-    | sets.HeldRerunAnswer[horsies.AnyRunRef]
-    | sets.HeldKeyedRerunAnswer[horsies.AnyRunRef]
+    sets.HeldSendAnswer[perennial.AnyTaskRunRef]
+    | sets.HeldKeyedSendAnswer[perennial.AnyTaskRunRef]
+    | sets.HeldBatchSendAnswer[perennial.AnyTaskRunRef]
+    | sets.HeldKeyedBatchSendAnswer[perennial.AnyTaskRunRef]
+    | sets.HeldStartAnswer[perennial.AnyWorkflowRunRef]
+    | sets.HeldKeyedStartAnswer[perennial.AnyWorkflowRunRef]
+    | sets.HeldBatchStartAnswer[perennial.AnyWorkflowRunRef]
+    | sets.HeldKeyedBatchStartAnswer[perennial.AnyWorkflowRunRef]
+    | sets.HeldSignalAnswer[perennial.SignalSent]
+    | sets.HeldSignalOrStartAnswer[perennial.AnyWorkflowRunRef, perennial.SignalSent]
+    | sets.HeldRerunAnswer[perennial.AnyRunRef]
+    | sets.HeldKeyedRerunAnswer[perennial.AnyRunRef]
 )
 type _HeldAnswer = sets.HeldAnswerOutcome[_HeldVerbAnswer]
 type _TaskSendOutcome = (
-    sets.TxSendOutcome[horsies.AnyTaskRunRef]
-    | sets.OutboxSendOutcome[horsies.AnyTaskRunRef]
-    | sets.TxKeyedSendOutcome[horsies.AnyTaskRunRef]
-    | sets.OutboxKeyedSendOutcome[horsies.AnyTaskRunRef]
+    sets.TxSendOutcome[perennial.AnyTaskRunRef]
+    | sets.OutboxSendOutcome[perennial.AnyTaskRunRef]
+    | sets.TxKeyedSendOutcome[perennial.AnyTaskRunRef]
+    | sets.OutboxKeyedSendOutcome[perennial.AnyTaskRunRef]
 )
 type _TaskSendBatchOutcome = (
-    sets.TxBatchSendOutcome[horsies.AnyTaskRunRef]
-    | sets.OutboxBatchSendOutcome[horsies.AnyTaskRunRef]
-    | sets.TxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
-    | sets.OutboxKeyedBatchSendOutcome[horsies.AnyTaskRunRef]
+    sets.TxBatchSendOutcome[perennial.AnyTaskRunRef]
+    | sets.OutboxBatchSendOutcome[perennial.AnyTaskRunRef]
+    | sets.TxKeyedBatchSendOutcome[perennial.AnyTaskRunRef]
+    | sets.OutboxKeyedBatchSendOutcome[perennial.AnyTaskRunRef]
 )
 type _StartOutcome = (
-    sets.TxStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.OutboxStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.TxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.OutboxKeyedStartOutcome[horsies.AnyWorkflowRunRef]
+    sets.TxStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.OutboxStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.TxKeyedStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.OutboxKeyedStartOutcome[perennial.AnyWorkflowRunRef]
 )
 type _StartBatchOutcome = (
-    sets.TxBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.OutboxBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.TxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
-    | sets.OutboxKeyedBatchStartOutcome[horsies.AnyWorkflowRunRef]
+    sets.TxBatchStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.OutboxBatchStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.TxKeyedBatchStartOutcome[perennial.AnyWorkflowRunRef]
+    | sets.OutboxKeyedBatchStartOutcome[perennial.AnyWorkflowRunRef]
 )
 type _SignalOutcome = (
-    sets.TxSignalOutcome[horsies.SignalAwaitingReply[None]]
-    | sets.OutboxSignalOutcome[horsies.SignalAwaitingReply[None]]
+    sets.TxSignalOutcome[perennial.SignalAwaitingReply[None]]
+    | sets.OutboxSignalOutcome[perennial.SignalAwaitingReply[None]]
 )
 type _SignalOrStartOutcome = (
-    sets.TxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
-    | sets.OutboxSignalOrStartOutcome[horsies.AnyWorkflowRunRef, horsies.SignalAwaitingReply[None]]
+    sets.TxSignalOrStartOutcome[perennial.AnyWorkflowRunRef, perennial.SignalAwaitingReply[None]]
+    | sets.OutboxSignalOrStartOutcome[perennial.AnyWorkflowRunRef, perennial.SignalAwaitingReply[None]]
 )
 type _RerunOutcome = (
-    sets.TxTaskRerunOutcome[horsies.AnyTaskRunRef]
-    | sets.TxWorkflowRerunOutcome[horsies.AnyWorkflowRunRef]
-    | sets.OutboxRerunOutcome[horsies.AnyRunRef]
-    | sets.TxKeyedRerunOutcome[horsies.AnyRunRef]
-    | sets.OutboxKeyedRerunOutcome[horsies.AnyRunRef]
+    sets.TxTaskRerunOutcome[perennial.AnyTaskRunRef]
+    | sets.TxWorkflowRerunOutcome[perennial.AnyWorkflowRunRef]
+    | sets.OutboxRerunOutcome[perennial.AnyRunRef]
+    | sets.TxKeyedRerunOutcome[perennial.AnyRunRef]
+    | sets.OutboxKeyedRerunOutcome[perennial.AnyRunRef]
 )
 
 
@@ -128,7 +128,7 @@ class _AsyncpgTransaction(Protocol):
     async def rollback(self) -> None: ...
 
 
-class _AsyncpgConnection(horsies.AsyncDbConnection, Protocol):
+class _AsyncpgConnection(perennial.AsyncDbConnection, Protocol):
     def transaction(self) -> _AsyncpgTransaction: ...
     async def close(self) -> None: ...
 
@@ -144,16 +144,16 @@ class LiveEnv:
 
 @contextlib.contextmanager
 def _worker_process(locator: str, env_vars: dict[str, str], log_path: pathlib.Path) -> Generator[subprocess.Popen[bytes]]:
-    """A real `horsies.core.cli worker` process. Its output goes to a file (a pipe that nobody reads wedges the worker)."""
+    """A real `perennial.core.cli worker` process. Its output goes to a file (a pipe that nobody reads wedges the worker)."""
     env = dict(os.environ)
     env.update(env_vars)
-    env['HORSIES_APP_LOCATOR'] = locator
+    env['PERENNIAL_APP_LOCATOR'] = locator
     env['PYTHONPATH'] = str(_PY_ROOT)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
     env['PYTHONFAULTHANDLER'] = '1'
     with log_path.open('wb') as log:
         proc = subprocess.Popen(
-            [sys.executable, '-m', 'horsies.core.cli', 'worker', locator],
+            [sys.executable, '-m', 'perennial.core.cli', 'worker', locator],
             cwd=str(_PY_ROOT),
             env=env,
             stdout=log,
@@ -182,16 +182,16 @@ def _worker_process(locator: str, env_vars: dict[str, str], log_path: pathlib.Pa
             assert exited_by_itself is None, f'the worker exited by itself with {exited_by_itself}: see {log_path}'
 
 
-def _producer(env: LiveEnv) -> horsies.AsyncHorsies:
+def _producer(env: LiveEnv) -> perennial.AsyncPerennial:
     """An app with no worker that knows the app database (a caller transaction on it needs the name)."""
-    os.environ['HORSIES_APP_DATABASE_URL'] = env.app_db_url
-    created = horsies.AsyncHorsies.create(
+    os.environ['PERENNIAL_APP_DATABASE_URL'] = env.app_db_url
+    created = perennial.AsyncPerennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=env.db_url),
+        database=perennial.Database(url=env.db_url),
         app_databases=app_databases_of_env(),
     )
     # guarantee: O02p
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -202,7 +202,7 @@ async def _until_worker_live(env: LiveEnv) -> None:
         last: object = None
         while time.monotonic() < deadline:
             health = await app.ops.health()
-            if isinstance(health, horsies.Found) and len(health.value.workers) >= 1:
+            if isinstance(health, perennial.Found) and len(health.value.workers) >= 1:
                 return
             last = health
             await asyncio.sleep(0.2)
@@ -218,7 +218,7 @@ async def _wait_for_worker(env: LiveEnv) -> None:
         sent = await _until_written(lambda: app.send(tx_effect, warm))
         started = await _until_written(lambda: app.start(tx_flow, warm))
         # guarantee: O04p
-        assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
+        assert isinstance(sent, perennial.Sent) and isinstance(started, perennial.Started), (sent, started)
         await _completed(app, sent.run, 'warm-up')
 
 
@@ -228,15 +228,15 @@ async def _until_written[T](call: Callable[[], Awaitable[T]]) -> T:
     outcome = await call()
     while time.monotonic() < deadline:
         raw: object = outcome
-        if not isinstance(raw, (horsies.NotSent, horsies.NotStarted)):
+        if not isinstance(raw, (perennial.NotSent, perennial.NotStarted)):
             break
         # SAFETY: the isinstance check above proved `raw` is NotSent or NotStarted; both carry a reason.
-        reason = cast('horsies.NotSent[horsies.Reason] | horsies.NotStarted[horsies.Reason]', raw).reason
+        reason = cast('perennial.NotSent[perennial.Reason] | perennial.NotStarted[perennial.Reason]', raw).reason
         if not (
-            isinstance(reason, horsies.TransientError)
+            isinstance(reason, perennial.TransientError)
             # SAFETY: the isinstance check proves the reason is a TransientError; its code is a TransientCode.
-            and cast('horsies.TransientError[horsies.TransientCode]', reason).code
-            is horsies.TransientCode.ID_RANGE_NOT_OPEN
+            and cast('perennial.TransientError[perennial.TransientCode]', reason).code
+            is perennial.TransientCode.ID_RANGE_NOT_OPEN
         ):
             break
         await asyncio.sleep(0.2)
@@ -245,10 +245,10 @@ async def _until_written[T](call: Callable[[], Awaitable[T]]) -> T:
 
 
 async def _install_outbox(env: LiveEnv) -> None:
-    """Installs the outbox table of the fresh app database with the one horsies call."""
+    """Installs the outbox table of the fresh app database with the one Perennial call."""
     async with _producer(env) as app:
         outcome = await app.ops.install_outbox(APP_DATABASE_NAME)
-    assert isinstance(outcome, horsies.OutboxInstalled), outcome
+    assert isinstance(outcome, perennial.OutboxInstalled), outcome
 
 
 @pytest.mark.e2e
@@ -258,42 +258,42 @@ async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_
     table on the second call, refuses an old table with the action to take, and refuses a name it does not declare."""
     app_admin_url, app_db_name, app_db_url = create_temp_database()
     try:
-        created = horsies.AsyncHorsies.create(
+        created = perennial.AsyncPerennial.create(
             DEFINITIONS,
-            database=horsies.Database(url=live_env.db_url),
+            database=perennial.Database(url=live_env.db_url),
             app_databases=(
-                horsies.AppDatabase(
-                    APP_DATABASE_NAME, url=app_db_url, relay_wake=horsies.RelayWake.poll(timedelta(milliseconds=100))
+                perennial.AppDatabase(
+                    APP_DATABASE_NAME, url=app_db_url, relay_wake=perennial.RelayWake.poll(timedelta(milliseconds=100))
                 ),
             ),
         )
-        assert isinstance(created, horsies.Ok), created
+        assert isinstance(created, perennial.Ok), created
         async with created.value as app:
             first = await app.ops.install_outbox(APP_DATABASE_NAME)
-            assert isinstance(first, horsies.OutboxInstalled), first
-            assert _count(app_db_url, 'SELECT count(*) FROM public.horsies_app_outbox', ()) == 0
+            assert isinstance(first, perennial.OutboxInstalled), first
+            assert _count(app_db_url, 'SELECT count(*) FROM public.perennial_app_outbox', ()) == 0
             second = await app.ops.install_outbox(APP_DATABASE_NAME)
-            assert isinstance(second, horsies.OutboxAlreadyCurrent), second
+            assert isinstance(second, perennial.OutboxAlreadyCurrent), second
 
             unknown = await app.ops.install_outbox('not_declared')
-            assert isinstance(unknown, horsies.OutboxNotInstalled), unknown
-            assert isinstance(unknown.reason, horsies.InvalidCall) and unknown.reason.code is horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG, unknown
+            assert isinstance(unknown, perennial.OutboxNotInstalled), unknown
+            assert isinstance(unknown.reason, perennial.InvalidCall) and unknown.reason.code is perennial.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG, unknown
 
             with psycopg.connect(app_db_url, autocommit=True) as conn:
-                conn.execute('UPDATE public.horsies_app_outbox_owner SET installation_id = gen_random_uuid()')
+                conn.execute('UPDATE public.perennial_app_outbox_owner SET installation_id = gen_random_uuid()')
             foreign = await app.ops.install_outbox(APP_DATABASE_NAME)
-            assert isinstance(foreign, horsies.OutboxNotInstalled), foreign
+            assert isinstance(foreign, perennial.OutboxNotInstalled), foreign
             assert (
-                isinstance(foreign.reason, horsies.DeployError)
-                and foreign.reason.code is horsies.DeployCode.APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION
+                isinstance(foreign.reason, perennial.DeployError)
+                and foreign.reason.code is perennial.DeployCode.APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION
             ), foreign
 
             with psycopg.connect(app_db_url, autocommit=True) as conn:
-                conn.execute('DROP TABLE public.horsies_app_outbox')
-                conn.execute('CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)')
+                conn.execute('DROP TABLE public.perennial_app_outbox')
+                conn.execute('CREATE TABLE public.perennial_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)')
             old = await app.ops.install_outbox(APP_DATABASE_NAME)
-            assert isinstance(old, horsies.OutboxNotInstalled), old
-            assert isinstance(old.reason, horsies.DeployError) and old.reason.code is horsies.DeployCode.APP_DATABASE_OUTBOX_SCHEMA_OLD, old
+            assert isinstance(old, perennial.OutboxNotInstalled), old
+            assert isinstance(old.reason, perennial.DeployError) and old.reason.code is perennial.DeployCode.APP_DATABASE_OUTBOX_SCHEMA_OLD, old
             assert 'pre-1.0' in old.reason.detail and 'drop' in old.reason.detail and 'install_outbox' in old.reason.detail, old.reason.detail
     finally:
         drop_temp_database(app_admin_url, app_db_name)
@@ -304,7 +304,7 @@ def _refused_calls_file(env: LiveEnv) -> pathlib.Path:
     return env.marker_dir.parent / 'refused-calls.log'
 
 
-async def _refused_calls_on_the_health_page(app: horsies.AsyncHorsies) -> Counter[tuple[object, object]]:
+async def _refused_calls_on_the_health_page(app: perennial.AsyncPerennial) -> Counter[tuple[object, object]]:
     """The refused held calls that the health route of the web UI counts, by kind and code."""
     status, _, body = await asgi_get(app.ops.web_ui(allow_commands=False), '/api/health')
     assert status == 200, body[:500]
@@ -333,11 +333,11 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
     marker_dir = folder / 'markers'
     marker_dir.mkdir()
     env = LiveEnv(db_url=db_url, app_db_url=app_db_url, marker_dir=marker_dir)
-    # A worker without an app database installs the horsies schema, so the application installs the outbox table
+    # A worker without an app database installs the Perennial schema, so the application installs the outbox table
     # before the worker that serves the app database starts.
     with _worker_process(
         'tests.e2e.caller_tx_apps:caller_tx_app',
-        {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': ''},
+        {'DATABASE_URL': db_url, 'PERENNIAL_APP_DATABASE_URL': ''},
         folder / 'schema-worker.log',
     ):
         asyncio.run(_until_worker_live(env))
@@ -347,8 +347,8 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
             'tests.e2e.caller_tx_apps:caller_tx_app',
             {
                 'DATABASE_URL': db_url,
-                'HORSIES_APP_DATABASE_URL': app_db_url,
-                'HORSIES_REFUSED_CALLS_FILE': str(_refused_calls_file(env)),
+                'PERENNIAL_APP_DATABASE_URL': app_db_url,
+                'PERENNIAL_REFUSED_CALLS_FILE': str(_refused_calls_file(env)),
             },
             folder / 'worker.log',
         ):
@@ -360,7 +360,7 @@ def live_env(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveEnv]:
 
 
 @contextlib.asynccontextmanager
-async def _app_of(env: LiveEnv) -> AsyncGenerator[horsies.AsyncHorsies]:
+async def _app_of(env: LiveEnv) -> AsyncGenerator[perennial.AsyncPerennial]:
     async with _producer(env) as app:
         yield app
 
@@ -379,16 +379,16 @@ def _count(url: str, sql: LiteralString, params: tuple[object, ...]) -> int:
     return int(row[0])
 
 
-async def _run_exists(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> bool:
-    return isinstance(await app.state(run), horsies.Found)
+async def _run_exists(app: perennial.AsyncPerennial, run: perennial.AnyRunRef) -> bool:
+    return isinstance(await app.state(run), perennial.Found)
 
 
-def _run_exists_blocking(app: horsies.Horsies, run: horsies.AnyRunRef) -> bool:
-    return isinstance(app.state(run), horsies.Found)
+def _run_exists_blocking(app: perennial.Perennial, run: perennial.AnyRunRef) -> bool:
+    return isinstance(app.state(run), perennial.Found)
 
 
 def _outbox_rows(env: LiveEnv) -> int:
-    return _count(env.app_db_url, 'SELECT count(*) FROM public.horsies_app_outbox', ())
+    return _count(env.app_db_url, 'SELECT count(*) FROM public.perennial_app_outbox', ())
 
 
 async def _eventually[T](read: Callable[[], Awaitable[T]], done: Callable[[T], bool], what: str) -> T:
@@ -403,17 +403,17 @@ async def _eventually[T](read: Callable[[], Awaitable[T]], done: Callable[[T], b
     return value
 
 
-_PENDING = (horsies.CallNotCommittedYet, horsies.CallNotYetApplied)
+_PENDING = (perennial.CallNotCommittedYet, perennial.CallNotYetApplied)
 
-type _CallerTransaction = horsies.AsyncCallerTransaction[psycopg.AsyncConnection[TupleRow]] | horsies.AsyncOutboxTransaction[psycopg.AsyncConnection[TupleRow]]
+type _CallerTransaction = perennial.AsyncCallerTransaction[psycopg.AsyncConnection[TupleRow]] | perennial.AsyncOutboxTransaction[psycopg.AsyncConnection[TupleRow]]
 """The transaction object that `app.transaction(conn)` or `app.transaction(conn, database=...)` gives for a psycopg connection."""
 
 
 def _database_state(env: LiveEnv) -> str:
-    """The held commands and the sessions of the horsies database, for the message of a held call that was not applied."""
+    """The held commands and the sessions of the Perennial database, for the message of a held call that was not applied."""
     with psycopg.connect(env.db_url, autocommit=True) as conn:
         commands = conn.execute(
-            'SELECT command_id, kind, state, queued_at FROM horsies.horsies_caller_commands ORDER BY queued_at'
+            'SELECT command_id, kind, state, queued_at FROM perennial.perennial_caller_commands ORDER BY queued_at'
         ).fetchall()
         sessions = conn.execute(
             'SELECT pid, state, wait_event_type, wait_event, left(query, 120) FROM pg_stat_activity '
@@ -423,13 +423,13 @@ def _database_state(env: LiveEnv) -> str:
 
 
 async def _answer_of(
-    app: horsies.AsyncHorsies, call: horsies.HeldCall, env: LiveEnv | None = None
+    app: perennial.AsyncPerennial, call: perennial.HeldCall, env: LiveEnv | None = None
 ) -> _HeldAnswer:
-    """The answer of a held call, once horsies applied it."""
+    """The answer of a held call, once Perennial applied it."""
 
     async def read() -> _HeldAnswer:
         # SAFETY: callers pass a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
-        result = await app.held_answer(cast('horsies.AnyHeldCall', call))
+        result = await app.held_answer(cast('perennial.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
@@ -445,17 +445,17 @@ async def _answer_of(
         raise AssertionError(f'{failure}; {_database_state(env)}') from failure
 
 
-async def _completed(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, expected: object) -> None:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+async def _completed(app: perennial.AsyncPerennial, run: perennial.AnyRunRef, expected: object) -> None:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     ended = await app.wait(run, max_wait=_RUN_WAIT)
-    assert isinstance(ended, horsies.Completed), ended
+    assert isinstance(ended, perennial.Completed), ended
     # SAFETY: the check above proves the outcome is Completed; its value has the run output type.
-    assert cast('horsies.Completed[object]', ended).value == expected, ended
+    assert cast('perennial.Completed[object]', ended).value == expected, ended
 
 
-async def _not_found(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> None:
+async def _not_found(app: perennial.AsyncPerennial, run: perennial.AnyRunRef) -> None:
     state = await app.state(run)
-    assert isinstance(state, horsies.NotRead), state
-    assert isinstance(state.reason, (horsies.RunNotFound, horsies.RunNotFoundMayStillCommit)), state
+    assert isinstance(state, perennial.NotRead), state
+    assert isinstance(state.reason, (perennial.RunNotFound, perennial.RunNotFoundMayStillCommit)), state
 
 
 # --- Opening a transaction of the caller on each driver
@@ -463,7 +463,7 @@ async def _not_found(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> None:
 
 @dataclass(frozen=True)
 class Form:
-    """A caller transaction form: the horsies database, or the outbox of the app database."""
+    """A caller transaction form: the Perennial database, or the outbox of the app database."""
 
     name: str
     database: str | None
@@ -472,13 +472,13 @@ class Form:
         return env.db_url if self.database is None else env.app_db_url
 
 
-HORSIES_FORM = Form('horsies', None)
+PERENNIAL_FORM = Form('perennial', None)
 OUTBOX_FORM = Form('outbox', APP_DATABASE_NAME)
-FORMS = (HORSIES_FORM, OUTBOX_FORM)
+FORMS = (PERENNIAL_FORM, OUTBOX_FORM)
 
 
 async def _in_psycopg_transaction[T](
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     env: LiveEnv,
     form: Form,
     commit: bool,
@@ -502,12 +502,12 @@ def _effect(env: LiveEnv, label: str) -> Effect:
     return Effect(label=label, marker_dir=str(env.marker_dir))
 
 
-def _key(label: str) -> horsies.Once:
-    return horsies.Once(f'key-{label}', keep=timedelta(days=1))
+def _key(label: str) -> perennial.Once:
+    return perennial.Once(f'key-{label}', keep=timedelta(days=1))
 
 
 async def _after_commit_task_send(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     env: LiveEnv,
     label: str,
     outcome: _TaskSendOutcome,
@@ -516,14 +516,14 @@ async def _after_commit_task_send(
     form: Form,
 ) -> None:
     """A committed send: one run that ends with its label, one marker, and a held call answers `Sent`."""
-    if isinstance(outcome, horsies.SentOnCommit):
-        assert form is HORSIES_FORM and not keyed
+    if isinstance(outcome, perennial.SentOnCommit):
+        assert form is PERENNIAL_FORM and not keyed
         run = outcome.run
     else:
-        assert isinstance(outcome, horsies.SendHeld), outcome
-        assert isinstance(outcome.call, horsies.HeldKeyedSend if keyed else horsies.HeldSend), outcome.call
+        assert isinstance(outcome, perennial.SendHeld), outcome
+        assert isinstance(outcome.call, perennial.HeldKeyedSend if keyed else perennial.HeldSend), outcome.call
         answer = await _answer_of(app, outcome.call, env)
-        assert isinstance(answer, horsies.Sent), answer
+        assert isinstance(answer, perennial.Sent), answer
         assert answer.run.id == outcome.run.id
         assert answer.run.task_name == tx_effect.name
         run = answer.run
@@ -533,10 +533,10 @@ async def _after_commit_task_send(
 
 
 async def _after_rollback_task_send(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     env: LiveEnv,
     label: str,
-    outcome: horsies.SendHeld[horsies.AnyTaskRunRef] | horsies.SentOnCommit[horsies.AnyTaskRunRef],
+    outcome: perennial.SendHeld[perennial.AnyTaskRunRef] | perennial.SentOnCommit[perennial.AnyTaskRunRef],
     form: Form,
 ) -> None:
     run = outcome.run
@@ -544,9 +544,9 @@ async def _after_rollback_task_send(
     await _not_found(app, run)
     if form is OUTBOX_FORM:
         assert _outbox_rows(env) == 0
-    if isinstance(outcome, horsies.SendHeld):
+    if isinstance(outcome, perennial.SendHeld):
         answer = await app.held_answer(outcome.call)
-        assert isinstance(answer, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer
+        assert isinstance(answer, (perennial.CallNotCommitted, perennial.CallNotCommittedYet)), answer
     assert _markers(env, label) == []
 
 
@@ -571,7 +571,7 @@ async def test_send_in_a_caller_transaction(live_env: LiveEnv, form: Form, keyed
                 await _after_commit_task_send(app, live_env, label, outcome, keyed=keyed, form=form)
             else:
                 # SAFETY: the rollback outcome is one of the two outcome types of the send in a caller transaction
-                typed_outcome = cast('horsies.SendHeld[horsies.AnyTaskRunRef] | horsies.SentOnCommit[horsies.AnyTaskRunRef]', outcome)
+                typed_outcome = cast('perennial.SendHeld[perennial.AnyTaskRunRef] | perennial.SentOnCommit[perennial.AnyTaskRunRef]', outcome)
                 await _after_rollback_task_send(app, live_env, label, typed_outcome, form)
 
 
@@ -583,17 +583,17 @@ async def test_a_keyed_send_in_two_transactions_runs_once(live_env: LiveEnv) -> 
     data = _effect(live_env, label)
     async with _app_of(live_env) as app:
         first = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
+            app, live_env, PERENNIAL_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
         )
-        assert isinstance(first, horsies.SendHeld), first
+        assert isinstance(first, perennial.SendHeld), first
         first_answer = await _answer_of(app, first.call, live_env)
-        assert isinstance(first_answer, horsies.Sent), first_answer
+        assert isinstance(first_answer, perennial.Sent), first_answer
         second = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
+            app, live_env, PERENNIAL_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, data, key=_key(label))
         )
-        assert isinstance(second, horsies.SendHeld), second
+        assert isinstance(second, perennial.SendHeld), second
         second_answer = await _answer_of(app, second.call, live_env)
-        assert isinstance(second_answer, horsies.AlreadySent), second_answer
+        assert isinstance(second_answer, perennial.AlreadySent), second_answer
         assert second_answer.run.id == first_answer.run.id
         await _completed(app, first_answer.run, label)
         assert len(_markers(live_env, label)) == 1
@@ -606,18 +606,18 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
     label = 'send-key-conflict'
     async with _app_of(live_env) as app:
         first = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
+            app, live_env, PERENNIAL_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
         )
-        assert isinstance(first, horsies.SendHeld), first
+        assert isinstance(first, perennial.SendHeld), first
         first_answer = await _answer_of(app, first.call, live_env)
-        assert isinstance(first_answer, horsies.Sent), first_answer
+        assert isinstance(first_answer, perennial.Sent), first_answer
         other = _effect(live_env, f'{label}-other')
         second = await _in_psycopg_transaction(
-            app, live_env, HORSIES_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, other, key=_key(label))
+            app, live_env, PERENNIAL_FORM, True, lambda tx: tx.after_commit.send_keyed(tx_effect, other, key=_key(label))
         )
-        assert isinstance(second, horsies.SendHeld), second
+        assert isinstance(second, perennial.SendHeld), second
         answer = await _answer_of(app, second.call, live_env)
-        assert isinstance(answer, horsies.KeyConflict), answer
+        assert isinstance(answer, perennial.KeyConflict), answer
         assert answer.run.id == first_answer.run.id
         assert _markers(live_env, f'{label}-other') == []
 
@@ -626,7 +626,7 @@ async def test_a_keyed_send_with_another_input_answers_a_key_conflict(live_env: 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('form', FORMS, ids=lambda form: form.name)
 async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: LiveEnv, form: Form) -> None:
-    """A held send, batch and signal that horsies refuses each give `on_notice` one `HeldCallRefusedEvent` with the id
+    """A held send, batch and signal that Perennial refuses each give `on_notice` one `HeldCallRefusedEvent` with the id
     of the held call. The id is the same on the call that `HeldCall.parse` reads back. An applied call gives none.
     The health route of the web UI counts the three refused calls, each with the kind of its code."""
     label = f'send-refused-notice-{form.name}'
@@ -635,15 +635,15 @@ async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: Liv
         counted_before = await _refused_calls_on_the_health_page(app)
         ended = await _start_waiting_flow(app, live_env, label)
         released = await app.signal(ended, GoSignal(note=label), match_key=label)
-        assert isinstance(released, horsies.Signaled), released
+        assert isinstance(released, perennial.Signaled), released
         await _completed(app, ended, label)
 
         applied = await _in_psycopg_transaction(
             app, live_env, form, True, lambda tx: tx.after_commit.send_keyed(tx_effect, _effect(live_env, label), key=_key(label))
         )
-        assert isinstance(applied, horsies.SendHeld), applied
+        assert isinstance(applied, perennial.SendHeld), applied
         applied_answer = await _answer_of(app, applied.call, live_env)
-        assert isinstance(applied_answer, horsies.Sent), applied_answer
+        assert isinstance(applied_answer, perennial.Sent), applied_answer
 
         send = await _in_psycopg_transaction(
             app, live_env, form, True, lambda tx: tx.after_commit.send_keyed(tx_effect, other, key=_key(label))
@@ -655,28 +655,28 @@ async def test_a_refused_held_call_reaches_the_notice_handler_once(live_env: Liv
             True,
             lambda tx: tx.after_commit.send_batch_keyed(
                 tx_effect,
-                [horsies.KeyedSendItem(other, key=_key(f'{label}-free')), horsies.KeyedSendItem(other, key=_key(label))],
+                [perennial.KeyedSendItem(other, key=_key(f'{label}-free')), perennial.KeyedSendItem(other, key=_key(label))],
             ),
         )
         signal_held = await _in_psycopg_transaction(
             app, live_env, form, True, lambda tx: tx.after_commit.signal(ended, GoSignal(note='late'), match_key=label)
         )
-        assert isinstance(send, horsies.SendHeld), send
-        assert isinstance(batch, horsies.SendBatchHeld), batch
-        assert isinstance(signal_held, horsies.SignalHeld), signal_held
+        assert isinstance(send, perennial.SendHeld), send
+        assert isinstance(batch, perennial.SendBatchHeld), batch
+        assert isinstance(signal_held, perennial.SignalHeld), signal_held
 
-        task = horsies.HeldCallTask(name=tx_effect.name)
-        flow = horsies.HeldCallWorkflowOfAnyVersion(name=tx_wait.name)
-        expected: tuple[tuple[horsies.HeldCall, str], ...] = (
+        task = perennial.HeldCallTask(name=tx_effect.name)
+        flow = perennial.HeldCallWorkflowOfAnyVersion(name=tx_wait.name)
+        expected: tuple[tuple[perennial.HeldCall, str], ...] = (
             (send.call, f'{send.run.id!r} SEND {task!r} None KEY_CONFLICT'),
-            (batch.call, f'{horsies.HeldCallRunsOfBatch()!r} SEND_BATCH {task!r} 1 KEY_CONFLICT'),
+            (batch.call, f'{perennial.HeldCallRunsOfBatch()!r} SEND_BATCH {task!r} 1 KEY_CONFLICT'),
             (signal_held.call, f'{ended.id!r} SIGNAL {flow!r} None RUN_ALREADY_ENDED'),
         )
         for call, facts in expected:
             _ = await _answer_of(app, call, live_env)
             assert await _refused_call_lines(live_env, str(call.id)) == [f'{call.id} {facts}']
-            parsed = horsies.HeldCall.parse(call.to_text())
-            assert isinstance(parsed, horsies.Ok) and parsed.value.id == call.id, parsed
+            parsed = perennial.HeldCall.parse(call.to_text())
+            assert isinstance(parsed, perennial.Ok) and parsed.value.id == call.id, parsed
         written = _refused_calls_file(live_env).read_text(encoding='utf-8')
         assert str(applied.call.id) not in written, written
         refused_here = Counter({('REASON', 'KEY_CONFLICT'): 2, ('REASON', 'RUN_ALREADY_ENDED'): 1})
@@ -697,23 +697,23 @@ async def test_send_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form,
             async def call(tx: _CallerTransaction, labels: list[str] = labels) -> _TaskSendBatchOutcome:
                 if keyed:
                     items = [
-                        horsies.KeyedSendItem(_effect(live_env, label), key=_key(label)) for label in labels
+                        perennial.KeyedSendItem(_effect(live_env, label), key=_key(label)) for label in labels
                     ]
                     return await tx.after_commit.send_batch_keyed(tx_effect, items)
-                return await unkeyed_calls(tx).send_batch(tx_effect, [horsies.SendItem(_effect(live_env, label)) for label in labels])
+                return await unkeyed_calls(tx).send_batch(tx_effect, [perennial.SendItem(_effect(live_env, label)) for label in labels])
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            if isinstance(outcome, horsies.BatchSentOnCommit):
-                assert form is HORSIES_FORM and not keyed
+            if isinstance(outcome, perennial.BatchSentOnCommit):
+                assert form is PERENNIAL_FORM and not keyed
                 refs = outcome.runs
             else:
-                assert isinstance(outcome, horsies.SendBatchHeld), outcome
-                assert isinstance(outcome.call, horsies.HeldKeyedBatchSend if keyed else horsies.HeldBatchSend)
+                assert isinstance(outcome, perennial.SendBatchHeld), outcome
+                assert isinstance(outcome.call, perennial.HeldKeyedBatchSend if keyed else perennial.HeldBatchSend)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.KeyedBatchSent if keyed else horsies.BatchSent), answer
+                    assert isinstance(answer, perennial.KeyedBatchSent if keyed else perennial.BatchSent), answer
                     assert [sent.run.id for sent in answer.answers] == [run.id for run in outcome.runs]
-                    assert all(isinstance(sent, horsies.Sent) for sent in answer.answers)
+                    assert all(isinstance(sent, perennial.Sent) for sent in answer.answers)
                     refs = tuple(sent.run for sent in answer.answers)
                 else:
                     refs = outcome.runs
@@ -751,22 +751,22 @@ async def test_start_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
                 return await unkeyed_calls(tx).start(tx_flow, data)
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            assert isinstance(outcome, (horsies.StartedOnCommit, horsies.StartHeld)), outcome
-            run: horsies.AnyWorkflowRunRef = outcome.run
-            if isinstance(outcome, horsies.StartedOnCommit):
-                assert form is HORSIES_FORM and not keyed
+            assert isinstance(outcome, (perennial.StartedOnCommit, perennial.StartHeld)), outcome
+            run: perennial.AnyWorkflowRunRef = outcome.run
+            if isinstance(outcome, perennial.StartedOnCommit):
+                assert form is PERENNIAL_FORM and not keyed
                 # The commit alone decides whether the run exists: no relay applies the start.
                 assert await _run_exists(app, run) is commit
             else:
                 assert form is OUTBOX_FORM or keyed
-                assert isinstance(outcome.call, horsies.HeldKeyedStart if keyed else horsies.HeldStart), outcome.call
+                assert isinstance(outcome.call, perennial.HeldKeyedStart if keyed else perennial.HeldStart), outcome.call
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.Started), answer
+                    assert isinstance(answer, perennial.Started), answer
                     assert answer.run.id == run.id
                     run = answer.run
             assert run.workflow_name == (tx_graph if graph else tx_flow).name
-            assert isinstance(run, horsies.GraphRunRef if graph else horsies.DurableRunRef), run
+            assert isinstance(run, perennial.GraphRunRef if graph else perennial.DurableRunRef), run
             if commit:
                 await _completed(app, run, label)
                 assert await _run_exists(app, run)
@@ -792,22 +792,22 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
 
             async def call(tx: _CallerTransaction, labels: list[str] = labels) -> _StartBatchOutcome:
                 if keyed:
-                    items = [horsies.KeyedStartItem(_effect(live_env, label), key=_key(label)) for label in labels]
+                    items = [perennial.KeyedStartItem(_effect(live_env, label), key=_key(label)) for label in labels]
                     return await tx.after_commit.start_batch_keyed(tx_flow, items)
-                return await unkeyed_calls(tx).start_batch(tx_flow, [horsies.StartItem(_effect(live_env, label)) for label in labels])
+                return await unkeyed_calls(tx).start_batch(tx_flow, [perennial.StartItem(_effect(live_env, label)) for label in labels])
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            assert isinstance(outcome, (horsies.BatchStartedOnCommit, horsies.StartBatchHeld)), outcome
-            if isinstance(outcome, horsies.BatchStartedOnCommit):
-                assert form is HORSIES_FORM and not keyed
+            assert isinstance(outcome, (perennial.BatchStartedOnCommit, perennial.StartBatchHeld)), outcome
+            if isinstance(outcome, perennial.BatchStartedOnCommit):
+                assert form is PERENNIAL_FORM and not keyed
                 # The commit alone decides whether the runs exist: no relay applies the batch.
                 assert [await _run_exists(app, run) for run in outcome.runs] == [commit] * len(labels)
             else:
                 assert form is OUTBOX_FORM or keyed
-                assert isinstance(outcome.call, horsies.HeldKeyedBatchStart if keyed else horsies.HeldBatchStart)
+                assert isinstance(outcome.call, perennial.HeldKeyedBatchStart if keyed else perennial.HeldBatchStart)
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.KeyedBatchStarted if keyed else horsies.BatchStarted), answer
+                    assert isinstance(answer, perennial.KeyedBatchStarted if keyed else perennial.BatchStarted), answer
                     assert [started.run.id for started in answer.answers] == [run.id for run in outcome.runs]
             for label, run in zip(labels, outcome.runs, strict=True):
                 if commit:
@@ -818,10 +818,10 @@ async def test_start_batch_in_a_caller_transaction(live_env: LiveEnv, form: Form
                     assert _markers(live_env, label) == []
 
 
-async def _start_waiting_flow(app: horsies.AsyncHorsies, env: LiveEnv, label: str) -> horsies.AnyDurableRunRef:
+async def _start_waiting_flow(app: perennial.AsyncPerennial, env: LiveEnv, label: str) -> perennial.AnyDurableRunRef:
     """A durable function that waits for a `GoSignal` of the match key `label`."""
     started = await app.start(tx_wait, _effect(env, label))
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     await _eventually(
         lambda: _async_value(len(_markers(env, label))),
         lambda count: count == 1,
@@ -848,21 +848,21 @@ async def test_signal_in_a_caller_transaction(live_env: LiveEnv, form: Form) -> 
             held = await _in_psycopg_transaction(
                 app, live_env, form, commit, lambda tx: tx.after_commit.signal(run, payload, match_key=label)
             )
-            assert isinstance(held, horsies.SignalHeld), held
-            assert isinstance(held.call, horsies.HeldSignal), held.call
+            assert isinstance(held, perennial.SignalHeld), held
+            assert isinstance(held.call, perennial.HeldSignal), held.call
             if commit:
                 answer = await _answer_of(app, held.call, live_env)
-                assert isinstance(answer, horsies.Signaled), answer
+                assert isinstance(answer, perennial.Signaled), answer
                 await _completed(app, run, f'note-{label}')
             else:
                 answer = await app.held_answer(held.call)
-                assert isinstance(answer, (horsies.CallNotCommitted, horsies.CallNotCommittedYet)), answer
+                assert isinstance(answer, (perennial.CallNotCommitted, perennial.CallNotCommittedYet)), answer
                 state = await app.state(run)
-                assert isinstance(state, horsies.Found) and not isinstance(state.value.state, horsies.RunEnded), state
+                assert isinstance(state, perennial.Found) and not isinstance(state.value.state, perennial.RunEnded), state
                 if form is OUTBOX_FORM:
                     assert _outbox_rows(live_env) == 0
                 released = await app.signal(run, payload, match_key=label)
-                assert isinstance(released, horsies.Signaled), released
+                assert isinstance(released, perennial.Signaled), released
                 await _completed(app, run, f'note-{label}')
 
 
@@ -882,7 +882,7 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
                 tx_wait, _effect(live_env, rolled), GoSignal(note='never'), key=_key(rolled), match_key=rolled
             ),
         )
-        assert isinstance(held, horsies.SignalOrStartHeld), held
+        assert isinstance(held, perennial.SignalOrStartHeld), held
         assert not await _run_exists(app, held.run)
         assert _markers(live_env, rolled) == []
 
@@ -895,23 +895,23 @@ async def test_signal_or_start_in_a_caller_transaction(live_env: LiveEnv, form: 
             True,
             lambda tx: tx.after_commit.signal_or_start(tx_wait, data, GoSignal(note=f'note-{label}'), key=_key(label), match_key=label),
         )
-        assert isinstance(first, horsies.SignalOrStartHeld), first
-        assert isinstance(first.call, horsies.HeldSignalOrStart), first.call
+        assert isinstance(first, perennial.SignalOrStartHeld), first
+        assert isinstance(first.call, perennial.HeldSignalOrStart), first.call
         started = await _answer_of(app, first.call, live_env)
-        assert isinstance(started, horsies.StartedWithSignal), started
+        assert isinstance(started, perennial.StartedWithSignal), started
         assert started.run.id == first.run.id
         await _completed(app, started.run, f'note-{label}')
         assert len(_markers(live_env, label)) == 1
 
 
 async def _applied_after(
-    app: horsies.AsyncHorsies, call: horsies.HeldCall, committed_at: float
+    app: perennial.AsyncPerennial, call: perennial.HeldCall, committed_at: float
 ) -> tuple[_HeldAnswer, float]:
     """The answer of a held call once applied, and the seconds from `committed_at` to the read that saw it."""
 
     async def read() -> _HeldAnswer:
         # SAFETY: `call` is a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
-        result = await app.held_answer(cast('horsies.AnyHeldCall', call))
+        result = await app.held_answer(cast('perennial.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
@@ -938,16 +938,16 @@ async def test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_co
             held = await _in_psycopg_transaction(
                 app,
                 live_env,
-                HORSIES_FORM,
+                PERENNIAL_FORM,
                 True,
                 lambda tx, data=data, note=note, label=label: tx.after_commit.signal_or_start(
                     tx_wait, data, note, key=_key(label), match_key=label
                 ),
             )
             committed_at = time.monotonic()
-            assert isinstance(held, horsies.SignalOrStartHeld), held
+            assert isinstance(held, perennial.SignalOrStartHeld), held
             started, applied_after = await _applied_after(app, held.call, committed_at)
-            assert isinstance(started, horsies.StartedWithSignal), started
+            assert isinstance(started, perennial.StartedWithSignal), started
             assert applied_after < _NOTICE_APPLY_BOUND.total_seconds(), (
                 f'round {round_number}: applied {applied_after:.2f} s after the commit; the relay notice of the commit '
                 f'applies it within {_NOTICE_APPLY_BOUND} (claim poll {_CLAIM_POLL}, recovery turn 30 s); '
@@ -959,11 +959,11 @@ async def test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_co
 async def _until_owed_notices_sent(env: LiveEnv) -> None:
     """Waits until the outbox of owed notices is empty: the drain that the commit watch of the client pokes sent them."""
     deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
-    owed = _count(env.db_url, 'SELECT count(*) FROM horsies.horsies_notice_outbox', ())
+    owed = _count(env.db_url, 'SELECT count(*) FROM perennial.perennial_notice_outbox', ())
     while owed != 0:
         assert time.monotonic() < deadline, f'{owed} owed notice(s) still not sent after {_ANSWER_WAIT}'
         await asyncio.sleep(0.2)
-        owed = _count(env.db_url, 'SELECT count(*) FROM horsies.horsies_notice_outbox', ())
+        owed = _count(env.db_url, 'SELECT count(*) FROM perennial.perennial_notice_outbox', ())
 
 
 @pytest.mark.e2e
@@ -980,11 +980,11 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
     marker_dir = tmp_path / 'markers'
     marker_dir.mkdir()
     env = LiveEnv(db_url=db_url, app_db_url=app_db_url, marker_dir=marker_dir)
-    worker_env = {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': app_db_url}
+    worker_env = {'DATABASE_URL': db_url, 'PERENNIAL_APP_DATABASE_URL': app_db_url}
     try:
         with _worker_process(
             'tests.e2e.caller_tx_apps:caller_tx_app',
-            {'DATABASE_URL': db_url, 'HORSIES_APP_DATABASE_URL': ''},
+            {'DATABASE_URL': db_url, 'PERENNIAL_APP_DATABASE_URL': ''},
             tmp_path / 'schema-worker.log',
         ):
             await _until_worker_live(env)
@@ -996,13 +996,13 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
             held = await _in_psycopg_transaction(
                 app,
                 env,
-                HORSIES_FORM,
+                PERENNIAL_FORM,
                 True,
                 lambda tx: tx.after_commit.start_keyed(tx_flow, _effect(env, label), key=_key(label)),
             )
-            assert isinstance(held, horsies.StartHeld), held
+            assert isinstance(held, perennial.StartHeld), held
             await _until_owed_notices_sent(env)
-            assert isinstance(await app.held_answer(held.call), horsies.CallNotYetApplied)
+            assert isinstance(await app.held_answer(held.call), perennial.CallNotYetApplied)
 
             worker_started_at = time.monotonic()
             with _worker_process('tests.e2e.caller_tx_apps:caller_tx_app', worker_env, tmp_path / 'second-worker.log'):
@@ -1016,7 +1016,7 @@ async def test_a_held_start_committed_while_no_worker_runs_is_applied_when_the_n
                     )
                     await asyncio.sleep(_APPLY_POLL_PAUSE.total_seconds())
                     answer = await app.held_answer(held.call)
-                assert isinstance(answer, horsies.Started), answer
+                assert isinstance(answer, perennial.Started), answer
                 assert answer.run.id == held.run.id
                 await _completed(app, answer.run, label)
             assert len(_markers(env, label)) == 1
@@ -1036,14 +1036,14 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
         for commit in (True, False):
             label = f'rerun-{form.name}-{"workflow" if workflow else "task"}-{"keyed" if keyed else "unkeyed"}-{"commit" if commit else "rollback"}'
             data = _effect(live_env, label)
-            source: horsies.AnyRunRef
+            source: perennial.AnyRunRef
             if workflow:
                 started = await app.start(tx_flow_fail, data)
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 source = started.run
             else:
                 sent = await app.send(tx_fail, data)
-                assert isinstance(sent, horsies.Sent), sent
+                assert isinstance(sent, perennial.Sent), sent
                 source = sent.run
             ended = await app.wait(source, max_wait=_RUN_WAIT)
             assert isinstance(ended, TxFailure) and ended.reason == label, ended
@@ -1051,23 +1051,23 @@ async def test_rerun_in_a_caller_transaction(live_env: LiveEnv, form: Form, keye
             assert before == 1
 
             async def call(
-                tx: _CallerTransaction, source: horsies.AnyRunRef = source, label: str = label
+                tx: _CallerTransaction, source: perennial.AnyRunRef = source, label: str = label
             ) -> _RerunOutcome:
                 if keyed:
                     return await tx.after_commit.rerun_keyed(source, reason='again', key=_key(label))
                 return await unkeyed_calls(tx).rerun(source, reason='again')
 
             outcome = await _in_psycopg_transaction(app, live_env, form, commit, call)
-            if isinstance(outcome, horsies.RerunOnCommit):
-                assert form is HORSIES_FORM and not keyed
+            if isinstance(outcome, perennial.RerunOnCommit):
+                assert form is PERENNIAL_FORM and not keyed
                 new_run = outcome.run
             else:
-                assert isinstance(outcome, horsies.RerunHeld), outcome
-                assert isinstance(outcome.call, horsies.HeldKeyedRerun if keyed else horsies.HeldRerun)
+                assert isinstance(outcome, perennial.RerunHeld), outcome
+                assert isinstance(outcome.call, perennial.HeldKeyedRerun if keyed else perennial.HeldRerun)
                 new_run = outcome.run
                 if commit:
                     answer = await _answer_of(app, outcome.call, live_env)
-                    assert isinstance(answer, horsies.Rerun), answer
+                    assert isinstance(answer, perennial.Rerun), answer
                     assert answer.run.id == new_run.id
             exists = await _run_exists(app, new_run)
             if commit:
@@ -1093,43 +1093,43 @@ async def test_id_only_rerun_in_app_outbox_transaction_locates_by_id(live_env: L
         data = _effect(live_env, label)
         if workflow:
             started = await app.start(tx_flow_fail, data)
-            assert isinstance(started, horsies.Started), started
-            typed_source: horsies.AnyRunRef = started.run
-            source: horsies.AnyRunRef = horsies.DurableRunRef.of_id(started.run.id)
+            assert isinstance(started, perennial.Started), started
+            typed_source: perennial.AnyRunRef = started.run
+            source: perennial.AnyRunRef = perennial.DurableRunRef.of_id(started.run.id)
         else:
             sent = await app.send(tx_fail, data)
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             typed_source = sent.run
-            source = horsies.TaskRunRef.of_id(sent.run.id)
+            source = perennial.TaskRunRef.of_id(sent.run.id)
         ended = await app.wait(typed_source, max_wait=_RUN_WAIT)
         assert isinstance(ended, TxFailure) and ended.reason == label, ended
         before = len(_markers(live_env, label))
         assert before == 1
 
-        async def call(tx: _CallerTransaction, source: horsies.AnyRunRef = source) -> _RerunOutcome:
+        async def call(tx: _CallerTransaction, source: perennial.AnyRunRef = source) -> _RerunOutcome:
             if workflow:
                 # SAFETY: the workflow case made a durable run ref; `source` is that run's id-only ref.
-                return await unkeyed_calls(tx).rerun(cast('horsies.AnyDurableRunRef', source), reason='id-only-outbox')
+                return await unkeyed_calls(tx).rerun(cast('perennial.AnyDurableRunRef', source), reason='id-only-outbox')
             # SAFETY: the task case made a task run ref; `source` is that run's id-only ref.
-            return await unkeyed_calls(tx).rerun(cast('horsies.AnyTaskRunRef', source), reason='id-only-outbox')
+            return await unkeyed_calls(tx).rerun(cast('perennial.AnyTaskRunRef', source), reason='id-only-outbox')
 
         outcome = await _in_psycopg_transaction(app, live_env, OUTBOX_FORM, True, call)
-        assert isinstance(outcome, horsies.RerunHeld), outcome
-        assert isinstance(outcome.call, horsies.HeldRerun)
+        assert isinstance(outcome, perennial.RerunHeld), outcome
+        assert isinstance(outcome.call, perennial.HeldRerun)
         new_run = outcome.run
         answer = await _answer_of(app, outcome.call, live_env)
-        assert isinstance(answer, horsies.Rerun), answer
+        assert isinstance(answer, perennial.Rerun), answer
         assert answer.run.id == new_run.id
         if workflow:
-            assert isinstance(answer.run, horsies.DurableRunRef)
-            assert answer.run.workflow_name is horsies.NOT_KNOWN
+            assert isinstance(answer.run, perennial.DurableRunRef)
+            assert answer.run.workflow_name is perennial.NOT_KNOWN
         else:
-            assert isinstance(answer.run, horsies.TaskRunRef)
-            assert answer.run.task_name is horsies.NOT_KNOWN
-        parsed = horsies.HeldCall.parse(outcome.call.to_text())
-        assert isinstance(parsed, horsies.Ok) and isinstance(parsed.value, horsies.HeldRerun), parsed
+            assert isinstance(answer.run, perennial.TaskRunRef)
+            assert answer.run.task_name is perennial.NOT_KNOWN
+        parsed = perennial.HeldCall.parse(outcome.call.to_text())
+        assert isinstance(parsed, perennial.Ok) and isinstance(parsed.value, perennial.HeldRerun), parsed
         parsed_answer = await _answer_of(app, parsed.value, live_env)
-        assert isinstance(parsed_answer, horsies.Rerun) and parsed_answer.run.id == new_run.id, parsed_answer
+        assert isinstance(parsed_answer, perennial.Rerun) and parsed_answer.run.id == new_run.id, parsed_answer
         assert await _run_exists(app, new_run)
         await _eventually(
             lambda: _async_value(len(_markers(live_env, label))), lambda n: n == before + 1, f'markers of {label}'
@@ -1168,12 +1168,12 @@ async def test_asyncpg_caller_transaction_commit_and_rollback(live_env: LiveEnv)
                     await transaction.rollback()
             finally:
                 await conn.close()
-            assert isinstance(sent, horsies.SentOnCommit), sent
-            assert isinstance(held, horsies.SendHeld), held
+            assert isinstance(sent, perennial.SentOnCommit), sent
+            assert isinstance(held, perennial.SendHeld), held
             if commit:
                 await _completed(app, sent.run, label)
                 answer = await _answer_of(app, held.call, live_env)
-                assert isinstance(answer, horsies.Sent), answer
+                assert isinstance(answer, perennial.Sent), answer
                 await _completed(app, answer.run, f'{label}-held')
                 assert len(_markers(live_env, label)) == 1
                 assert len(_markers(live_env, f'{label}-held')) == 1
@@ -1197,19 +1197,19 @@ async def test_sqlalchemy_caller_transaction_commit_and_rollback(live_env: LiveE
                 data = _effect(live_env, label)
                 async with engine.connect() as conn:
                     # SAFETY: the SQLAlchemy async connection is accepted by the runtime transaction adapter
-                    tx = app.transaction(cast('horsies.AsyncDbConnection', conn))
+                    tx = app.transaction(cast('perennial.AsyncDbConnection', conn))
                     sent = await tx.now.send(tx_effect, data)
                     held = await tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
                     if commit:
                         await conn.commit()
                     else:
                         await conn.rollback()
-                assert isinstance(sent, horsies.SentOnCommit), sent
-                assert isinstance(held, horsies.SendHeld), held
+                assert isinstance(sent, perennial.SentOnCommit), sent
+                assert isinstance(held, perennial.SendHeld), held
                 if commit:
                     await _completed(app, sent.run, label)
                     answer = await _answer_of(app, held.call, live_env)
-                    assert isinstance(answer, horsies.Sent), answer
+                    assert isinstance(answer, perennial.Sent), answer
                     await _completed(app, answer.run, f'{label}-held')
                     assert len(_markers(live_env, label)) == 1
                 else:
@@ -1224,13 +1224,13 @@ async def test_sqlalchemy_caller_transaction_commit_and_rollback(live_env: LiveE
 def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveEnv) -> None:
     """The blocking app: a send, a start and a start batch (written) and a keyed send (held) over a sync psycopg
     connection."""
-    os.environ['HORSIES_APP_DATABASE_URL'] = live_env.app_db_url
-    created = horsies.Horsies.create(
+    os.environ['PERENNIAL_APP_DATABASE_URL'] = live_env.app_db_url
+    created = perennial.Perennial.create(
         DEFINITIONS,
-        database=horsies.Database(url=live_env.db_url),
+        database=perennial.Database(url=live_env.db_url),
         app_databases=app_databases_of_env(),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     with created.value as app:
         for commit in (True, False):
             label = f'blocking-{"commit" if commit else "rollback"}'
@@ -1238,21 +1238,21 @@ def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveE
             with psycopg.connect(live_env.db_url) as conn:
                 with conn.transaction():
                     # SAFETY: psycopg's blocking connection has the execute method of the DbConnection protocol.
-                    tx = app.transaction(cast('horsies.DbConnection', conn))
+                    tx = app.transaction(cast('perennial.DbConnection', conn))
                     sent = tx.now.send(tx_effect, data)
                     held = tx.after_commit.send_keyed(tx_effect, _effect(live_env, f'{label}-held'), key=_key(label))
                     started = tx.now.start(tx_flow, _effect(live_env, f'{label}-flow'))
-                    batch = tx.now.start_batch(tx_flow, [horsies.StartItem(_effect(live_env, f'{label}-item'))])
+                    batch = tx.now.start_batch(tx_flow, [perennial.StartItem(_effect(live_env, f'{label}-item'))])
                     if not commit:
                         raise psycopg.Rollback()  # the transaction block rolls back and ends without an error
-            assert isinstance(sent, horsies.SentOnCommit), sent
-            assert isinstance(held, horsies.SendHeld), held
-            assert isinstance(started, horsies.StartedOnCommit), started
-            assert isinstance(batch, horsies.BatchStartedOnCommit), batch
+            assert isinstance(sent, perennial.SentOnCommit), sent
+            assert isinstance(held, perennial.SendHeld), held
+            assert isinstance(started, perennial.StartedOnCommit), started
+            assert isinstance(batch, perennial.BatchStartedOnCommit), batch
             if commit:
                 assert _run_ends(app, sent.run, label)
                 answer = _poll_blocking(app, held.call)
-                assert isinstance(answer, horsies.Sent), answer
+                assert isinstance(answer, perennial.Sent), answer
                 assert _run_ends(app, answer.run, f'{label}-held')
                 assert _run_ends(app, started.run, f'{label}-flow')
                 assert [_run_ends(app, run, f'{label}-item') for run in batch.runs] == [True]
@@ -1266,19 +1266,19 @@ def test_blocking_psycopg_caller_transaction_commit_and_rollback(live_env: LiveE
                     assert _markers(live_env, f'{label}{suffix}') == []
 
 
-def _run_ends(app: horsies.Horsies, run: horsies.AnyRunRef, expected: object) -> bool:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
+def _run_ends(app: perennial.Perennial, run: perennial.AnyRunRef, expected: object) -> bool:  # SAFETY: `expected` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     ended = app.wait(run, max_wait=_RUN_WAIT)
-    assert isinstance(ended, horsies.Completed), ended
+    assert isinstance(ended, perennial.Completed), ended
     # SAFETY: the check above proves the outcome is Completed; its value has the run output type.
-    return cast('horsies.Completed[object]', ended).value == expected
+    return cast('perennial.Completed[object]', ended).value == expected
 
 
-def _poll_blocking(app: horsies.Horsies, call: horsies.HeldCall) -> _HeldAnswer:
+def _poll_blocking(app: perennial.Perennial, call: perennial.HeldCall) -> _HeldAnswer:
     deadline = time.monotonic() + _ANSWER_WAIT.total_seconds()
 
     def read() -> _HeldAnswer:
         # SAFETY: `call` is a held call of a held verb; `AnyHeldCall` is its stored and decoded form.
-        result = app.held_answer(cast('horsies.AnyHeldCall', call))
+        result = app.held_answer(cast('perennial.AnyHeldCall', call))
         # SAFETY: the held-call answer is one of the shapes in `_HeldAnswer`; each caller narrows it by `isinstance`.
         return cast('_HeldAnswer', result)
 
@@ -1312,28 +1312,28 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
         graph_held = await _in_psycopg_transaction(
             app, live_env, form, True, lambda tx: tx.after_commit.start_keyed(tx_graph, _effect(live_env, graph_label), key=_key(graph_label))
         )
-        assert isinstance(task_held, horsies.SendHeld) and isinstance(flow_held, horsies.StartHeld)
-        assert isinstance(graph_held, horsies.StartHeld)
+        assert isinstance(task_held, perennial.SendHeld) and isinstance(flow_held, perennial.StartHeld)
+        assert isinstance(graph_held, perennial.StartHeld)
 
-        parsed_task = horsies.HeldCall.parse(task_held.call.to_text())
-        assert isinstance(parsed_task, horsies.Ok) and isinstance(parsed_task.value, horsies.HeldKeyedSend)
+        parsed_task = perennial.HeldCall.parse(task_held.call.to_text())
+        assert isinstance(parsed_task, perennial.Ok) and isinstance(parsed_task.value, perennial.HeldKeyedSend)
         task_answer = await _answer_of(other, parsed_task.value, live_env)
-        assert isinstance(task_answer, horsies.Sent), task_answer
+        assert isinstance(task_answer, perennial.Sent), task_answer
         assert task_answer.run.id == task_held.run.id
         assert task_answer.run.task_name == tx_effect.name
 
-        parsed_flow = horsies.HeldCall.parse(flow_held.call.to_text())
-        assert isinstance(parsed_flow, horsies.Ok) and isinstance(parsed_flow.value, horsies.HeldKeyedStart)
+        parsed_flow = perennial.HeldCall.parse(flow_held.call.to_text())
+        assert isinstance(parsed_flow, perennial.Ok) and isinstance(parsed_flow.value, perennial.HeldKeyedStart)
         flow_answer = await _answer_of(other, parsed_flow.value, live_env)
-        assert isinstance(flow_answer, horsies.Started), flow_answer
-        assert isinstance(flow_answer.run, horsies.DurableRunRef)
+        assert isinstance(flow_answer, perennial.Started), flow_answer
+        assert isinstance(flow_answer.run, perennial.DurableRunRef)
         assert (flow_answer.run.workflow_name, flow_answer.run.workflow_version) == (tx_flow.name, tx_flow.version)
 
-        parsed_graph = horsies.HeldCall.parse(graph_held.call.to_text())
-        assert isinstance(parsed_graph, horsies.Ok) and isinstance(parsed_graph.value, horsies.HeldKeyedStart)
+        parsed_graph = perennial.HeldCall.parse(graph_held.call.to_text())
+        assert isinstance(parsed_graph, perennial.Ok) and isinstance(parsed_graph.value, perennial.HeldKeyedStart)
         graph_answer = await _answer_of(other, parsed_graph.value, live_env)
-        assert isinstance(graph_answer, horsies.Started), graph_answer
-        assert isinstance(graph_answer.run, horsies.GraphRunRef)
+        assert isinstance(graph_answer, perennial.Started), graph_answer
+        assert isinstance(graph_answer.run, perennial.GraphRunRef)
         assert (graph_answer.run.workflow_name, graph_answer.run.workflow_version) == (tx_graph.name, tx_graph.version)
 
         for label in (task_label, flow_label, graph_label):
@@ -1347,9 +1347,9 @@ async def test_a_stored_held_call_text_gives_the_same_answer_in_another_app(live
 @pytest.mark.asyncio
 async def test_a_text_of_no_held_call_is_refused(live_env: LiveEnv) -> None:
     """`HeldCall.parse` of a text that is no held call gives the `InvalidCall` of the text form, not a defect."""
-    parsed = horsies.HeldCall.parse('not-a-held-call')
-    assert isinstance(parsed, horsies.Err), parsed
-    assert isinstance(parsed.error, horsies.InvalidCall)
+    parsed = perennial.HeldCall.parse('not-a-held-call')
+    assert isinstance(parsed, perennial.Err), parsed
+    assert isinstance(parsed.error, perennial.InvalidCall)
 
 
 @pytest.mark.e2e
@@ -1368,12 +1368,12 @@ async def test_start_and_signal_in_a_database_step(live_env: LiveEnv, commit: bo
             commit=commit,
         )
         started = await app.start(tx_db_flow, data)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         ended = await app.wait(started.run, max_wait=_RUN_WAIT)
         if commit:
-            assert isinstance(ended, horsies.Completed), ended
-            child = horsies.WorkflowRunId.parse(ended.value)
-            assert isinstance(child, horsies.Ok), child
+            assert isinstance(ended, perennial.Completed), ended
+            child = perennial.WorkflowRunId.parse(ended.value)
+            assert isinstance(child, perennial.Ok), child
             await _completed(app, tx_flow.ref(child.value), f'{label}-child')
             await _completed(app, waiting, f'from-step-{label}-wait')
             await _eventually(
@@ -1383,4 +1383,4 @@ async def test_start_and_signal_in_a_database_step(live_env: LiveEnv, commit: bo
             assert isinstance(ended, TxFailure), ended
             assert _markers(live_env, f'{label}-child') == []
             state = await app.state(waiting)
-            assert isinstance(state, horsies.Found) and not isinstance(state.value.state, horsies.RunEnded), state
+            assert isinstance(state, perennial.Found) and not isinstance(state.value.state, perennial.RunEnded), state

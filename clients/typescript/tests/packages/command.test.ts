@@ -21,7 +21,7 @@ describe("runCommand", () => {
   });
 
   test("NotStarted: a command that does not exist", () => {
-    const run = runCommand("horsies-no-such-command", [], process.cwd());
+    const run = runCommand("perennial-no-such-command", [], process.cwd());
 
     assert.equal(run.ok ? "ran" : run.error.kind, "NotStarted");
   });

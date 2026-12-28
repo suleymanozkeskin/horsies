@@ -472,8 +472,8 @@ async fn seed_workers_and_feed(fixture: &TaskSendFixture) {
     .expect("register the reader");
     client
         .batch_execute(
-            "UPDATE horsies.horsies_feed_readers SET moved_at = moved_at - interval '5 minutes'; \
-             UPDATE horsies.horsies_worker_states SET app_databases_without_listen = '{orders}', \
+            "UPDATE perennial.perennial_feed_readers SET moved_at = moved_at - interval '5 minutes'; \
+             UPDATE perennial.perennial_worker_states SET app_databases_without_listen = '{orders}', \
                  app_databases_without_listen_since = '{2027-01-15 08:00:00+00}'",
         )
         .await
@@ -623,8 +623,8 @@ async fn health_lists_a_declared_dead_worker_with_its_state() {
     let client = crate::test_support::connect(fixture.pool.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET dead_at = horsies.horsies_now(), reaped_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = perennial.perennial_now(), reaped_at = perennial.perennial_now() \
              WHERE worker_id = $1",
             &[&fixture.ids.worker_id],
         )

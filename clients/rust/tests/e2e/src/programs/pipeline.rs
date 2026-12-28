@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, RunDeadline, RunStop, StopRequestAnswer, Task, TaskRunRef,
@@ -52,7 +52,7 @@ macro_rules! async_program {
                 ($struct:ident, $name:literal, $stage:literal) => {
                     pub struct $struct;
 
-                    #[horsies::task]
+                    #[perennial::task]
                     impl Task for $struct {
                         const NAME: &'static str = $name;
                         type Input = Label;
@@ -117,7 +117,7 @@ macro_rules! async_program {
 
             pub struct NormalizeGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for NormalizeGraph {
                 const NAME: &'static str = "ctl01_normalize";
                 const VERSION: u16 = 1;
@@ -142,7 +142,7 @@ macro_rules! async_program {
 
             pub struct TransformGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for TransformGraph {
                 const NAME: &'static str = "ctl01_transform";
                 const VERSION: u16 = 1;
@@ -171,7 +171,7 @@ macro_rules! async_program {
 
             pub struct LoadDurable;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LoadDurable {
                 const NAME: &'static str = "ctl01_load";
                 const VERSION: u16 = 1;
@@ -193,7 +193,7 @@ macro_rules! async_program {
 
             pub struct PipelineGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for PipelineGraph {
                 const NAME: &'static str = "ctl01_pipeline";
                 const VERSION: u16 = 1;
@@ -284,50 +284,50 @@ pub type NormalizeRef = GraphRunRef<Label, Done>;
 pub type LoadRef = DurableRunRef<Label, Done, NoError>;
 pub type LoadCall = DurableFunctionCall<Label, Done, NoError>;
 
-pub fn pipeline_ref(id: horsies::WorkflowRunId) -> PipelineRef {
+pub fn pipeline_ref(id: perennial::WorkflowRunId) -> PipelineRef {
     isolated::PipelineGraph::ref_of(id)
 }
 
-pub fn transform_ref(id: horsies::WorkflowRunId) -> TransformRef {
+pub fn transform_ref(id: perennial::WorkflowRunId) -> TransformRef {
     isolated::TransformGraph::ref_of(id)
 }
 
-pub fn normalize_ref(id: horsies::WorkflowRunId) -> NormalizeRef {
+pub fn normalize_ref(id: perennial::WorkflowRunId) -> NormalizeRef {
     isolated::NormalizeGraph::ref_of(id)
 }
 
-pub fn load_ref(id: horsies::WorkflowRunId) -> LoadRef {
+pub fn load_ref(id: perennial::WorkflowRunId) -> LoadRef {
     isolated::LoadDurable::ref_of(id)
 }
 
-pub fn extract_definition() -> horsies::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
+pub fn extract_definition() -> perennial::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
     isolated::Extract::definition()
 }
 
-pub fn clean_definition() -> horsies::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
+pub fn clean_definition() -> perennial::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
     isolated::Clean::definition()
 }
 
-pub fn normalize_task_definition() -> horsies::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
+pub fn normalize_task_definition() -> perennial::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
     isolated::NormalizeTask::definition()
 }
 
-pub fn load_step_definition() -> horsies::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
+pub fn load_step_definition() -> perennial::DefinitionRef<TaskRunRef<Label, Done, NoError>> {
     isolated::LoadStep::definition()
 }
 
-pub fn publish_definition() -> horsies::DefinitionRef<TaskRunRef<Label, Published, NoError>> {
+pub fn publish_definition() -> perennial::DefinitionRef<TaskRunRef<Label, Published, NoError>> {
     isolated::Publish::definition()
 }
 
-pub fn transform_definition() -> horsies::DefinitionRef<TransformRef> {
+pub fn transform_definition() -> perennial::DefinitionRef<TransformRef> {
     isolated::TransformGraph::definition()
 }
 
-pub fn normalize_definition() -> horsies::DefinitionRef<NormalizeRef> {
+pub fn normalize_definition() -> perennial::DefinitionRef<NormalizeRef> {
     isolated::NormalizeGraph::definition()
 }
 
-pub fn load_definition() -> horsies::DefinitionRef<LoadRef> {
+pub fn load_definition() -> perennial::DefinitionRef<LoadRef> {
     isolated::LoadDurable::definition()
 }

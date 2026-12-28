@@ -16,7 +16,7 @@ use super::{database_name_prefix, is_valid_prefix, DATABASE_PREFIX_VARIABLE};
 
 /// The variable that the spawner sets in the process that it starts: the
 /// path of the module that the process runs.
-const OWN_PROCESS_VARIABLE: &str = "HORSIES_TEST_OWN_PROCESS_MODULE";
+const OWN_PROCESS_VARIABLE: &str = "PERENNIAL_TEST_OWN_PROCESS_MODULE";
 
 /// The most test threads of a process of its own.
 ///

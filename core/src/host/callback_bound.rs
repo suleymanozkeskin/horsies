@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 
 /// The longest that a core thread waits for one host callback. It is above the
 /// sum of the two waits of the loop watch of a child (5 s and 5 s), so in a
@@ -41,8 +41,8 @@ pub enum HostCallbackTimedOut {
 
 impl HostCallbackTimedOut {
     /// The defect of a wait past the bound. Pure.
-    pub fn defect(self) -> HorsiesDefect {
-        HorsiesDefect {
+    pub fn defect(self) -> PerennialDefect {
+        PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::HostCallback),
             cause: DefectCause::HostCallbackTimedOut,
         }

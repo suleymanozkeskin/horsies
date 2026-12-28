@@ -10,14 +10,14 @@
 //!   stderr ([`json_line`]), with the keys and the value forms of the lines
 //!   of the Rust client, and the name of the Python logger as `logger`.
 //!   Python `logging` gets no core record, so its handlers, formatters and
-//!   filters do not apply to them. The effective level of each `horsies.*`
+//!   filters do not apply to them. The effective level of each `perennial.*`
 //!   logger still decides which records are written.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
-use horsies_core::client::LogFormat;
-use horsies_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
+use perennial_core::client::LogFormat;
+use perennial_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
 
 use super::{CoreLogRecord, RecordLevel};
 
@@ -106,7 +106,7 @@ pub fn stderr_line(output: RecordOutput, record: &CoreLogRecord) -> String {
 /// The stderr text of a record that cannot enter the channel, with the text
 /// `counts` of the lost records, with no newline: for Python `logging`, one
 /// line with the counts after the record; for JSON lines, the line of the
-/// record and the line of a WARNING record of `horsies.bridge` with the
+/// record and the line of a WARNING record of `perennial.bridge` with the
 /// counts. Pure but for the clock, the thread name and the process id.
 pub fn spill_text(output: RecordOutput, record: &CoreLogRecord, counts: String) -> String {
     match output {
@@ -123,8 +123,8 @@ pub fn spill_text(output: RecordOutput, record: &CoreLogRecord, counts: String) 
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use horsies_core::telemetry::logs::JSON_KEYS;
-    use horsies_core::text_forms::{TaskRunIdText, WorkerIdText};
+    use perennial_core::telemetry::logs::JSON_KEYS;
+    use perennial_core::text_forms::{TaskRunIdText, WorkerIdText};
     use uuid::Uuid;
 
     use super::*;
@@ -135,7 +135,7 @@ mod tests {
         Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002)
     }
 
-    /// An INFO record of `horsies.worker` with `fields`, at a fixed time.
+    /// An INFO record of `perennial.worker` with `fields`, at a fixed time.
     fn record_with(fields: Vec<RecordField>) -> CoreLogRecord {
         let mut record = CoreLogRecord::bridge(RecordLevel::Info, "attempt ended".to_owned());
         record.logger = LoggerName::Worker;
@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(keys, JSON_KEYS);
         assert_eq!(value["ts"], "2026-11-25T12:00:00.123456+00:00");
         assert_eq!(value["level"], "INFO");
-        assert_eq!(value["logger"], "horsies.worker");
+        assert_eq!(value["logger"], "perennial.worker");
         assert_eq!(value["message"], "attempt ended");
         assert_eq!(value["process"], 4242);
         assert_eq!(
@@ -225,7 +225,7 @@ mod tests {
         }]);
         assert_eq!(
             stderr_line(RecordOutput::PythonLogging, &record),
-            "horsies.worker Info attempt ended bound=10"
+            "perennial.worker Info attempt ended bound=10"
         );
         let value = json_of(&stderr_line(RecordOutput::JsonLines, &record));
         assert_eq!(value["message"], "attempt ended");
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn a_json_spill_is_the_line_of_the_record_then_the_line_of_the_counts() {
         let record = record_with(Vec::new());
-        let counts = "horsies log channel full or closed; dropped DEBUG/INFO records: 2, \
+        let counts = "Perennial log channel full or closed; dropped DEBUG/INFO records: 2, \
                       WARNING/ERROR records written to stderr: 1"
             .to_owned();
         let text = spill_text(RecordOutput::JsonLines, &record, counts.clone());
@@ -242,11 +242,11 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert_eq!(lines[0]["message"], "attempt ended");
         assert_eq!(lines[1]["level"], "WARNING");
-        assert_eq!(lines[1]["logger"], "horsies.bridge");
+        assert_eq!(lines[1]["logger"], "perennial.bridge");
         assert_eq!(lines[1]["message"], counts.as_str());
         assert_eq!(
             spill_text(RecordOutput::PythonLogging, &record, counts.clone()),
-            format!("horsies.worker Info attempt ended ({counts})")
+            format!("perennial.worker Info attempt ended ({counts})")
         );
     }
 }

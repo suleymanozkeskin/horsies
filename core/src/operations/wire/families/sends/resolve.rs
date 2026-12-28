@@ -49,7 +49,7 @@ use crate::workflow_engine::start::PrepareWorkflowStartConfig;
 /// The class of a period retention of a family.
 pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_period_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2 AND period_days = $3",
     &[
         ParameterType::Int2,
@@ -61,7 +61,7 @@ pub(crate) static PERIOD_CLASS: TypedStatement = TypedStatement::new(
 /// The forever class of a family.
 pub(crate) static FOREVER_CLASS: TypedStatement = TypedStatement::new(
     "wire_retention_forever_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 AND kind = $2",
     &[ParameterType::Int2, ParameterType::Int2],
 );
@@ -165,9 +165,9 @@ pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
     "wire_task_send_defaults",
     "SELECT t.options_id, q.priority AS queue_priority, o.options AS task_options, \
             t.retention_class_id AS retention_class_id \
-     FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = t.queue_id \
+     FROM perennial.perennial_task_names t \
+     JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
+     LEFT JOIN perennial.perennial_queues q ON q.queue_id = t.queue_id \
      WHERE t.name = $1",
     &[ParameterType::Text],
 );
@@ -176,8 +176,8 @@ pub(crate) static TASK_DEFAULTS: TypedStatement = TypedStatement::new(
 pub(crate) static WORKFLOW_DEFAULT_RETENTION: TypedStatement = TypedStatement::new(
     "wire_workflow_default_retention",
     "SELECT v.retention_class_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
      WHERE w.name = $1 AND v.version = $2",
     &[ParameterType::Text, ParameterType::Int2],
 );
@@ -185,12 +185,12 @@ pub(crate) static WORKFLOW_DEFAULT_RETENTION: TypedStatement = TypedStatement::n
 /// The priority of the queue that is registered under a name.
 pub(crate) static QUEUE_PRIORITY: TypedStatement = TypedStatement::new(
     "wire_queue_priority",
-    "SELECT priority FROM horsies.horsies_queues WHERE name = $1",
+    "SELECT priority FROM perennial.perennial_queues WHERE name = $1",
     &[ParameterType::Text],
 );
 
 /// The registered default retention class of `task_name`. The schema
-/// (`horsies_task_names_shape_by_kind`) requires a class for every queued
+/// (`perennial_task_names_shape_by_kind`) requires a class for every queued
 /// task, so `None` is a broken storage invariant.
 pub(crate) fn task_default_retention_class_id(
     task_name: &str,
@@ -211,7 +211,7 @@ pub(crate) fn task_default_retention_class_id(
 }
 
 /// The registered default retention class of workflow `workflow_name` version
-/// `version`. The schema (`horsies_workflow_versions.retention_class_id`) is
+/// `version`. The schema (`perennial_workflow_versions.retention_class_id`) is
 /// `NOT NULL`. The pool remembers what the read gave.
 ///
 /// Errors: `DeployError(WORKFLOW_VERSION_NOT_REGISTERED)` when the version is
@@ -516,7 +516,7 @@ pub(crate) async fn task_rerun_source(
 /// The workflow class of the lowest id.
 pub(crate) static FIRST_WORKFLOW_CLASS: TypedStatement = TypedStatement::new(
     "wire_first_workflow_class",
-    "SELECT retention_class_id FROM horsies.horsies_retention_classes \
+    "SELECT retention_class_id FROM perennial.perennial_retention_classes \
      WHERE family = $1 ORDER BY retention_class_id LIMIT 1",
     &[ParameterType::Int2],
 );
@@ -672,13 +672,13 @@ pub(crate) enum IdSource {
     /// The wall clock: an id that the call does not name is minted by the
     /// prepare step.
     Wall,
-    /// The database clock: ids are minted at `horsies_now()`, in
+    /// The database clock: ids are minted at `perennial_now()`, in
     /// milliseconds since the epoch.
     DatabaseNow { millis: i64 },
 }
 
 /// The source of the run ids of the client of `context`. A client on the
-/// database clock reads `horsies_now()` once.
+/// database clock reads `perennial_now()` once.
 ///
 /// Errors: the failure of the read of the clock.
 pub(crate) async fn id_source(

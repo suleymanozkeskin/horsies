@@ -60,7 +60,7 @@ const MORE_STRIPES_PER_STATEMENT: usize = 64;
 pub(super) static LOCK_LIVE_WORKER_FOR_SHARE: TypedStatement = TypedStatement::new(
     "claims_lock_live_worker_for_share",
     "SELECT worker_id \
-     FROM horsies.horsies_workers \
+     FROM perennial.perennial_workers \
      WHERE worker_id = $1 \
        AND dead_at IS NULL \
        AND stopped_at IS NULL \
@@ -76,19 +76,19 @@ static LOCK_PERMIT_POOLS_WITH_FIRST_STRIPE: TypedStatement = TypedStatement::new
     "SELECT p.pool_id, p.kind, p.queue_id, s.stripe, s.free, \
             ( \
                 SELECT coalesce(sum(every.free), 0) \
-                FROM horsies.horsies_queue_permit_stripes every \
+                FROM perennial.perennial_queue_permit_stripes every \
                 WHERE every.pool_id = p.pool_id AND every.free > 0 \
             )::int8 AS free_in_pool \
      FROM ( \
          SELECT pool_id, kind, queue_id \
-         FROM horsies.horsies_queue_permit_pools \
+         FROM perennial.perennial_queue_permit_pools \
          WHERE kind = 2 \
             OR (kind = 1 AND queue_id = ANY($1::int2[])) \
          ORDER BY pool_id \
      ) p \
      LEFT JOIN LATERAL ( \
          SELECT stripe, free \
-         FROM horsies.horsies_queue_permit_stripes \
+         FROM perennial.perennial_queue_permit_stripes \
          WHERE pool_id = p.pool_id \
            AND free > 0 \
          ORDER BY stripe \
@@ -102,7 +102,7 @@ static LOCK_PERMIT_POOLS_WITH_FIRST_STRIPE: TypedStatement = TypedStatement::new
 static LOCK_MORE_FREE_STRIPES: TypedStatement = TypedStatement::new(
     "claims_lock_more_free_stripes",
     "SELECT stripe, free \
-     FROM horsies.horsies_queue_permit_stripes \
+     FROM perennial.perennial_queue_permit_stripes \
      WHERE pool_id = $1 \
        AND stripe > $2 \
        AND free > 0 \
@@ -1252,11 +1252,11 @@ impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
 /// Claims up to `request.limit` due waiting attempts for `request.worker_id`.
 ///
 /// Enforces:
-/// - the live worker (`horsies_workers ... dead_at IS NULL AND stopped_at IS NULL FOR SHARE`),
+/// - the live worker (`perennial_workers ... dead_at IS NULL AND stopped_at IS NULL FOR SHARE`),
 ///   locked inside the take statement before any queue row
-/// - queue pauses (`horsies_queue_pauses`)
-/// - queue and cluster permit stripes (`horsies_queue_permit_pools` /
-///   `horsies_queue_permit_stripes`), locked with `SKIP LOCKED`
+/// - queue pauses (`perennial_queue_pauses`)
+/// - queue and cluster permit stripes (`perennial_queue_permit_pools` /
+///   `perennial_queue_permit_stripes`), locked with `SKIP LOCKED`
 /// - skipped task names (`NOT coalesce(e.task_name_id = ANY($skipped), false)`)
 /// - the task runs that the worker holds (`e.task_run_id <> ALL($held)`)
 /// - route priority ordering `(queue_priority, priority, due_at, task_run_id)`
@@ -1286,22 +1286,22 @@ static HAS_DUE_UNCLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
         "SELECT EXISTS ( \
          SELECT 1 \
          FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          AND EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_attempt_queue e \
+             FROM perennial.perennial_attempt_queue e \
              WHERE e.route_id = r.route_id \
                AND e.priority = rp.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
-               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND e.due_at <= perennial.perennial_now() \
+               AND (e.deadline IS NULL OR e.deadline > perennial.perennial_now()) \
                AND NOT coalesce(e.task_name_id = ANY($3::int4[]), false) \
              ",
         not_held_by_worker!("4"),
@@ -1355,21 +1355,21 @@ static HAS_DUE_UNCLAIMED_WAKE_UP: TypedStatement = TypedStatement::new(
     "SELECT EXISTS ( \
          SELECT 1 \
          FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
-         JOIN horsies.horsies_route_priorities rp \
+         JOIN perennial.perennial_route_priorities rp \
            ON rp.route_id = r.route_id \
          WHERE NOT EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
+             FROM perennial.perennial_queue_pauses qp \
              WHERE qp.queue_id = r.queue_id \
          ) \
          AND EXISTS ( \
              SELECT 1 \
-             FROM horsies.horsies_wake_up_queue e \
+             FROM perennial.perennial_wake_up_queue e \
              WHERE e.route_id = r.route_id \
                AND e.priority = rp.priority \
                AND e.claimed_at IS NULL \
                AND e.parked_at IS NULL \
-               AND e.due_at <= horsies.horsies_now() \
+               AND e.due_at <= perennial.perennial_now() \
                AND e.workflow_run_id <> ALL($3::uuid[]) \
          ) \
      ) AS has_due",

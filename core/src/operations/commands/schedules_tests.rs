@@ -32,7 +32,7 @@ use crate::catalog::{DeployCode, InvalidCallCode, RetryCondition, TransientCode}
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::operations::{CallName, CallSite, CoreOperation, LostReplyRepair, StatementAccess};
 use crate::refusal::{
-    CallField, Failure, HorsiesDefect, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId,
+    CallField, Failure, PerennialDefect, RefusalCode, RefusalKind, RefusalOf, RegisteredName, RunId,
 };
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -472,7 +472,9 @@ fn site() -> CallSite {
 fn kind_of(failure: Failure) -> RefusalKind {
     match failure {
         Failure::Refused { kind, .. } => kind,
-        Failure::Defect(HorsiesDefect { cause, .. }) => panic!("expected a refusal, met {cause:?}"),
+        Failure::Defect(PerennialDefect { cause, .. }) => {
+            panic!("expected a refusal, met {cause:?}")
+        }
     }
 }
 

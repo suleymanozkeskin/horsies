@@ -50,7 +50,7 @@ use crate::workflow_engine::signals::{
 
 static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
     "workflow_command_delete_current_quarantine",
-    "DELETE FROM horsies.horsies_workflow_run_quarantines \
+    "DELETE FROM perennial.perennial_workflow_run_quarantines \
      WHERE quarantine_reason = $1 AND workflow_version_id = $2 AND quarantined_at = $3 \
        AND workflow_run_id = $4 \
      RETURNING workflow_run_id",
@@ -64,11 +64,11 @@ static DELETE_CURRENT_QUARANTINE: TypedStatement = TypedStatement::new(
 
 static NOTICE_STATE_CHANGE: TypedStatement = TypedStatement::new(
     "workflow_command_notice_state_change",
-    "INSERT INTO horsies.horsies_run_change_notices ( \
+    "INSERT INTO perennial.perennial_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
      SELECT DISTINCT w.target_id, $2, 0, 2::smallint, 2::smallint \
-     FROM horsies.horsies_run_change_waiters w \
+     FROM perennial.perennial_run_change_waiters w \
      WHERE w.target_id = $1 AND w.target_kind = 2 AND w.fact_kind = 2 \
      ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
     &[ParameterType::Uuid, ParameterType::Timestamptz],
@@ -76,17 +76,17 @@ static NOTICE_STATE_CHANGE: TypedStatement = TypedStatement::new(
 
 static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     "workflow_command_owe_run_change",
-    "SELECT horsies.horsies_owe_run_change($1)",
+    "SELECT perennial.perennial_owe_run_change($1)",
     &[ParameterType::Uuid],
 );
 
 static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
     "workflow_command_insert_inbox_command",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
      ) VALUES ( \
-         $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
+         $1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, NULL, NULL, \
          4::smallint, NULL, $2, NULL, $3 \
      )",
     &[
@@ -98,13 +98,13 @@ static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
 
 static READ_WAKE_UP_ENTRY_STATE: TypedStatement = TypedStatement::new(
     "workflow_command_read_wake_up_entry_state",
-    "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+    "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static LOCK_LIMIT_KEY: TypedStatement = TypedStatement::new(
     "workflow_command_lock_limit_key",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key($2, $3))",
+    "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key($2, $3))",
     &[
         ParameterType::Int4,
         ParameterType::Int4,
@@ -114,13 +114,13 @@ static LOCK_LIMIT_KEY: TypedStatement = TypedStatement::new(
 
 static LOCK_WAKE_UP_ENTRY: TypedStatement = TypedStatement::new(
     "workflow_command_lock_wake_up_entry",
-    "SELECT state, route_id FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
+    "SELECT state, route_id FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1 FOR UPDATE",
     &[ParameterType::Uuid],
 );
 
 static REMOVE_LIMIT_WAITER: TypedStatement = TypedStatement::new(
     "workflow_command_remove_limit_waiter",
-    "SELECT horsies.horsies_run_limit_remove_waiter_locked($1, $2, $3)",
+    "SELECT perennial.perennial_run_limit_remove_waiter_locked($1, $2, $3)",
     &[
         ParameterType::Int4,
         ParameterType::Uuid,
@@ -130,8 +130,8 @@ static REMOVE_LIMIT_WAITER: TypedStatement = TypedStatement::new(
 
 static ENTRY_LEAVES_ITS_LIMIT: TypedStatement = TypedStatement::new(
     "workflow_command_entry_leaves_its_limit",
-    "UPDATE horsies.horsies_wake_up_queue \
-     SET state = 1::smallint, due_at = horsies.horsies_now(), parked_at = NULL, limit_wait_seq = NULL, \
+    "UPDATE perennial.perennial_wake_up_queue \
+     SET state = 1::smallint, due_at = perennial.perennial_now(), parked_at = NULL, limit_wait_seq = NULL, \
          arrives_at = NULL, deadline = NULL \
      WHERE workflow_run_id = $1 AND state IN (6, 7) \
      RETURNING route_id",
@@ -140,7 +140,7 @@ static ENTRY_LEAVES_ITS_LIMIT: TypedStatement = TypedStatement::new(
 
 static OWE_ROUTE_NOTICE: TypedStatement = TypedStatement::new(
     "workflow_command_owe_route_notice",
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || $1::int4, $2::text)",
+    "SELECT perennial.perennial_owe_notice('perennial_route_' || $1::int4, $2::text)",
     &[ParameterType::Int4, ParameterType::Text],
 );
 
@@ -149,7 +149,7 @@ pub(crate) fn first_statement() -> &'static TypedStatement {
     &READ_WAKE_UP_ENTRY_STATE
 }
 
-/// The `horsies_workflow_run_inbox.command` code of a command's follow-up.
+/// The `perennial_workflow_run_inbox.command` code of a command's follow-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InboxCommand {
     Pause,
@@ -308,9 +308,9 @@ async fn read_run_row_for_update(
                 w.wake_up_generation IS NOT NULL AS began, \
                 wv.run_limit_id AS version_run_limit_id, \
                 wv.run_limit_scope AS version_run_limit_scope \
-         FROM horsies.{} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM perennial.{} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2 FOR UPDATE OF w",
         leaves.run
     );
@@ -684,7 +684,7 @@ fn set_list(
     match transition {
         Transition::Pause => (
             "state = $4, pause_reason = $5, \
-             pause_event_seq = nextval('horsies.horsies_workflow_run_event_seq')"
+             pause_event_seq = nextval('perennial.perennial_workflow_run_event_seq')"
                 .to_owned(),
             vec![
                 to,
@@ -900,11 +900,11 @@ fn swap_statement(
         | Transition::EnterEnding { .. }
         | Transition::WidenEndingPolicy
         | Transition::CancelQuarantineWhileEnding { .. } => {
-            "nextval('horsies.horsies_workflow_run_event_seq')"
+            "nextval('perennial.perennial_workflow_run_event_seq')"
         }
     };
     let sql = format!(
-        "UPDATE horsies.{run_leaf} SET {set} WHERE id = $1 AND retention_class_id = $2 AND state = $3\
+        "UPDATE perennial.{run_leaf} SET {set} WHERE id = $1 AND retention_class_id = $2 AND state = $3\
          {quarantine_guard} RETURNING {event_seq} AS event_seq"
     );
     SwapStatement {
@@ -985,16 +985,16 @@ pub(crate) async fn insert_command_event_in(
     });
     let sql = format!(
         "WITH ev AS ( \
-             INSERT INTO horsies.{} ( \
+             INSERT INTO perennial.{} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data, operator_reason \
              ) VALUES ($1, $2, $3, NULL, $4, $5, $6, $7, $8) \
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data, operator_reason \
          ) \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
-                horsies.horsies_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+                perennial.perennial_feed_event(8::smallint, ev.workflow_run_id, NULL::uuid, ev.kind, ev.code, \
                                    ev.seq, ev.at, \
-                                   horsies.horsies_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint), \
+                                   perennial.perennial_feed_workflow_event_data(ev.data, ev.step_seq, $9::smallint), \
                                    ev.operator_reason) \
          FROM ev",
         target.leaves.events

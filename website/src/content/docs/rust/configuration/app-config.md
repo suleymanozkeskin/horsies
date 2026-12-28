@@ -18,7 +18,7 @@ too. See [Definitions](#definitions) and [The Worker](#the-worker).
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, Execution, InvalidConfig, Retention, SharedAsyncProcesses,
     SharedProcessSpec, Task, Worker, WorkflowPolicy,
 };
@@ -39,16 +39,16 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
 - `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
-- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+- Perennial does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
-- `horsies::blocking::Client::create(definitions, config)` is the blocking twin with the same arguments; it has `client.close()` and `client.serve()`.
+- `perennial::blocking::Client::create(definitions, config)` is the blocking twin with the same arguments; it has `client.close()` and `client.serve()`.
 
 ## Definitions
 
 ```rust
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Retention, Task, TaskSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ pub struct ChargeInput {
 
 pub struct ChargeCard;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ChargeCard {
     const NAME: &'static str = "charge_card";
     type Input = ChargeInput;
@@ -83,7 +83,7 @@ pub fn definitions() -> Definitions {
 ```
 
 - Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedules(ScheduleSet::new(name).schedule(schedule))`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database).
+- The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/perennial/tasks/defining-tasks/#one-registry-for-one-database).
 - A definition that another definition uses must be listed. `check` and `create` refuse it otherwise: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `.other_target`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
@@ -102,7 +102,7 @@ A worker has up to three groups of child processes. A task needs the group of it
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     ChildProcessStart, ChildStartFailure, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
@@ -127,7 +127,7 @@ pub fn full_worker() -> Worker {
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode. It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run, see [What Counts Toward the Crash Limit](/horsies/workers/worker-architecture/#what-counts-toward-the-crash-limit)) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit. `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run, see [What Counts Toward the Crash Limit](/perennial/workers/worker-architecture/#what-counts-toward-the-crash-limit)) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit. `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`. A client with no `worker` only sends, reads and commands.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
@@ -143,13 +143,13 @@ build it.
 
 `app.ops().on_notice(handler)` registers a local handler for the events of this worker process. Register it before
 `serve`; a call with no worker, after `serve` started, or as the 33rd handler is a defect. The durable event stream
-is `app.feed()`. See [Event Handlers](/horsies/rust/monitoring/event-handlers/) and [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
+is `app.feed()`. See [Event Handlers](/perennial/rust/monitoring/event-handlers/) and [Monitoring and Operations](/perennial/rust/monitoring/monitoring-queries/).
 
 ### Rules That Only a Rust App Has
 
 - Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
-- The impl of every task, durable function and graph carries `#[horsies::task]` or `#[horsies::workflow]`. `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
-- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `horsies::cli::create_and_run(definitions, config)` for its commands. See [CLI Reference](/horsies/rust/cli/).
+- The impl of every task, durable function and graph carries `#[perennial::task]` or `#[perennial::workflow]`. `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`; its missing item error is E0046 with `TASK_ATTRIBUTE`, which means the attribute is missing.
+- The crate has no command-line tool. The worker is your own binary and calls `app.serve().await`, or `perennial::cli::create_and_run(definitions, config)` for its commands. See [CLI Reference](/perennial/rust/cli/).
 
 ## Queues
 
@@ -160,7 +160,7 @@ name `default`, priority 50, no cap.
 A task names its queue in its spec with `.queue(PAYMENTS)`. `.queue(queue)` on a task call overrides the queue for that
 send; the queue must be declared by a registered task (`QueueNotRegistered` deploy problem). A schedule fires on the
 queue of its target task. A worker serves every queue of its definitions; a paused queue stops new claims while
-running attempts go on. See [Queues](/horsies/concepts/queue-modes/) and [Queues, Limits and Feed](/horsies/rust/monitoring/monitoring-queries/).
+running attempts go on. See [Queues](/perennial/concepts/queue-modes/) and [Queues, Limits and Feed](/perennial/rust/monitoring/monitoring-queries/).
 
 ## Install at Startup
 
@@ -172,7 +172,7 @@ there. A client with no worker installs nothing. On a database with no schema, i
 
 The Rust client has no separate schema-mode switch: a worker installs or validates the schema when it starts, and runs
 DDL only when the schema is missing or needs an update. A client with no worker never writes the schema. The databases of the app are declared with `Config::app_database(..)`,
-and their outbox is installed with `app.ops().install_outbox(name).await`. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/).
+and their outbox is installed with `app.ops().install_outbox(name).await`. See [Send in Your Transaction](/perennial/rust/operations/send-in-your-transaction/).
 
 ## Schedules
 
@@ -180,7 +180,7 @@ and their outbox is installed with `app.ops().install_outbox(name).await`. See [
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Definitions, Schedule, SchedulePattern, ScheduleSet};
+use perennial::{Definitions, Schedule, SchedulePattern, ScheduleSet};
 
 pub fn nightly_ping() -> Schedule {
     let call = ChargeCard::call(ChargeInput { account: "db-1".to_owned(), cents: 0 });
@@ -198,8 +198,8 @@ pub fn schedule_definitions() -> Definitions {
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `start_by` or `deadline`, `priority`, `queue` and `retention` on it are refused. Set `.priority(n)`, `.start_within(duration)` and `.retention(..)` on the `Schedule`.
 - Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
-- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
-- Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+- Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/perennial/rust/scheduling/schedule-config/).
 
 ## Other Config Settings
 
@@ -211,7 +211,7 @@ pub fn schedule_definitions() -> Definitions {
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
 
 ```rust
-use horsies::{CodecContext, CodecFailure, Decoded, ValueCodec};
+use perennial::{CodecContext, CodecFailure, Decoded, ValueCodec};
 
 pub struct PassThroughCodec;
 
@@ -230,7 +230,7 @@ impl ValueCodec for PassThroughCodec {
 
 ```rust
 pub fn definitions_pass_the_check() -> Result<(), String> {
-    match horsies::check(&definitions()) {
+    match perennial::check(&definitions()) {
         Ok(passed) => {
             assert_eq!(passed.definitions, 1);
             assert!(passed.findings.is_empty());
@@ -241,11 +241,11 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 }
 ```
 
-`horsies::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
-check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Each
+`perennial::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
+check inputs and the facts that `#[perennial::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Each
 problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: `ProblemLocation::AtSource(SourceLocation)`
 with `file`, `line` and `column`, or `ProblemLocation::NoSource(cause)`. The `check` command also prints a suggested
-fix (see [CLI Reference](/horsies/rust/cli/#commands)). Static problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
+fix (see [CLI Reference](/perennial/rust/cli/#commands)). Static problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
 `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED` and
 `PANIC_STRATEGY_IS_ABORT`. A clock read in a durable body or a graph builder is a compile error, not a check problem.
 `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
@@ -253,4 +253,4 @@ fix (see [CLI Reference](/horsies/rust/cli/#commands)). Static problem codes inc
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or
 `LiveCheckReport { problems, findings, .. }`. `app.ops().replay_test(max_runs).await` replays the open durable-function runs
 with no side effects and gives `ReplayClean`, `ReplayFoundProblems` or `ReplayIncomplete`. The test runtime is on
-[Testing](/horsies/rust/operations/testing/).
+[Testing](/perennial/rust/operations/testing/).

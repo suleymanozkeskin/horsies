@@ -1,5 +1,5 @@
 {
-  "name": "horsies-fault-worker-ts",
+  "name": "perennial-fault-worker-ts",
   "private": true,
   "type": "module",
   "dependencies": {

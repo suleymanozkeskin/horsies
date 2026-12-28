@@ -30,7 +30,7 @@
 //! In a worker child that writes JSON lines it is also the process-global
 //! default of this extension, so the records of every thread of the child
 //! host reach it; the `tracing` statics of this extension serve only the
-//! horsies core, so it takes no other library's subscriber's place.
+//! Perennial core, so it takes no other library's subscriber's place.
 
 mod forwarder;
 mod levels;
@@ -45,8 +45,8 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
-use horsies_core::process_exit::EXIT_DRAIN_BOUND;
-use horsies_core::telemetry::logs::{FieldForm, IdField};
+use perennial_core::process_exit::EXIT_DRAIN_BOUND;
+use perennial_core::telemetry::logs::{FieldForm, IdField};
 use pyo3::prelude::*;
 
 pub use forwarder::start_forwarder;
@@ -405,7 +405,7 @@ impl LogSink {
     /// counts, in the form of the output of the process.
     fn spill(&self, record: &CoreLogRecord) {
         let counts = format!(
-            "horsies log channel full or closed; dropped DEBUG/INFO records: {}, WARNING/ERROR \
+            "Perennial log channel full or closed; dropped DEBUG/INFO records: {}, WARNING/ERROR \
              records written to stderr: {}",
             self.dropped_low.load(Ordering::Relaxed),
             self.spilled_high.load(Ordering::Relaxed),

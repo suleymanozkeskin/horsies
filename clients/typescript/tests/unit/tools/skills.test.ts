@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { packageFolder } from "../../../horsies/src/tools/files.ts";
+import { packageFolder } from "../../../perennial/src/tools/files.ts";
 import {
   differingPaths,
   installErrorText,
@@ -18,12 +18,12 @@ import {
   readInstalledFiles,
   SKILL_FILE_NAMES,
   type SkillFiles,
-} from "../../../horsies/src/tools/skills.ts";
+} from "../../../perennial/src/tools/skills.ts";
 
 const folders: string[] = [];
 
 function newFolder(): string {
-  const folder = mkdtempSync(join(tmpdir(), "horsies-skills-test-"));
+  const folder = mkdtempSync(join(tmpdir(), "perennial-skills-test-"));
 
   folders.push(folder);
 
@@ -71,10 +71,10 @@ describe("installSkill", () => {
 
     const outcome = installSkill(target, skill, false);
 
-    assert.deepEqual(outcome, { ok: true, value: { kind: "installed", destination: join(target, "horsies"), fileCount: 2 } });
-    assert.deepEqual(readInstalledFiles(join(target, "horsies")), { ok: true, value: skill });
+    assert.deepEqual(outcome, { ok: true, value: { kind: "installed", destination: join(target, "perennial"), fileCount: 2 } });
+    assert.deepEqual(readInstalledFiles(join(target, "perennial")), { ok: true, value: skill });
     assert.ok(outcome.ok);
-    assert.equal(installOutcomeText(outcome.value), `installed 2 files to ${join(target, "horsies")}`);
+    assert.equal(installOutcomeText(outcome.value), `installed 2 files to ${join(target, "perennial")}`);
   });
 
   test("a current copy is left as it is", () => {
@@ -85,14 +85,14 @@ describe("installSkill", () => {
 
     const outcome = installSkill(target, skill, false);
 
-    assert.deepEqual(outcome, { ok: true, value: { kind: "alreadyCurrent", destination: join(target, "horsies") } });
+    assert.deepEqual(outcome, { ok: true, value: { kind: "alreadyCurrent", destination: join(target, "perennial") } });
     assert.ok(outcome.ok);
-    assert.equal(installOutcomeText(outcome.value), `${join(target, "horsies")} is already current`);
+    assert.equal(installOutcomeText(outcome.value), `${join(target, "perennial")} is already current`);
   });
 
   test("a changed copy is refused without --force and replaced with it, with no folder left beside it", () => {
     const target = newFolder();
-    const destination = join(target, "horsies");
+    const destination = join(target, "perennial");
     const skill = files({ "SKILL.md": "skill", "tasks.md": "tasks" });
 
     assert.ok(installSkill(target, skill, false).ok);
@@ -110,7 +110,7 @@ describe("installSkill", () => {
 
     assert.ok(replaced.ok && replaced.value.kind === "installed");
     assert.deepEqual(readInstalledFiles(destination), { ok: true, value: skill });
-    assert.deepEqual(readdirSync(target), ["horsies"]);
+    assert.deepEqual(readdirSync(target), ["perennial"]);
   });
 
   test("a target that is a file, and a skill folder that is a file, are refused", () => {
@@ -128,10 +128,10 @@ describe("installSkill", () => {
     const inner = join(parent, "other");
 
     mkdirSync(inner);
-    writeFileSync(join(inner, "horsies"), "a file");
+    writeFileSync(join(inner, "perennial"), "a file");
     assert.deepEqual(installSkill(inner, files({ "SKILL.md": "s" }), true), {
       ok: false,
-      error: { kind: "targetNotDirectory", path: join(inner, "horsies") },
+      error: { kind: "targetNotDirectory", path: join(inner, "perennial") },
     });
   });
 
@@ -181,7 +181,7 @@ describe("installErrorText", () => {
   test("each failure text says what is at the destination and names a staging folder that is left", () => {
     const text = installErrorText({
       kind: "ioFailed",
-      path: "/t/horsies",
+      path: "/t/perennial",
       operation: "install",
       cause: { code: "ENOSPC", message: "disk full" },
       destination: { kind: "oldCopyAtBackup", backup: "/t/.old" },
@@ -190,7 +190,7 @@ describe("installErrorText", () => {
 
     assert.equal(
       text,
-      "install failed for /t/horsies: disk full. The destination has no copy. The old copy is at /t/.old. Move it back by hand. " +
+      "install failed for /t/perennial: disk full. The destination has no copy. The old copy is at /t/.old. Move it back by hand. " +
         "A staging folder is left at /t/.stage. Remove it by hand.",
     );
 

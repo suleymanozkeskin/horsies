@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -43,13 +43,13 @@ function isOperatorCancel(outcome: unknown): boolean {
   );
 }
 
-async function waitCancelled(app: H.Horsies, run: invariants.AnyTaskRunRef, subject: string): Promise<void> {
+async function waitCancelled(app: H.Perennial, run: invariants.AnyTaskRunRef, subject: string): Promise<void> {
   await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
   await helpersK.checkTaskEndReads(app, run, "CANCELLED", isOperatorCancel, { subject });
 }
 
 async function checkOneCancelledAttempt(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   subject: string,
 ): Promise<void> {
@@ -75,7 +75,7 @@ async function checkOneCancelledAttempt(
   }
 }
 
-async function waitHookRun(app: H.Horsies, root: invariants.AnyWorkflowRunRef): Promise<H.TaskRunId> {
+async function waitHookRun(app: H.Perennial, root: invariants.AnyWorkflowRunRef): Promise<H.TaskRunId> {
   const found = await harness.waitUntil(
     async () => {
       const hooks = await app.endHooks(root);
@@ -376,7 +376,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
     });
   }, 180_000);
 
-  test("ctl_04_an_abandoned_shared_async_body_cannot_change_horsies_state_with_later_writes", async () => {
+  test("ctl_04_an_abandoned_shared_async_body_cannot_change_perennial_state_with_later_writes", async () => {
     await harness.withScenario("ctl04_abandoned_writes", async ({ url, workers }) => {
       const mode: Mode = "shared_async";
       const prog = program(mode);

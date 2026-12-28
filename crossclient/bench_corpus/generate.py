@@ -10,7 +10,7 @@ Writes canonical compact UTF-8 JSON bytes (`separators=(',', ':')`,
 - `event_batch` (mixed 4-variant record union)
 - `flat_records` (plain-JSON floor: 4-field flat records)
 
-Also writes `schemas.json` containing the canonical `horsies-core`
+Also writes `schemas.json` containing the canonical `perennial-core`
 `TypePlanDesc` JSON for every dataset.
 """
 
@@ -388,7 +388,7 @@ def generate_flat_records(count: int) -> bytes:
 
 
 def build_core_schemas() -> dict[str, object]:
-    """Canonical `horsies-core` `TypePlanDesc` JSON for all corpus datasets."""
+    """Canonical `perennial-core` `TypePlanDesc` JSON for all corpus datasets."""
     return {
         'order_batch': {
             'root': 0,

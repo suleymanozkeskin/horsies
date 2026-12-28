@@ -148,8 +148,8 @@ impl EndFacts {
                 .query_one(
                     "SELECT w.ended_how, r.wake_up_crash_count, r.wake_up_suspect_count, \
                             r.wake_up_placement \
-                     FROM horsies.horsies_workflow_runs r \
-                     JOIN horsies.horsies_workflow_run_wake_ups w ON w.workflow_run_id = r.id \
+                     FROM perennial.perennial_workflow_runs r \
+                     JOIN perennial.perennial_workflow_run_wake_ups w ON w.workflow_run_id = r.id \
                      WHERE r.id = $1",
                     &[&run],
                 )
@@ -222,8 +222,8 @@ async fn delay_after(h: &GraphTestHarness, decision: &WakeUpBodyDecision) -> Tim
         h.db.client()
             .query_one(
                 "SELECT w.ended_at, e.due_at \
-                 FROM horsies.horsies_workflow_run_wake_ups w \
-                 JOIN horsies.horsies_wake_up_queue e USING (workflow_run_id) \
+                 FROM perennial.perennial_workflow_run_wake_ups w \
+                 JOIN perennial.perennial_wake_up_queue e USING (workflow_run_id) \
                  WHERE w.workflow_run_id = $1 AND w.wake_up_generation = $2 AND e.state = 1",
                 &[&begun.workflow_run_id, &begun.claim_generation],
             )
@@ -239,7 +239,7 @@ async fn make_due_now(h: &GraphTestHarness, run: Uuid) {
     let moved =
         h.db.client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+                "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() \
                  WHERE workflow_run_id = $1 AND state = 1",
                 &[&run],
             )
@@ -272,7 +272,7 @@ async fn a_run_waits_longer_after_each_database_failure_in_a_row_and_is_never_qu
         h.db.client()
             .query_one(
                 "SELECT state, wake_up_crash_count, wake_up_placement \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -301,7 +301,7 @@ async fn each_end_of_a_stopped_engine_grows_the_same_delay_and_two_of_them_count
             h.db.client()
                 .query_one(
                     "SELECT state, wake_up_crash_count, wake_up_placement \
-                     FROM horsies.horsies_workflow_runs WHERE id = $1",
+                     FROM perennial.perennial_workflow_runs WHERE id = $1",
                     &[&run],
                 )
                 .await
@@ -344,7 +344,7 @@ async fn a_refused_end_waits_the_longest_delay_each_time_and_counts() {
         h.db.client()
             .query_one(
                 "SELECT state, wake_up_crash_count, wake_up_placement \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -392,8 +392,8 @@ async fn a_delay_after_a_database_failure_does_not_pass_the_deadline_of_the_run(
     let row =
         h.db.client()
             .query_one(
-                "UPDATE horsies.horsies_workflow_runs \
-                 SET deadline = horsies.horsies_clock_timestamp() + interval '8 seconds' \
+                "UPDATE perennial.perennial_workflow_runs \
+                 SET deadline = perennial.perennial_clock_timestamp() + interval '8 seconds' \
                  WHERE id = $1 RETURNING deadline",
                 &[&run],
             )
@@ -410,7 +410,7 @@ async fn a_delay_after_a_database_failure_does_not_pass_the_deadline_of_the_run(
     let due_at: DateTime<Utc> =
         h.db.client()
             .query_one(
-                "SELECT due_at FROM horsies.horsies_wake_up_queue \
+                "SELECT due_at FROM perennial.perennial_wake_up_queue \
                  WHERE workflow_run_id = $1 AND state = 1",
                 &[&run],
             )
@@ -432,7 +432,7 @@ async fn a_time_limit_inside_a_database_call_keeps_the_code_of_the_time_limit() 
     let run = begun.workflow_run_id;
 
     let reported = reported_end(&h, &begun, NEAR_LIMIT, |turn| async move {
-        let _call = turn.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _call = turn.phase.enter(WakeUpPhase::PerennialDbCall);
         turn.cancel.cancelled().await;
         DATABASE_CALL_FAILED
     })

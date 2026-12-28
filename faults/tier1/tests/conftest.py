@@ -17,7 +17,7 @@ from typing import Any, Final
 import pytest
 import pytest_asyncio
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import (
@@ -400,7 +400,7 @@ class FaultEnv:
         last_err: object = None
         while time.monotonic() < deadline:
             sent = await instance.app.send(instance.fault_healthcheck, {})
-            if not isinstance(sent, horsies.Sent):
+            if not isinstance(sent, perennial.Sent):
                 last_err = sent
                 await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
@@ -413,7 +413,7 @@ class FaultEnv:
                 run,
                 max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
             )
-            if isinstance(read, horsies.Completed):
+            if isinstance(read, perennial.Completed):
                 from faults.tier1.harness.public_api import db_uuid_of
 
                 return db_uuid_of(run)
@@ -892,8 +892,8 @@ async def fault_env() -> AsyncGenerator[FaultEnv, None]:
     toxiproxy.ensure_proxy('worker-session-pg', listen='0.0.0.0:15434', upstream='postgres:5432')
     toxiproxy.ensure_proxy('web-pg', listen='0.0.0.0:15435', upstream='postgres:5432')
 
-    check_report = horsies.check(instance.definitions)
-    assert isinstance(check_report, horsies.Ok), f'App failed static check: {check_report}'
+    check_report = perennial.check(instance.definitions)
+    assert isinstance(check_report, perennial.Ok), f'App failed static check: {check_report}'
     ensure_external_tables(direct_db_url)
 
     env = FaultEnv(

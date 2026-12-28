@@ -10,10 +10,10 @@ from typing import NotRequired, TypedDict, cast
 import pydantic
 import pytest
 
-import horsies
-from horsies.core.codec_failures import MemberNotInType, NoUnionBranch
-from horsies.core.declared_members import encode_as_declared
-from horsies.core.wire_sends import build_send_task_call
+import perennial
+from perennial.core.codec_failures import MemberNotInType, NoUnionBranch
+from perennial.core.declared_members import encode_as_declared
+from perennial.core.wire_sends import build_send_task_call
 
 
 class Ticket(TypedDict):
@@ -46,7 +46,7 @@ class BookingModel(pydantic.BaseModel):
 )
 def test_the_first_key_that_the_type_does_not_name_is_found_with_its_place(value: object, declared: object, path: str) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
     refused = encode_as_declared(value, declared)
-    assert refused == horsies.Err(MemberNotInType(path)), refused
+    assert refused == perennial.Err(MemberNotInType(path)), refused
 
 
 @pytest.mark.parametrize(
@@ -59,35 +59,35 @@ def test_the_first_key_that_the_type_does_not_name_is_found_with_its_place(value
     ],
 )
 def test_a_value_that_the_type_names_completely_has_no_undeclared_key(value: object, declared: object) -> None:  # SAFETY: the parametrized cases give a user value of any type and the declared type expression
-    assert isinstance(encode_as_declared(value, declared), horsies.Ok)
+    assert isinstance(encode_as_declared(value, declared), perennial.Ok)
 
 
 def test_a_union_of_two_typed_dicts_accepts_a_value_that_one_of_them_names_completely() -> None:
     class Other(TypedDict):
         x: int
 
-    assert isinstance(encode_as_declared({'x': 1}, Ticket | Other), horsies.Ok)
+    assert isinstance(encode_as_declared({'x': 1}, Ticket | Other), perennial.Ok)
     refused = encode_as_declared({'seat': 1, 'y': 1}, Ticket | Other)
-    assert isinstance(refused, horsies.Err) and isinstance(refused.error, NoUnionBranch), refused
+    assert isinstance(refused, perennial.Err) and isinstance(refused.error, NoUnionBranch), refused
     assert '[entry 1]: the member is not named by its type' in refused.error.message
 
 
 def test_a_send_builder_refuses_a_typed_dict_key_that_the_task_input_type_does_not_name() -> None:
-    @horsies.task(
+    @perennial.task(
         'declared_members_task',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=datetime.timedelta(seconds=10),
         cancel_grace=datetime.timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(1),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(1),
     )
-    async def take(attempt: horsies.AsyncAttempt, ticket: Ticket) -> horsies.TaskResult[int]:
+    async def take(attempt: perennial.AsyncAttempt, ticket: Ticket) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(ticket['seat'])
+        return perennial.Ok(ticket['seat'])
 
     refused = build_send_task_call(
         take, {'seat': 1, 'x': 2}, key=None, start_by=None, delay=None, priority=None, retention=None, queue=None
     )
-    assert isinstance(refused, horsies.InvalidCall)
-    assert refused.code is horsies.InvalidCallCode.INPUT_REFUSED
+    assert isinstance(refused, perennial.InvalidCall)
+    assert refused.code is perennial.InvalidCallCode.INPUT_REFUSED
     assert '[entry 1]: the member is not named by its type' in refused.detail

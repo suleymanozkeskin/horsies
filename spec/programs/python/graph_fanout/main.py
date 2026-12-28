@@ -3,8 +3,8 @@
 import asyncio
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Cancelled,
     Completed,
     DeadlinePassed,
@@ -22,7 +22,7 @@ from horsies import (
     StillOpen,
     BuiltInFailure,
 )
-from horsies.sets import RepeatStartOutcome, StartOutcome
+from perennial.sets import RepeatStartOutcome, StartOutcome
 
 from .app import build_caller_app
 from .domain import BatchInput, BatchSummary
@@ -48,7 +48,7 @@ def run_of_start(outcome: StartOutcome[BatchRun] | RepeatStartOutcome[BatchRun],
             raise SystemExit(f"{step} reply lost ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
 
-async def start_batch(app: AsyncHorsies, batch: BatchInput) -> BatchRun:
+async def start_batch(app: AsyncPerennial, batch: BatchInput) -> BatchRun:
     """Starts the batch. A lost reply of a start with no key is repaired once with `repeat`: the same run id."""
     first = await app.start(process_batch, batch)
     match first:
@@ -58,7 +58,7 @@ async def start_batch(app: AsyncHorsies, batch: BatchInput) -> BatchRun:
             return run_of_start(first, "start")
 
 
-async def run_batch(app: AsyncHorsies, batch: BatchInput) -> None:
+async def run_batch(app: AsyncPerennial, batch: BatchInput) -> None:
     run = await start_batch(app, batch)
     match await app.wait(run, max_wait=WAIT_LIMIT):
         case Completed(summary):
@@ -89,7 +89,7 @@ async def main() -> None:
             async with app:
                 await run_batch(app, batch)
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 if __name__ == "__main__":

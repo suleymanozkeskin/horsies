@@ -39,7 +39,7 @@ A claimed run whose body has not begun can go back:
 
 A worker reads the stored record of a claimed run before its attempt begins: the row of the run, its options, its input, and the rows of its earlier attempts. When a part of the record is broken, for example after damage to the database, no attempt can begin.
 
-- The run goes back to `WAITING` for 5 seconds, and horsies counts the failed begin. A release for another cause does not count.
+- The run goes back to `WAITING` for 5 seconds, and Perennial counts the failed begin. A release for another cause does not count.
 - When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_RECORD_UNREADABLE`. The message names the broken part. The end names no attempt when the record fails at claim or begin; if the child process finds stored options unusable after an attempt begins, that attempt fails with `TASK_RUN_RECORD_UNREADABLE` before task code runs.
 - A step of a workflow run ends the same way, and its workflow run goes on by its own rules.
 - A value codec that fails is another case, because its key service can come back. The run goes back to `WAITING` with no count, until the codec works or the deadline passes.
@@ -47,10 +47,10 @@ A worker reads the stored record of a claimed run before its attempt begins: the
 
 ### A Run Whose Begin The Database Refuses
 
-The database can refuse the begin of a claimed run with an SQLSTATE that a value of its row gives: class `22`, `23502` or `23514`. A trigger on a table of horsies can refuse many runs with the same codes. So horsies counts the refusal only when the same claim pass also began another run. That begin shows that the cause belongs to the refused run.
+The database can refuse the begin of a claimed run with an SQLSTATE that a value of its row gives: class `22`, `23502` or `23514`. A trigger on a table of Perennial can refuse many runs with the same codes. So Perennial counts the refusal only when the same claim pass also began another run. That begin shows that the cause belongs to the refused run.
 
 - A counted run goes back to `WAITING` for 5 seconds. When the count reaches the maximum of attempts of the run, the run ends `FAILED` with `TASK_RUN_BEGIN_REFUSED`. The message names the SQLSTATE and the text of the server. The end names no attempt.
-- When the pass began no other run, nothing is counted, and the run goes back to `WAITING`. The metric `horsies.task.begins.refused` and one log line of the worker for each pass name the SQLSTATE.
+- When the pass began no other run, nothing is counted, and the run goes back to `WAITING`. The metric `perennial.task.begins.refused` and one log line of the worker for each pass name the SQLSTATE.
 - A refused run that is alone in each of its passes comes back until another run begins beside it.
 - A cause that refuses every run of one task ends those runs while runs of other tasks begin in the same passes. Remove the cause first, then rerun them.
 - Every other refusal, for example a missing permission or a lock, is never counted.
@@ -60,7 +60,7 @@ The database can refuse the begin of a claimed run with an SQLSTATE that a value
 | Call | Gives |
 |------|-------|
 | `app.state(run)` | `Found(TaskRunFacts)`: the state, the end kind of an ended run, the queue, the origin, `sent_at`, `due_at`, the start bound `start_by`, the keys, the priority and the place under a run limit. |
-| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a failure with a code of horsies (`BuiltInFailure`), a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
+| `app.wait(run, max_wait=...)` | `Completed(value)`, the declared error itself, `NotCompleted(reason)` for a failure with a code of Perennial (`BuiltInFailure`), a returned failed outcome (`FailedOutcomeReturned`), a cancel or a passed deadline, or `StillOpen(state)`. |
 
 ## Attempts
 
@@ -72,7 +72,7 @@ An attempt is one execution of the body. `attempt.number` counts from 1. A run h
 |----------|-------|
 | `AttemptCompleted` | The body returned `Ok(value)`. |
 | `AttemptFailed` | The body returned a declared error. |
-| `AttemptEndedByHorsies` | horsies ended the attempt with a built-in code (for example `TASK_TIMEOUT`, or the loss of the process that ran the body), or with the deadline cause of the run. |
+| `AttemptEndedByEngine` | Perennial ended the attempt with a built-in code (for example `TASK_TIMEOUT`, or the loss of the process that ran the body), or with the deadline cause of the run. |
 | `AttemptCancelled` | A cancel stopped the running attempt. `cause` names who cancelled it. A cancel never retries. |
 
 An attempt that its worker released at a drain (`AttemptReleasedAtDrain`) has not ended. Its number appears again when a worker claims it again.
@@ -87,7 +87,7 @@ After a failed attempt, the retry policy of the task decides. The default is `Re
 | `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | A constant delay of at least 1 second. |
 | `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, changed by up to `jitter_pct` percent in both directions and never above `max_delay`. |
 
-`on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. `horsies check` refuses a declared error that the task does not declare, and the built-in codes that a retry never names. See [What `on` Can Name](/horsies/tasks/retry-policy/#what-on-can-name).
+`on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. `perennial check` refuses a declared error that the task does not declare, and the built-in codes that a retry never names. See [What `on` Can Name](/perennial/tasks/retry-policy/#what-on-can-name).
 
 The built-in codes of a failure that the library names include `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT` and `TASK_STUCK`. The codes of a lost process are `PROCESS_LOSS_CODES`:
 
@@ -98,7 +98,7 @@ ATTEMPT_LOST_SEAT_DEFECT, ATTEMPT_LOST_SEAT_START_TIMED_OUT, ATTEMPT_LOST_SEAT_S
 NEIGHBOUR_BLOCKED_LOOP, NEIGHBOUR_STUCK
 ```
 
-A process loss retries only when `on` lists the code. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/).
+A process loss retries only when `on` lists the code. The fencing token of an attempt stops a lost attempt from writing after its replacement started. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 ## Example: Retry Until the Third Attempt
 
@@ -108,11 +108,11 @@ A process loss retries only when `on` lists the code. The fencing token of an at
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Err, Execution, Ok, Retry, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Err, Execution, Ok, Retry, TaskResult
 
 
-class FetchFailed(horsies.Error, code="FETCH_FAILED"):
+class FetchFailed(perennial.Error, code="FETCH_FAILED"):
     reason: str
 
 
@@ -125,7 +125,7 @@ class Fetch:
 RETRY_TWICE = Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(FetchFailed,))
 
 
-@horsies.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=15), retry=RETRY_TWICE)
+@perennial.task("fetch", execution=Execution.SHARED, timeout=timedelta(seconds=15), retry=RETRY_TWICE)
 async def fetch(attempt: AsyncAttempt, input: Fetch) -> TaskResult[str, FetchFailed]:
     if attempt.number < input.succeed_on_attempt:
         return Err(FetchFailed(reason=f"attempt {attempt.number} of {input.url} failed"))
@@ -141,7 +141,7 @@ DEFINITIONS = Definitions(tasks=(fetch,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -151,8 +151,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -160,7 +160,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -175,17 +175,17 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Completed, Database, Err, Found, NotCompleted, Ok, Sent
+from perennial import AsyncPerennial, Completed, Database, Err, Found, NotCompleted, Ok, Sent
 
 from tasks import DEFINITIONS, Fetch, FetchFailed, fetch
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         for succeed_on_attempt in (3, 4):
@@ -215,7 +215,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-With a worker running (`horsies worker app:app`):
+With a worker running (`perennial worker app:app`):
 
 ```text
 completed: https://example.test/data fetched on attempt 3
@@ -230,9 +230,9 @@ state: ENDED FAILED
 - A start bound (`start_by`) is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause. A bound for every attempt also stops a retry whose delay would end at or after it: the run then ends as `FAILED`, with the failure of its last attempt.
 - `cancel_grace` is the time that a body has to stop after a cancel, and on an isolated and a shared async seat after the timeout too. The default is 5 seconds. The body reads the request with `attempt.stop_request()` (TypeScript `attempt.stopRequest()`). After the grace, the seat decides:
   - An isolated child is killed. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed after a cancel, and it is killed 5 seconds after its `timeout`. Only an isolated task takes `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
-  - On a shared async seat, Python raises `asyncio.CancelledError` at the current `await`, and Rust drops the future. TypeScript abandons the body, because JavaScript cannot stop a running function: the body runs on, and horsies refuses its later writes.
+  - On a shared async seat, Python raises `asyncio.CancelledError` at the current `await`, and Rust drops the future. TypeScript abandons the body, because JavaScript cannot stop a running function: the body runs on, and Perennial refuses its later writes.
   - A shared thread seat has no grace (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). Its body runs on.
 
 ## Workflow Runs
 
-A graph or a durable function is a workflow run. Its states are `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` and `ENDED`. It ends with the same four end kinds. A task that runs as a step of a workflow run is a task run with its own states. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+A graph or a durable function is a workflow run. Its states are `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` and `ENDED`. It ends with the same four end kinds. A task that runs as a step of a workflow run is a task run with its own states. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).

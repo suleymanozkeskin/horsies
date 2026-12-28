@@ -6,7 +6,7 @@
 //   item of `sendBatch`.
 // - TS2322 "Type 'Once' is not assignable to type 'undefined'": a `key` in the options of `send` (use `sendKeyed`).
 
-import { Duration, Once } from "horsies";
+import { Duration, Once } from "perennial-engine";
 
 import { app, reserveStock, type Order } from "./fixture";
 

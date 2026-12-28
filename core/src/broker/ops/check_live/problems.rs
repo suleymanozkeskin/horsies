@@ -396,10 +396,10 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &cause.to_string(),
             sites.codec(),
         ),
-        LiveFinding::SeparateDatabaseIsHorsiesDatabase { database } => problem(
-            CheckProblemCode::AppDatabaseIsHorsiesDatabase,
+        LiveFinding::SeparateDatabaseIsEngineDatabase { database } => problem(
+            CheckProblemCode::AppDatabaseIsEngineDatabase,
             database.as_str(),
-            "the app database is the horsies database itself",
+            "the app database is the Perennial database itself",
             sites.app_database(database.as_str()),
         ),
         LiveFinding::AppOutboxTableMissing { database } => problem(
@@ -483,7 +483,7 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             &format!(
                 "default_transaction_isolation is {}: the statements that `tx.now` and \
                  `tx.after_commit` run in your transaction take its level, and it has this one \
-                 when it names none; horsies sets the level of its own transactions",
+                 when it names none; Perennial sets the level of its own transactions",
                 level.setting_text()
             ),
             server_setting(),
@@ -496,7 +496,7 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
                      values are compressed with pglz, which writes and reads them slower"
                     .to_owned(),
                 PglzCause::ColumnsWithoutLz4 { columns } => format!(
-                    "{columns} value columns of the horsies schema have no lz4 setting, and this \
+                    "{columns} value columns of the Perennial schema have no lz4 setting, and this \
                      server has lz4: their long values are compressed with pglz, which writes and \
                      reads them slower"
                 ),

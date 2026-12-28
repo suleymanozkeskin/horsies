@@ -19,7 +19,7 @@
 use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 
 /// Every refusal code of the public API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "refusal", values = "equal_text")]
 pub enum RefusalCode {
     /// The code of a `TransientError` refusal: the database could not serve the call.
@@ -216,11 +216,11 @@ pub enum RefusalCode {
     /// The process listener holds the most subscriptions it takes, so the worker cannot subscribe the channels of its served routes.
     ListenerSubscriptionLimitReached,
     DatabaseDataCorrupted,
-    /// The separate app database points to the horsies database itself.
-    AppDatabaseIsHorsiesDatabase,
+    /// The separate app database points to the Perennial database itself.
+    AppDatabaseIsEngineDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
-    /// The outbox table of the app database belongs to another horsies installation: a second service takes another schema.
+    /// The outbox table of the app database belongs to another Perennial installation: a second service takes another schema.
     AppDatabaseOutboxOfAnotherInstallation,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseAuthorizationSpecificationInvalid,
@@ -244,7 +244,7 @@ pub enum RefusalCode {
     WakeUpRouteNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     TaskNotQueued,
-    /// A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do.
+    /// A libpq variable of the process environment is set, libpq would apply it to a connection, and Perennial does not apply it. `detail` names the variable and what to do.
     DatabaseConnectionVariableRefused,
     /// The server asks for a password and the connection has none. `detail` names the URL with its password masked.
     DatabasePasswordMissing,
@@ -617,7 +617,7 @@ macro_rules! deploy_code_arms {
             }
             DeployCode::ListenerSubscriptionLimitReached => Self::ListenerSubscriptionLimitReached,
             DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
-            DeployCode::AppDatabaseIsHorsiesDatabase => Self::AppDatabaseIsHorsiesDatabase,
+            DeployCode::AppDatabaseIsEngineDatabase => Self::AppDatabaseIsEngineDatabase,
             DeployCode::AppDatabaseOutboxSchemaOld => Self::AppDatabaseOutboxSchemaOld,
             DeployCode::AppDatabaseOutboxOfAnotherInstallation => {
                 Self::AppDatabaseOutboxOfAnotherInstallation

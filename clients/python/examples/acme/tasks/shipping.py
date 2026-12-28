@@ -11,9 +11,9 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-import horsies
-from horsies import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
-from horsies.sets import NodeOutcome
+import perennial
+from perennial import Attempt, Completed, Err, Error, Execution, NodeNotEnded, NotCompleted, Ok, TaskResult
+from perennial.sets import NodeOutcome
 
 from .. import simulate, store, tuning
 from ..domain import (
@@ -42,7 +42,7 @@ class BookCourierInput:
     express: bool
 
 
-@horsies.task(
+@perennial.task(
     'book_courier',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -109,7 +109,7 @@ class PrintLabelInput:
     booking: NodeOutcome[CourierBooking, BookingError]
 
 
-@horsies.task(
+@perennial.task(
     'print_label',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -153,7 +153,7 @@ class TrackingSeedInput:
     label: NodeOutcome[ShippingLabel, LabelError]
 
 
-@horsies.task(
+@perennial.task(
     'tracking_seed',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,

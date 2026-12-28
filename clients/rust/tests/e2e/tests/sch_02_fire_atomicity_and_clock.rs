@@ -5,17 +5,17 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::Utc;
-use horsies::{
+use perennial::{
     CommandOutcome, RunId, TaskRunId, TestRuntime, TestSettings, WaitAnswer,
     sets::TestRuntimeReason,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::sch_fire::{self as program, DAILY_EVERY};
-use horsies_e2e::sch_helpers::{FiredFire, fires_of, wait_fires};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::sch_fire::{self as program, DAILY_EVERY};
+use perennial_e2e::sch_helpers::{FiredFire, fires_of, wait_fires};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const FIRE_LOCK_BOUND: Duration = Duration::from_secs(30);
@@ -32,8 +32,8 @@ async fn runs_and_counted_fires(url: &str) -> (i64, i64) {
     let connection = ledger::connect(url).await.expect("a test connection");
     let row = connection
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_runs), \
-                    (SELECT sum(fire_count) FROM horsies.horsies_schedule_state)::bigint",
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_runs), \
+                    (SELECT sum(fire_count) FROM perennial.perennial_schedule_state)::bigint",
             &[],
         )
         .await
@@ -64,7 +64,7 @@ async fn sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write() {
     blocker
         .batch_execute(
             "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '0'; \
-             LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE",
+             LOCK TABLE perennial.perennial_schedule_state IN SHARE MODE",
         )
         .await
         .expect("the lock");
@@ -75,7 +75,7 @@ async fn sch_02_a_worker_killed_mid_fire_leaves_no_partial_fire_write() {
                 .query(
                     "SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation \
                      JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = 'horsies' AND c.relname = 'horsies_schedule_state' \
+                     WHERE n.nspname = 'perennial' AND c.relname = 'perennial_schedule_state' \
                        AND NOT l.granted AND l.mode = 'RowExclusiveLock' LIMIT 1",
                     &[],
                 )

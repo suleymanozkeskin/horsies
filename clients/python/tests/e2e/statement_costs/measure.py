@@ -24,7 +24,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import psycopg
 
-import horsies
+import perennial
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e.scenarios.harness import Workers, serving_worker_id, when_range_open
 from tests.e2e.statement_costs import programs
@@ -66,7 +66,7 @@ SIZES: Final[dict[str, Sizes]] = {'full': FULL, 'short': SHORT}
 ROWS_SQL: Final = """
     SELECT regexp_replace(relname::text, '_c[0-9]+_[0-9]+', ''), sum(n_tup_ins), sum(n_tup_upd), sum(n_tup_hot_upd),
            sum(n_tup_del), sum(coalesce(seq_tup_read, 0)), sum(coalesce(idx_tup_fetch, 0))
-    FROM pg_stat_user_tables WHERE schemaname = 'horsies' GROUP BY 1"""
+    FROM pg_stat_user_tables WHERE schemaname = 'perennial' GROUP BY 1"""
 
 
 def through(url: str, port: int) -> str:
@@ -83,9 +83,9 @@ class WalRemoved:
     detail: str
 
 
-type Program = horsies.DurableFunction[programs.Units, int, Any] | horsies.Graph[programs.Units, int]
+type Program = perennial.DurableFunction[programs.Units, int, Any] | perennial.Graph[programs.Units, int]
 """A measured program: it takes the number of its units and gives an int."""
-type RunRef = horsies.DurableRunRef[programs.Units, int, Any]
+type RunRef = perennial.DurableRunRef[programs.Units, int, Any]
 
 
 class Counters:
@@ -142,7 +142,7 @@ def summary(transactions: list[SeenTransaction]) -> dict[str, Any]:  # SAFETY: a
 class Measure:
     """One database, one worker and one caller, each behind a proxy of its own."""
 
-    def __init__(self, app: horsies.AsyncHorsies, counters: Counters, proxies: dict[str, CountingProxy], out: pathlib.Path,
+    def __init__(self, app: perennial.AsyncPerennial, counters: Counters, proxies: dict[str, CountingProxy], out: pathlib.Path,
                  quiet_seconds: float) -> None:
         self.app = app
         self.counters = counters
@@ -199,41 +199,41 @@ class Measure:
 
     async def run(self, workflow: Program, units: int) -> None:
         value = programs.Units(count=units)
-        if isinstance(workflow, horsies.Graph):
+        if isinstance(workflow, perennial.Graph):
             graph = await self.app.start(workflow, value)
-            assert isinstance(graph, horsies.Started), graph
+            assert isinstance(graph, perennial.Started), graph
             graph_end = await self.app.wait(graph.run, max_wait=END_BOUND)
-            assert isinstance(graph_end, horsies.Completed), graph_end
+            assert isinstance(graph_end, perennial.Completed), graph_end
         else:
             started = await self.app.start(workflow, value)
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             ended = await self.app.wait(started.run, max_wait=END_BOUND)
-            assert isinstance(ended, horsies.Completed), ended
+            assert isinstance(ended, perennial.Completed), ended
 
     async def tasks(self, units: int) -> None:
         for number in range(units):
             sent = await self.app.send(programs.echo, number)
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
             ended = await self.app.wait(sent.run, max_wait=END_BOUND)
-            assert isinstance(ended, horsies.Completed), ended
+            assert isinstance(ended, perennial.Completed), ended
 
     def ended_task_runs(self) -> int:
         """The task runs that ended, read beside the proxies, so that no wait of a caller is in the counts."""
-        row = self.counters.connection.execute('SELECT count(*) FROM horsies.horsies_task_run_ends').fetchone()
+        row = self.counters.connection.execute('SELECT count(*) FROM perennial.perennial_task_run_ends').fetchone()
         assert row is not None
         return int(row[0])
 
     def open_wake_ups(self) -> int:
         """The workflow runs that did not end, read beside the proxies."""
-        row = self.counters.connection.execute('SELECT count(*) FROM horsies.horsies_wake_up_queue').fetchone()
+        row = self.counters.connection.execute('SELECT count(*) FROM perennial.perennial_wake_up_queue').fetchone()
         assert row is not None
         return int(row[0])
 
     async def task_batch(self, units: int) -> None:
         """One batch of `units` tasks: the seats are full while it runs."""
         before = self.ended_task_runs()
-        sent = await self.app.send_batch(programs.echo, [horsies.SendItem(number) for number in range(units)])
-        assert not isinstance(sent, horsies.NotSent), sent
+        sent = await self.app.send_batch(programs.echo, [perennial.SendItem(number) for number in range(units)])
+        assert not isinstance(sent, perennial.NotSent), sent
         async with asyncio.timeout(BATCH_BOUND_SECONDS):
             while self.ended_task_runs() < before + units:
                 await asyncio.sleep(0.05)
@@ -241,15 +241,15 @@ class Measure:
     async def keyed_tasks(self, units: int) -> None:
         before = self.ended_task_runs()
         for number in range(units):
-            key = horsies.Once.forever(f'{units}-{number}-{time.monotonic_ns()}')
+            key = perennial.Once.forever(f'{units}-{number}-{time.monotonic_ns()}')
             sent = await self.app.send_keyed(programs.echo, number, key=key)
-            assert not isinstance(sent, horsies.NotSent), sent
+            assert not isinstance(sent, perennial.NotSent), sent
         async with asyncio.timeout(BATCH_BOUND_SECONDS):
             while self.ended_task_runs() < before + units:
                 await asyncio.sleep(0.05)
 
     async def in_transaction(self, units: int, url: str, database: str | None) -> None:
-        """`units` transactions of the caller with one send in each: into the horsies database, or into the outbox of
+        """`units` transactions of the caller with one send in each: into the Perennial database, or into the outbox of
         `database`. `url` goes through the proxy of the caller, so the statements of the transaction are counted."""
         before = self.ended_task_runs()
         async with await psycopg.AsyncConnection.connect(url) as connection:
@@ -257,7 +257,7 @@ class Measure:
                 async with connection.transaction():
                     tx = self.app.transaction(connection, database=database)
                     sent = await unkeyed_calls(tx).send(programs.echo, number)
-                    assert not isinstance(sent, horsies.NotSent), sent
+                    assert not isinstance(sent, perennial.NotSent), sent
         async with asyncio.timeout(BATCH_BOUND_SECONDS):
             while self.ended_task_runs() < before + units:
                 await asyncio.sleep(0.05)
@@ -284,7 +284,7 @@ class Measure:
         before = self.ended_task_runs()
         for _ in range(units):
             sent = await self.app.send(programs.slow, LOST_TASK_SECONDS)
-            assert isinstance(sent, horsies.Sent), sent
+            assert isinstance(sent, perennial.Sent), sent
         await asyncio.sleep(QUIET_SECONDS)
         kill()
         async with asyncio.timeout(BATCH_BOUND_SECONDS):
@@ -298,20 +298,20 @@ class Measure:
         async def start() -> None:
             for _ in range(units):
                 started = await self.app.start(programs.signals, programs.Units(count=1))
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 runs.append(started.run)
             await asyncio.sleep(QUIET_SECONDS)
 
         async def each(command: Callable[[RunRef], Awaitable[object]]) -> None:
             for run in runs:
                 answer = await command(run)
-                assert not isinstance(answer, (horsies.Err, horsies.TransientError)), answer
+                assert not isinstance(answer, (perennial.Err, perennial.TransientError)), answer
             await asyncio.sleep(QUIET_SECONDS)
 
         await self.window('start_waiting', units, start)
         await self.window('pause', units, lambda: each(lambda run: self.app.pause(run, reason='measure')))
         await self.window('resume', units, lambda: each(lambda run: self.app.resume(run, reason='measure')))
-        stop = horsies.RunningSteps.STOP_RUNNING_STEPS
+        stop = perennial.RunningSteps.STOP_RUNNING_STEPS
         await self.window(
             'cancel', units, lambda: each(lambda run: self.app.cancel(run, running_steps=stop, reason='measure'))
         )
@@ -319,7 +319,7 @@ class Measure:
     async def reads(self, steps: int) -> None:
         """Ten calls of each read of a run with `steps` recorded values; the units of a window are the steps."""
         started = await self.app.start(programs.records, programs.Units(count=steps))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await self.app.wait(started.run, max_wait=END_BOUND)
         run = started.run
         # SAFETY: the keys name the windows; each call answers a read of its own type, which the measure does not use
@@ -347,10 +347,10 @@ class Measure:
             while self.open_wake_ups() > 0:
                 await asyncio.sleep(0.2)
         await asyncio.sleep(QUIET_SECONDS)
-        active = horsies.RunFilter.open_workflow_runs(states=frozenset({horsies.WorkflowRunStateCode.ACTIVE}))
-        ended = horsies.RunFilter.ended_workflow_runs(children=horsies.ChildRuns.INCLUDED)
+        active = perennial.RunFilter.open_workflow_runs(states=frozenset({perennial.WorkflowRunStateCode.ACTIVE}))
+        ended = perennial.RunFilter.ended_workflow_runs(children=perennial.ChildRuns.INCLUDED)
         for name, wanted in {'list_active_runs': active, 'list_ended_runs': ended}.items():
-            async def ten(wanted: horsies.RunFilter = wanted) -> None:
+            async def ten(wanted: perennial.RunFilter = wanted) -> None:
                 for _ in range(READS):
                     await self.app.ops.list_runs(wanted, page_size=10)
 
@@ -358,22 +358,22 @@ class Measure:
 
     async def signals(self, units: int) -> None:
         started = await self.app.start(programs.signals, programs.Units(count=units))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         for number in range(units):
             sent = await self.app.signal(started.run, programs.Ping(number=number))
-            assert isinstance(sent, horsies.Signaled), sent
+            assert isinstance(sent, perennial.Signaled), sent
             answer = await self.app.wait_reply(sent.sent, max_wait=END_BOUND)
-            assert isinstance(answer, horsies.Replied), answer
+            assert isinstance(answer, perennial.Replied), answer
         ended = await self.app.wait(started.run, max_wait=END_BOUND)
-        assert isinstance(ended, horsies.Completed), ended
+        assert isinstance(ended, perennial.Completed), ended
 
 
 async def measure(
-    measured: Measure, wanted: set[str], horsies_url: str, app_url: str | None, sizes: Sizes
+    measured: Measure, wanted: set[str], perennial_url: str, app_url: str | None, sizes: Sizes
 ) -> None:
     app = measured.app
     first = await when_range_open(lambda: app.send(programs.echo, 0))
-    assert isinstance(first, horsies.Sent), first
+    assert isinstance(first, perennial.Sent), first
     await app.wait(first.run, max_wait=END_BOUND)
     await when_range_open(lambda: app.start(programs.nothing, programs.Units(count=0)))
     durable: dict[str, tuple[Program, tuple[int, ...]]] = {
@@ -431,10 +431,10 @@ async def measure(
                     name, units, lambda workflow=workflow, units=units: measured.starts(workflow, units)
                 )
     if 'caller_transaction' in wanted:
-        await measured.in_transaction(3, horsies_url, None)
+        await measured.in_transaction(3, perennial_url, None)
         for units in (1, 11, 51):
             await measured.window(
-                'caller_transaction', units, lambda units=units: measured.in_transaction(units, horsies_url, None)
+                'caller_transaction', units, lambda units=units: measured.in_transaction(units, perennial_url, None)
             )
     if 'outbox' in wanted:
         assert app_url is not None, 'the outbox has an app database'
@@ -451,22 +451,22 @@ async def measure(
             await measured.window('signals', units, lambda units=units: measured.signals(units))
 
 
-def _caller(definitions: horsies.Definitions, url: str, app_url: str | None) -> horsies.AsyncHorsies:
+def _caller(definitions: perennial.Definitions, url: str, app_url: str | None) -> perennial.AsyncPerennial:
     databases = () if app_url is None else (programs.outbox_database(app_url),)
-    created = horsies.AsyncHorsies.create(
-        definitions, database=horsies.Database(url=url), app_databases=databases
+    created = perennial.AsyncPerennial.create(
+        definitions, database=perennial.Database(url=url), app_databases=databases
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-async def _install_outbox(workers: Workers, app: horsies.AsyncHorsies) -> None:
-    """A first worker installs horsies, so that the outbox exists before the worker that relays it starts."""
+async def _install_outbox(workers: Workers, app: perennial.AsyncPerennial) -> None:
+    """A first worker installs Perennial, so that the outbox exists before the worker that relays it starts."""
     first = workers.start('tests.e2e.statement_costs.programs:app', name='setup')
     await serving_worker_id(app, first.pid)
     await asyncio.to_thread(first.terminate)
     installed = await app.ops.install_outbox(programs.OUTBOX_DATABASE)
-    assert isinstance(installed, horsies.OutboxInstalled), installed
+    assert isinstance(installed, perennial.OutboxInstalled), installed
 
 
 async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = FULL) -> None:

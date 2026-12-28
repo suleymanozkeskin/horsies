@@ -1,19 +1,19 @@
 //! Execution classes across the fleet.
 //!
 //! A pending stream is the due waiting (`state = 1`) rows of one queue and one
-//! execution mode in `horsies_attempt_queue` and `horsies_wake_up_queue`: the
+//! execution mode in `perennial_attempt_queue` and `perennial_wake_up_queue`: the
 //! attempts, and the wake-ups of workflow runs. A row that is not due (a delayed
 //! send, a retry that waits, a run that sleeps) needs no worker yet.
 //!
 //! A live worker serves a stream when the queue is in its
-//! `horsies_worker_states.queue_ids` and one of its seat budgets serves that
+//! `perennial_worker_states.queue_ids` and one of its seat budgets serves that
 //! execution mode ([`ClaimPlan`]). A worker is live while
-//! `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state
+//! `perennial_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state
 //! snapshot is at most
 //! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old. A live worker
 //! with a drain request claims nothing more, so it serves no stream.
 //!
-//! The live check and the gauge `horsies.fleet.unserved_classes` both answer
+//! The live check and the gauge `perennial.fleet.unserved_classes` both answer
 //! with [`stream_coverage`].
 
 use std::collections::BTreeSet;
@@ -53,7 +53,7 @@ impl ExecutionClassBudgets {
     }
 
     /// Derives execution-class budgets from the seats of one snapshot in
-    /// `horsies_worker_states`: the declared seats of each mode, the seats
+    /// `perennial_worker_states`: the declared seats of each mode, the seats
     /// `seats_down` of all modes that are out of service, and the modes
     /// `serving_modes` with a child process that serves.
     ///

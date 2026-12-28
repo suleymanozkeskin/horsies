@@ -48,10 +48,10 @@ use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
     "check_live_data_schedule_inputs",
     "SELECT n.name AS schedule_name, t.name AS task_name, w.name AS workflow_name, d.input \
-     FROM horsies.horsies_schedule_definitions d \
-     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
-     LEFT JOIN horsies.horsies_task_names t ON t.task_name_id = d.task_name_id \
-     LEFT JOIN horsies.horsies_workflows w ON w.workflow_id = d.workflow_id \
+     FROM perennial.perennial_schedule_definitions d \
+     JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = d.schedule_name_id \
+     LEFT JOIN perennial.perennial_task_names t ON t.task_name_id = d.task_name_id \
+     LEFT JOIN perennial.perennial_workflows w ON w.workflow_id = d.workflow_id \
      WHERE d.owner = 2 \
      ORDER BY d.schedule_name_id LIMIT $1::bigint",
     &[ParameterType::Int8],
@@ -59,7 +59,7 @@ static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
 
 static TASK_NAME_IDS: TypedStatement = TypedStatement::new(
     "check_live_task_name_ids",
-    "SELECT n.name, n.task_name_id FROM horsies.horsies_task_names n \
+    "SELECT n.name, n.task_name_id FROM perennial.perennial_task_names n \
      WHERE n.name = ANY ($1::text[])",
     &[ParameterType::TextArray],
 );
@@ -68,8 +68,8 @@ static VERSION_IDS: TypedStatement = TypedStatement::new(
     "check_live_version_ids",
     "SELECT f.name AS workflow, v.version, f.form, v.workflow_version_id \
      FROM unnest($1::text[], $2::smallint[]) AS d(workflow, version) \
-     JOIN horsies.horsies_workflows f ON f.name = d.workflow \
-     JOIN horsies.horsies_workflow_versions v \
+     JOIN perennial.perennial_workflows f ON f.name = d.workflow \
+     JOIN perennial.perennial_workflow_versions v \
        ON v.workflow_id = f.workflow_id AND v.version = d.version",
     &[ParameterType::TextArray, ParameterType::Int2Array],
 );

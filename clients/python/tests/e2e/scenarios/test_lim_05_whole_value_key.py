@@ -13,7 +13,7 @@ from typing import Final, Literal
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -29,14 +29,14 @@ HEADQUARTERS: Final = AccountIn(account='globex-hq', ref='hq')
 
 
 async def runs_at(
-    app: horsies.AsyncHorsies,
-    role: Literal[horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE],
+    app: perennial.AsyncPerennial,
+    role: Literal[perennial.LimitPlace.HOLDS_PLACE, perennial.LimitPlace.WAITS_FOR_PLACE],
     key: str,
 ) -> list[str]:
     """The ids of the runs that hold or wait for a place of the key `key`, in list order, as text."""
     found = await app.limits.list_runs(TENANT_NAME, role=role, key=key, page_size=inv.PAGE_SIZE)
     # guarantee: R08p
-    assert isinstance(found, horsies.Found), found
+    assert isinstance(found, perennial.Found), found
     return [str(item.run_id) for item in found.value.items]
 
 
@@ -52,9 +52,9 @@ def begun(url: str) -> set[str]:
 
 
 async def node_run(
-    app: horsies.AsyncHorsies,
-    graph: horsies.AnyGraphRunRef,
-    definition: horsies.Task[WorkIn, Worked, object],
+    app: perennial.AsyncPerennial,
+    graph: perennial.AnyGraphRunRef,
+    definition: perennial.Task[WorkIn, Worked, object],
     what: str,
 ) -> str:
     """The id of the task run that the node `work` of `graph` made, as text, once it made it."""
@@ -77,55 +77,55 @@ async def test_lim_05_a_whole_value_node_takes_its_limit_key_from_the_upstream_v
         # limit_where per_key|graph_child_node: the first node of the tenant takes the one place of its key.
         east = await app.start(prog.account_flow, EAST)
         # guarantee: R09p
-        assert isinstance(east, horsies.Started), east
+        assert isinstance(east, perennial.Started), east
         await wait_began(scenario.url, 'east', 'the node of the first acme account at its gate')
         east_run = await node_run(app, east.run, prog.work, 'the work node of the first acme account made its run')
 
         # A second account of the same tenant: its node waits for the place of the tenant text, not of its account text.
         west = await app.start(prog.account_flow, WEST)
         # guarantee: R10p
-        assert isinstance(west, horsies.Started), west
+        assert isinstance(west, perennial.Started), west
         west_run = await node_run(app, west.run, prog.work, 'the work node of the second acme account made its run')
 
         async def west_waits() -> list[str] | None:
-            waiting = await runs_at(app, horsies.LimitPlace.WAITS_FOR_PLACE, TENANT)
+            waiting = await runs_at(app, perennial.LimitPlace.WAITS_FOR_PLACE, TENANT)
             return waiting if len(waiting) == 1 else None
 
         assert await wait_until(west_waits, bound=STEP_BOUND, what='the second acme node waits for the place') == [west_run]
 
         # An account of another tenant holds a place of its own.
         headquarters = await app.start(prog.account_flow, HEADQUARTERS)
-        assert isinstance(headquarters, horsies.Started), headquarters
+        assert isinstance(headquarters, perennial.Started), headquarters
         await wait_began(scenario.url, 'hq', 'the node of the other tenant at its gate')
         headquarters_run = await node_run(app, headquarters.run, prog.work, 'the work node of the other tenant made its run')
 
-        assert await runs_at(app, horsies.LimitPlace.HOLDS_PLACE, TENANT) == [east_run]
-        assert await runs_at(app, horsies.LimitPlace.WAITS_FOR_PLACE, TENANT) == [west_run]
-        assert await runs_at(app, horsies.LimitPlace.HOLDS_PLACE, OTHER_TENANT) == [headquarters_run]
+        assert await runs_at(app, perennial.LimitPlace.HOLDS_PLACE, TENANT) == [east_run]
+        assert await runs_at(app, perennial.LimitPlace.WAITS_FOR_PLACE, TENANT) == [west_run]
+        assert await runs_at(app, perennial.LimitPlace.HOLDS_PLACE, OTHER_TENANT) == [headquarters_run]
         assert begun(scenario.url) == {'east', 'hq'}, 'no node of the tenant began beside its holder'
         for account in (EAST.account, WEST.account, HEADQUARTERS.account):
-            for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
+            for role in (perennial.LimitPlace.HOLDS_PLACE, perennial.LimitPlace.WAITS_FOR_PLACE):
                 assert await runs_at(app, role, account) == [], f'a run is keyed by the account text {account}'
 
         # The gate of the holder opens: the waiting node takes the place of its tenant.
         ledger.open_gate(scenario.url, work_gate('east'))
         await wait_began(scenario.url, 'west', 'the second acme node begins when the first ends')
-        assert await runs_at(app, horsies.LimitPlace.HOLDS_PLACE, TENANT) == [west_run]
-        assert await runs_at(app, horsies.LimitPlace.WAITS_FOR_PLACE, TENANT) == []
+        assert await runs_at(app, perennial.LimitPlace.HOLDS_PLACE, TENANT) == [west_run]
+        assert await runs_at(app, perennial.LimitPlace.WAITS_FOR_PLACE, TENANT) == []
         ledger.open_gate(scenario.url, work_gate('west'))
         ledger.open_gate(scenario.url, work_gate('hq'))
 
         for run, ref in ((east.run, 'east'), (west.run, 'west'), (headquarters.run, 'hq')):
             end = await wait_for_end(app, run, bound=STEP_BOUND)
-            assert end == horsies.Completed(Worked(ref=ref)), f'{end}: {await describe_run(app, run)}'
-            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+            assert end == perennial.Completed(Worked(ref=ref)), f'{end}: {await describe_run(app, run)}'
+            await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         starts = ledger.start_times(scenario.url, 'work')
         assert starts['east'][0] < starts['west'][0], starts
         east_applied = ledger.effect_times(scenario.url, 'work')['east']
         assert east_applied <= starts['west'][0], 'the second acme node began before the first applied its effect'
 
         async def tenants_free() -> bool | None:
-            held = [await runs_at(app, horsies.LimitPlace.HOLDS_PLACE, key) for key in (TENANT, OTHER_TENANT)]
+            held = [await runs_at(app, perennial.LimitPlace.HOLDS_PLACE, key) for key in (TENANT, OTHER_TENANT)]
             return True if held == [[], []] else None
 
         await wait_until(tenants_free, bound=STEP_BOUND, what='both tenants are free after their last node ended')

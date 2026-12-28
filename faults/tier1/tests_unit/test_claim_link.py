@@ -110,9 +110,9 @@ def test_proof_bound_is_poll_interval_plus_four_retry_delays_plus_margin() -> No
 
 def test_claim_pass_counts_parse_result_labels() -> None:
     text = (
-        'horsies_worker_claim_passes_total{result="claimed"} 4\n'
-        'horsies_worker_claim_passes_total{result="empty"} 11\n'
-        'horsies_worker_claim_passes_total{result="failed"} 2\n'
+        'perennial_worker_claim_passes_total{result="claimed"} 4\n'
+        'perennial_worker_claim_passes_total{result="empty"} 11\n'
+        'perennial_worker_claim_passes_total{result="failed"} 2\n'
     )
     counts = claim_pass_counts_from_text(text)
     assert counts == ClaimPassCounts(claimed=4, empty=11, failed=2)

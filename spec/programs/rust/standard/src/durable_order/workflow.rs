@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, Retention, RunStop,
     StepError, Task, WorkflowContext,
 };
@@ -21,7 +21,7 @@ use crate::durable_order::tasks::{RefundPayment, ReleaseStock, ReserveStock, Shi
 
 pub struct ProcessOrder;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ProcessOrder {
     const NAME: &'static str = "process_order";
     const VERSION: u16 = 1;

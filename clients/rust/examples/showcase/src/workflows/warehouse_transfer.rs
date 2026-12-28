@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 
 use crate::domain::StockRelease;
 use crate::tasks::inventory::{ReleaseStock, ReleaseStockInput};
@@ -18,7 +18,7 @@ pub const QUANTITY: i32 = 5;
 /// The warehouse transfer workflow. Its output is the release.
 pub struct WarehouseTransfer;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for WarehouseTransfer {
     const NAME: &'static str = "warehouse_transfer";
     const VERSION: u16 = 1;

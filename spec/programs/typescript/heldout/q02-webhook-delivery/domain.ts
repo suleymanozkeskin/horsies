@@ -1,4 +1,4 @@
-import type { Instant } from "horsies";
+import type { Instant } from "perennial-engine";
 
 export interface WebhookDeliveryRequest {
   readonly eventId: string;
@@ -39,7 +39,7 @@ export interface AttemptAuditRow {
   readonly workerId: string;
   readonly claimedAt: Instant;
   readonly beganAt: Instant | undefined;
-  readonly status: "RUNNING" | "RELEASED_AT_DRAIN" | "COMPLETED" | "FAILED_DECLARED" | "FAILED_HORSIES";
+  readonly status: "RUNNING" | "RELEASED_AT_DRAIN" | "COMPLETED" | "FAILED_DECLARED" | "FAILED_PERENNIAL";
   readonly detail: string;
   readonly endedAt: Instant | undefined;
 }

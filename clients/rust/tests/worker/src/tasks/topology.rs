@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError,
     Retention, RunDeadline, Task, TaskSpec,
 };
@@ -10,7 +10,7 @@ use horsies::{
 use crate::instance::DEFAULT_QUEUE;
 
 pub struct DoubleTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for DoubleTask {
     const NAME: &'static str = "e2e_pooler_double";
     type Input = i64;
@@ -27,7 +27,7 @@ impl Task for DoubleTask {
 }
 
 pub struct DoubleGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DoubleGraph {
     const NAME: &'static str = "e2e_pooler_double_graph";
     const VERSION: u16 = 1;

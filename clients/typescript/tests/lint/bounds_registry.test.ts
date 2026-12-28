@@ -16,7 +16,7 @@ import ts from "@typescript/typescript6";
 
 const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
 const registryPath = join(repositoryRoot, "crossclient", "bounds.toml");
-const libraryRoot = join(repositoryRoot, "clients", "typescript", "horsies", "src");
+const libraryRoot = join(repositoryRoot, "clients", "typescript", "perennial", "src");
 const generatedFolder = "_catalog";
 const moduleScope = "<module>";
 const constantName = /^_?[A-Z][A-Z0-9_]*$/u;

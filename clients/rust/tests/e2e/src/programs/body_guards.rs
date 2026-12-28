@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     Execution, NoError, RunStop, StepError, StepOutcome, Task, TaskSpec, Timestamp,
     WorkflowContext,
@@ -37,7 +37,7 @@ pub struct GuardDone {
     pub label: String,
 }
 
-pub type GuardRef = horsies::DurableRunRef<GuardIn, GuardDone, NoError>;
+pub type GuardRef = perennial::DurableRunRef<GuardIn, GuardDone, NoError>;
 
 macro_rules! async_program {
     ($module:ident, $execution:expr) => {
@@ -101,7 +101,7 @@ macro_rules! async_program {
 
             pub struct GuardConcurrent;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for GuardConcurrent {
                 const NAME: &'static str = "ver02_guard_concurrent";
                 const VERSION: u16 = 1;
@@ -124,7 +124,7 @@ macro_rules! async_program {
 
             pub struct GuardSwallow;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for GuardSwallow {
                 const NAME: &'static str = "ver02_guard_swallow";
                 const VERSION: u16 = 1;
@@ -147,7 +147,7 @@ macro_rules! async_program {
 
             pub struct GuardUndeclared;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for GuardUndeclared {
                 const NAME: &'static str = "ver02_guard_undeclared";
                 const VERSION: u16 = 1;
@@ -211,7 +211,7 @@ pub fn definitions(mode: Mode) -> Definitions {
     }
 }
 
-pub fn worker(mode: Mode) -> horsies::Worker {
+pub fn worker(mode: Mode) -> perennial::Worker {
     match mode {
         Mode::Isolated | Mode::SharedAsync => mixed_worker_seats(
             &format!("body-guards-{}", mode.name()),

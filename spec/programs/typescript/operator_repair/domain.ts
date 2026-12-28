@@ -1,4 +1,4 @@
-// Plain domain types and constants for operator_repair. No horsies name.
+// Plain domain types and constants for operator_repair. No Perennial name.
 
 export const MAX_RUNS_TO_READ = 100;
 export const TARGET_WORKFLOW_VERSION = 2;

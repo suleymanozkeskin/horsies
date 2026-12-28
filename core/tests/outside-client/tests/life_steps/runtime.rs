@@ -1,10 +1,10 @@
 //! The same app on the test runtime: its client sends and starts, the
 //! runtime runs the work in its process, and the waits read the ends.
 
-use horsies_core::client::ClientFamily;
-use horsies_core::definitions::WorkflowForm;
-use horsies_core::testing::{TestRuntime, TestRuntimeInputs};
-use horsies_outside_client::{app_code_parts, definitions, ECHO_FLOW};
+use perennial_core::client::ClientFamily;
+use perennial_core::definitions::WorkflowForm;
+use perennial_core::testing::{TestRuntime, TestRuntimeInputs};
+use perennial_outside_client::{app_code_parts, definitions, ECHO_FLOW};
 
 use super::operations::{send_echo, start, wait_completed, wait_echo, INPUT};
 use super::LifeFailure;

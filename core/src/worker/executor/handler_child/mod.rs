@@ -103,7 +103,7 @@ pub const HANDLER_MAILBOX_FRAMES: NonZeroUsize = match NonZeroUsize::new(64) {
 pub const HANDLER_CHILD_STABLE: Duration = SLOT_DOWN_MAX_DELAY;
 
 /// The process name of the handler child.
-pub const HANDLER_CHILD_PROCESS_NAME: &str = "horsies-child-handler";
+pub const HANDLER_CHILD_PROCESS_NAME: &str = "perennial-child-handler";
 
 /// The most passes of the writer over the queue at the stop: the passes
 /// that a full queue takes in batches of [`EVENT_BATCH_MAX`], and one.
@@ -164,13 +164,13 @@ pub struct HandlerChildConfig {
 /// The metric handles that the supervision of the handler child records.
 #[derive(Clone)]
 pub struct HandlerChildMetrics {
-    /// `horsies.telemetry.events.dropped{cause}`.
+    /// `perennial.telemetry.events.dropped{cause}`.
     events_dropped: Counter<(EventDropCause,)>,
-    /// `horsies.telemetry.handler.errors`.
+    /// `perennial.telemetry.handler.errors`.
     handler_errors: Counter<()>,
-    /// `horsies.telemetry.handler.dropped`.
+    /// `perennial.telemetry.handler.dropped`.
     handler_dropped: Counter<()>,
-    /// `horsies.worker.memory.rss{process}`.
+    /// `perennial.worker.memory.rss{process}`.
     rss: Gauge<(MemoryProcess,)>,
 }
 

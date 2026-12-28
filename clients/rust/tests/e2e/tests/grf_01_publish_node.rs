@@ -1,20 +1,20 @@
 //! Scenario GRF-01 publish_as: a graph node publishes its output value with its node completion.
 
-use horsies::{
+use perennial::{
     Client, GraphRunRef, PublishedReadAnswer, RunEndKind, StartOutcome, StepFacts, StepState,
     WorkflowRef,
 };
-use horsies_e2e::flt_helpers::check_fresh_read;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::programs::publish_node::{
+use perennial_e2e::flt_helpers::check_fresh_read;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::programs::publish_node::{
     self as program, AFTER_GATE, NODE_VALUE, NodeIn, PUBLISH_GATE, PUBLISHED_VALUE,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -29,7 +29,8 @@ async fn wait_body(url: &str, body: &str, key: &str, what: &str) {
 async fn read_publish<W: WorkflowRef<Step = String>>(
     app: &Client,
     run: &W,
-) -> StepState<Result<i64, horsies::StepError<horsies::NoError, horsies::sets::NodeEndReason>>> {
+) -> StepState<Result<i64, perennial::StepError<perennial::NoError, perennial::sets::NodeEndReason>>>
+{
     app.step(run, "publish".to_owned(), program::produce_definition())
         .await
         .unwrap_or_else(|reason| panic!("node publish: {reason}"))

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// The failure code of a call that the seat relay of a seat isolate did not
 /// send.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "task_send", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

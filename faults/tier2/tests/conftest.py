@@ -19,7 +19,7 @@ import psycopg
 import pytest
 import pytest_asyncio
 
-import horsies
+import perennial
 
 from faults.tier1.app import instance
 from faults.tier1.app.config import ProfileTiming, build_app_config, load_profile_timing
@@ -120,7 +120,7 @@ LIVENESS_POLL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 
 
 def wait_for_schema_installed(db_url: str, *, timeout_s: float = POSTGRES_READY_TIMEOUT_S) -> None:
-    """Wait until a worker has installed the Horsies baseline schema in ``db_url``."""
+    """Wait until a worker has installed the Perennial baseline schema in ``db_url``."""
     deadline = time.monotonic() + timeout_s
     last_error: Exception | None = None
     while time.monotonic() < deadline:
@@ -128,8 +128,8 @@ def wait_for_schema_installed(db_url: str, *, timeout_s: float = POSTGRES_READY_
             with psycopg.connect(db_url, autocommit=True, connect_timeout=3) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT EXISTS (SELECT 1 FROM horsies.horsies_migrations WHERE version >= 1) "
-                        "AND EXISTS (SELECT 1 FROM horsies.horsies_workers)"
+                        "SELECT EXISTS (SELECT 1 FROM perennial.perennial_migrations WHERE version >= 1) "
+                        "AND EXISTS (SELECT 1 FROM perennial.perennial_workers)"
                     )
                     row = cur.fetchone()
                     if row is not None and bool(row[0]):
@@ -138,7 +138,7 @@ def wait_for_schema_installed(db_url: str, *, timeout_s: float = POSTGRES_READY_
             last_error = exc
         time.sleep(0.25)
     raise RuntimeError(
-        f'Horsies schema was not installed within {timeout_s}s (last_error={last_error!r})',
+        f'Perennial schema was not installed within {timeout_s}s (last_error={last_error!r})',
     )
 
 
@@ -287,7 +287,7 @@ class Tier2FaultEnv:
             time.sleep(poll_s)
 
     async def install_schema_fresh(self) -> None:
-        """Install the Horsies schema on the active primary by starting one worker, then stop it."""
+        """Install the Perennial schema on the active primary by starting one worker, then stop it."""
         set_current_database_idle_timeout(self.primary_direct_db_url)
         self.docker.ensure_running_fresh('worker')
         try:
@@ -376,7 +376,7 @@ class Tier2FaultEnv:
         last_err: object = None
         while time.monotonic() < deadline:
             sent = await instance.app.send(instance.fault_healthcheck, {})
-            if not isinstance(sent, horsies.Sent):
+            if not isinstance(sent, perennial.Sent):
                 last_err = sent
                 await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
                 continue
@@ -389,7 +389,7 @@ class Tier2FaultEnv:
                 run,
                 max_wait=timedelta(milliseconds=min(HEALTHCHECK_SLICE_MS, remaining_ms)),
             )
-            if isinstance(read, horsies.Completed):
+            if isinstance(read, perennial.Completed):
                 return db_uuid_of(run)
             last_err = read
             await asyncio.sleep(HEALTHCHECK_RETRY_SLEEP_S)
@@ -830,8 +830,8 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         timeout_s=SYNC_READY_TIMEOUT_S,
     )
 
-    check_report = horsies.check(instance.definitions)
-    if not isinstance(check_report, horsies.Ok):
+    check_report = perennial.check(instance.definitions)
+    if not isinstance(check_report, perennial.Ok):
         raise RuntimeError(f'App failed static check: {check_report}')
 
     env = Tier2FaultEnv(

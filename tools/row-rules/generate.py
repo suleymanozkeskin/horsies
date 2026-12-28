@@ -68,7 +68,7 @@ RULE_WORDS: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
-SCHEMA_NAME = "horsies"
+SCHEMA_NAME = "perennial"
 WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 STRING_RE = re.compile(r"'[^']*'")
 # The form of the readable schema: a table, a column of a table, a CHECK of a table.

@@ -19,7 +19,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -37,13 +37,13 @@ CASES: Final = [
 ]
 
 
-type GatedTask = horsies.Task[Label, Done, Any]
+type GatedTask = perennial.Task[Label, Done, Any]
 """A gated body of the program, typed as the programs of the scenarios type it (`claims.Program`, `closing.Program`)."""
 
 
-async def sent(app: horsies.AsyncHorsies, task: GatedTask, label: str) -> horsies.TaskRunRef[Label, Done, Any]:
+async def sent(app: perennial.AsyncPerennial, task: GatedTask, label: str) -> perennial.TaskRunRef[Label, Done, Any]:
     outcome = await when_range_open(lambda: app.send(task, Label(label=label)))
-    assert isinstance(outcome, horsies.Sent), f'{label}: send {outcome}'
+    assert isinstance(outcome, perennial.Sent), f'{label}: send {outcome}'
     return outcome.run
 
 
@@ -54,21 +54,21 @@ async def wait_body_start(url: str, body: str, label: str) -> None:
     await wait_until(standing, bound=STEP_BOUND, what=f'{label}: the {body} body started')
 
 
-async def close_the_child(app: horsies.AsyncHorsies, prog: closing.Program, url: str) -> None:
+async def close_the_child(app: perennial.AsyncPerennial, prog: closing.Program, url: str) -> None:
     """Close the one shared child of the worker while `hold` runs on it; no occupant is stuck."""
     match prog.mode:
         case Mode.SHARED_ASYNC:
             stubborn = await sent(app, prog.stubborn, 'S')
             await wait_body_start(url, 'stubborn', 'S')
-            cancelled = await app.cancel(stubborn, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='close the child')
-            assert isinstance(cancelled, horsies.Applied), f'S: cancel {cancelled}'
+            cancelled = await app.cancel(stubborn, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='close the child')
+            assert isinstance(cancelled, perennial.Applied), f'S: cancel {cancelled}'
             end = await app.wait(stubborn, max_wait=STEP_BOUND)
-            assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), f'S: {end}'
+            assert isinstance(end, perennial.NotCompleted) and isinstance(end.reason, perennial.Cancelled), f'S: {end}'
         case Mode.SHARED_THREAD:
             ledger.open_gate(url, gate_name('quick', 'Q'))
             quick = await sent(app, prog.quick, 'Q')
             end = await app.wait(quick, max_wait=STEP_BOUND)
-            assert end == horsies.Completed(Done(stage='quick', label='Q')), f'Q: {end}'
+            assert end == perennial.Completed(Done(stage='quick', label='Q')), f'Q: {end}'
         case Mode.ISOLATED:
             raise AssertionError('an isolated child never closes beside a neighbour')
 
@@ -97,18 +97,18 @@ async def test_a_closed_shared_child_leaves_seats_for_the_wake_ups_of_other_runs
         await close_the_child(app, prog, url)
 
         started = await when_range_open(lambda: app.start(prog.timer_flow, Label(label='T')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         end = await app.wait(started.run, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Done(stage='timer', label='T')), f'T: {end}'
+        assert end == perennial.Completed(Done(stage='timer', label='T')), f'T: {end}'
         still = await app.state(hold)
-        assert isinstance(still, horsies.Found) and isinstance(still.value.state, horsies.TaskRunOpen), still
-        assert still.value.state.code is horsies.TaskRunStateCode.RUNNING, (
+        assert isinstance(still, perennial.Found) and isinstance(still.value.state, perennial.TaskRunOpen), still
+        assert still.value.state.code is perennial.TaskRunStateCode.RUNNING, (
             f'H: the timer flow completed while the closed child still held the neighbour: {still}'
         )
 
         ledger.open_gate(url, gate_name('hold', 'H'))
         hold_end = await app.wait(hold, max_wait=STEP_BOUND)
-        assert hold_end == horsies.Completed(Done(stage='hold', label='H')), f'H: {hold_end}'
+        assert hold_end == perennial.Completed(Done(stage='hold', label='H')), f'H: {hold_end}'
 
         async def retired() -> bool | None:
             return True if await inv.draining_children(app) == [] else None

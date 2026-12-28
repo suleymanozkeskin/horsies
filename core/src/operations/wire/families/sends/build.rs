@@ -160,7 +160,7 @@ pub(crate) fn workflow_start_item(
 pub(crate) fn narrow(value: i64) -> i16 {
     match i16::try_from(value) {
         Ok(narrowed) => narrowed,
-        Err(_) => crate::refusal::HorsiesDefect {
+        Err(_) => crate::refusal::PerennialDefect {
             subject: crate::refusal::DefectSubject::Component(
                 crate::refusal::CoreComponent::Dispatch,
             ),

@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     Attempt,
     Err,
     Execution,
@@ -43,7 +43,7 @@ class ReceiveReturnInput:
     quantity: int
 
 
-@horsies.task(
+@perennial.task(
     'receive_return',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -85,7 +85,7 @@ class InspectItemInput:
     return_id: str
 
 
-@horsies.task(
+@perennial.task(
     'inspect_item',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,
@@ -143,7 +143,7 @@ class RestockOrWriteoffInput:
     action: SettleAction
 
 
-@horsies.task(
+@perennial.task(
     'restock_or_writeoff',
     execution=Execution.ISOLATED,
     timeout=ISOLATED_TASK_TIMEOUT,

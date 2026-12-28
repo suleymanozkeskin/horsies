@@ -1,4 +1,4 @@
-# horsies API v10: the catalogs, the code families and the code profiles.
+# Perennial API v10: the catalogs, the code families and the code profiles.
 # The master of the three clients. A language file is a projection of this model; tools/check_parity.py compares them.
 #
 # - [retry]: the closed list of retry values. Every reason states one.
@@ -12,7 +12,7 @@
 # - [family.*]: named parts of one catalog, each with the core files that produce its codes.
 # - [profile.*]: the code set of a group of calls, per coded reason class, as a list of families.
 #   tools/gen_code_sets.py expands each profile to its exact sets (model/generated/code-sets.toml) and the Python
-#   Literal aliases (python/horsies/_codes.pyi).
+#   Literal aliases (python/perennial/_codes.pyi).
 
 [retry]
 members = [
@@ -49,16 +49,16 @@ CheckProblemCode = [
   { remove = "SIGNAL_REPLY_ON_GRAPH", source = "typed code cannot write it" },
   { remove = "INLINE_STEP_HAS_DEADLINE", source = "typed code cannot write it" },
   { remove = "INLINE_STEP_HAS_PRIORITY", source = "typed code cannot write it" },
-  { add = "BODY_SOURCE_NOT_AVAILABLE", source = "a finding of horsies check, never a refusal at create" },
-  { add = "BODY_SCAN_BOUND_REACHED", source = "a finding of horsies check, never a refusal at create" },
+  { add = "BODY_SOURCE_NOT_AVAILABLE", source = "a finding of Perennial check, never a refusal at create" },
+  { add = "BODY_SCAN_BOUND_REACHED", source = "a finding of Perennial check, never a refusal at create" },
   { add = "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", source = "the sibling of GRAPH_BUILDER_RAISED_ON_CHECK_INPUT" },
-  { add = "OUTCOME_DISCARDED_WITHOUT_IGNORE", source = "Python horsies check scans for `_ = <horsies call>`; clients = python" },
+  { add = "OUTCOME_DISCARDED_WITHOUT_IGNORE", source = "Python perennial check scans for `_ = <perennial call>`; clients = python" },
   { add = "DECLARED_ERROR_IS_FINAL", source = "typing test C3, a declared error class must not be final (the run-time copy subclasses it); clients = python" },
   { add = "RETRY_ON_UNHANDLED_MAYBE_OUTCOME", source = "a retry policy that names UNHANDLED_MAYBE_OUTCOME is refused at create, because the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice; clients = python, typescript, rust" },
   { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
   { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
   { add = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS", source = "the worker config sets database_step_connections to 0 for a shared group, and a workflow version of the mode of the group lists a database step task; reachable from `create` in every client" },
-  { add = "WORKER_HAS_NO_SCHEDULER", source = "a finding, never a problem: the definitions list a schedule, and the app has a worker and no scheduler; a worker lists every schedule of its set, because its start deletes the ones that it does not list, so another worker can be the one that fires them; `horsies check` lists it in every client" },
+  { add = "WORKER_HAS_NO_SCHEDULER", source = "a finding, never a problem: the definitions list a schedule, and the app has a worker and no scheduler; a worker lists every schedule of its set, because its start deletes the ones that it does not list, so another worker can be the one that fires them; `perennial check` lists it in every client" },
   { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
   { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },
   { add = "DURATION_NOT_WHOLE_SECONDS", source = "the interval of a schedule is a whole number of seconds (the sibling of DURATION_NOT_WHOLE_MICROSECONDS)" },
@@ -71,15 +71,15 @@ CheckProblemCode = [
   { add = "SCHEDULE_OPTION_NOT_FOR_TARGET", source = "a schedule names an option that its target does not take (an option of the target call, or priority or start_within on a workflow target); typed Rust code can write it; it was VALUE_OUT_OF_BOUND; clients = rust" },
   { add = "TEXT_NOT_UTF8", source = "a text of a check that is not valid UTF-8 (a name, a node id, a worker command); the subject names which text; all clients" },
   { add = "APP_DATABASE_NAME_REPEATED", source = "the configuration lists one app database name twice; it was VALUE_OUT_OF_BOUND in Rust and silently one entry in Python and TypeScript" },
-  { add = "CONFIG_KEY_UNKNOWN", source = "the configuration of Horsies.create has a key that it does not take; a program with no type check can give one, and it was ignored" },
+  { add = "CONFIG_KEY_UNKNOWN", source = "the configuration of Perennial.create has a key that it does not take; a program with no type check can give one, and it was ignored" },
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
   { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
   { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body or a graph builder with an unnameable step, child or node target, an unreadable body, or a context or a builder passed on, or a durable body that observes another run, must declare the possible targets in other_targets; check refuses it otherwise; the version's wait edges are named sites plus other_targets" },
   { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member with the name of the fact that holds its code: kind in TypeScript (the error is one flat object, so the member replaces the code and the reader sees another error), code in Python; also passed_up in Python, the method that every declared error has; clients = python, typescript" },
   { add = "ENDED_NODE_REQUIRED_BY_END_JOIN", source = "a node waits for the end of another node that completes_when needs to complete, so the node never runs after a failure; the sibling of OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN; found on the graphs of the check inputs; all clients" },
-  { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of horsies check, never a refusal at create: a body or a graph builder that declares other_targets has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no other_targets" },
-  { add = "STOP_REQUEST_NOT_READ", source = "a finding of horsies check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
+  { add = "WAIT_TARGET_NOT_NAMED", source = "a finding of Perennial check, never a refusal at create: a body or a graph builder that declares other_targets has a call whose target the scan cannot name; WAIT_TARGETS_NOT_DECLARED is the refusal with no other_targets" },
+  { add = "STOP_REQUEST_NOT_READ", source = "a finding of Perennial check, never a refusal at create: a task with LEAVE_TO_BODY whose body has no call of stop_request; a body can give its attempt to code that the scan does not read, so it is not proven wrong" },
   { add = "WAIT_MEMBER_NAME_REPEATED", source = "two members of one wait_first have the same name, so an answer cannot say which of them came first; the sibling of NODE_ID_REPEATED" },
   { add = "WAIT_MEMBER_LIST_NOT_LITERAL", source = "a wait_first takes its members from a list or an object that the call does not write (*members in Python): their count and their names are not fixed in the call" },
   { add = "WAIT_MEMBER_COUNT_ABOVE_MAXIMUM", source = "a wait_first with more than 8 members in the call; the types refuse it, and an untyped caller can write it; the sibling of END_HOOK_COUNT_ABOVE_MAXIMUM" },
@@ -104,7 +104,7 @@ DeployCode = [
   { add = "DATABASE_SERVER_VERSION_UNSUPPORTED", source = "PostgreSQL 16 is the minimum: the schema install reads server_version_num before any install statement and refuses a server below 160000 with this code and writes nothing; no upper bound" },
   { add = "WAKE_UP_ROUTE_NOT_REGISTERED", source = "the wake-up route of a registered workflow version is not registered; it was refused with WORKFLOW_VERSION_NOT_REGISTERED" },
   { add = "TASK_NOT_QUEUED", source = "a registered task that is not a queued task (an inline task or a database step task) cannot be sent; it was refused with TASK_NOT_REGISTERED" },
-  { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that horsies does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
+  { add = "DATABASE_CONNECTION_VARIABLE_REFUSED", source = "a set libpq variable that Perennial does not apply (PGSSLMODE with no sslmode in the URL, PGSERVICE): the variable was read and is refused; it was refused with DATABASE_CONNECTION_SETTINGS_UNREADABLE" },
   { add = "DATABASE_PASSWORD_MISSING", source = "the server asks for a password and the connection has none (the URL, PGPASSWORD and ~/.pgpass give none): the driver stops with no SQLSTATE, and a retry meets the same configuration" },
   { add = "DATABASE_AUTHENTICATION_FAILED_IN_CLIENT", source = "the client could not complete the login exchange the server asked for (a login method that the driver does not have, a required channel binding that the server does not use, a wrong SCRAM proof of the server): no SQLSTATE, and a retry meets the same exchange" },
   { add = "APP_PRELOAD_REFUSED", source = "Worker(child_preload=ChildPreload.APP), Python only: the preload process did not load the app that the children would share (its import failed, or it left a thread or a socket behind); in every other mode, and in the other clients, no worker gives it" },
@@ -175,7 +175,7 @@ members = [
   "WORKER_THREAD_CPUS_REFUSED", "CHILD_START_HOOK_FAILED", "CHILD_BOOT_ATTEMPTS_EXHAUSTED",
   "CHILD_SLOT_DEFECTS_REPEATED", "CHILD_BASELINE_OVER_LIMIT", "APP_PRELOAD_REFUSED", "SESSION_URL_KEEPS_NO_SESSION_STATE",
   "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED", "LISTENER_SUBSCRIPTION_LIMIT_REACHED", "DATABASE_DATA_CORRUPTED",
-  "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+  "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD",
   "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION",
   "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID",
   "DATABASE_TABLE_MISSING",
@@ -328,7 +328,7 @@ members = [
   "DURABLE_BODY_CONCURRENCY_PRIMITIVE", "DURABLE_BODY_SWALLOWS_SUSPEND", "STEP_CALL_NOT_IN_DEFINITIONS",
   "INLINE_STEP_ISOLATION_REFUSED", "OBSERVED_RUN_NOT_IN_DEFINITIONS", "SENT_RUN_NOT_IN_DEFINITIONS",
   "END_HOOK_CYCLE", "END_HOOK_TARGET_MAXIMUM_REACHED", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
-  "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
+  "RECORD_FUNCTION_CALLS_ENGINE", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
   "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
   "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
   "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED", "SIGNAL_MATCH_KEY_RULE_CHANGED",
@@ -341,7 +341,7 @@ members = [
   "SCHEDULE_NAME_OWNED_BY_DATA", "SCHEDULE_NAME_OWNED_BY_OTHER_SET", "CHILD_PROCESS_EXIT_NOT_SEEN", "SYNCHRONOUS_REPLICATION_OFF",
   "SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED", "VALUE_COMPRESSION_WITHOUT_LZ4", "IDLE_TRANSACTION_TIMEOUT_OFF", "SHARED_LOCK_TABLE_SMALL_FOR_BATCHES", "VALUE_CODEC_CANNOT_DECODE",
   "TASK_RUNS_WITHOUT_LIVE_WORKER", "SCHEDULE_STORED_INPUT_DOES_NOT_FIT",
-  "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
+  "GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS", "APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_UNREADABLE", "APP_DATABASE_RELAY_WITHOUT_LISTEN",
   "SERVER_CONNECTION_LIMIT_UNREADABLE", "BODY_SOURCE_NOT_AVAILABLE", "BODY_SCAN_BOUND_REACHED",
   "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "OUTCOME_DISCARDED_WITHOUT_IGNORE", "DECLARED_ERROR_IS_FINAL",
   "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE",
@@ -426,7 +426,7 @@ WAIT_MEMBER_NAME_NOT_IDENTIFIER = ["python", "typescript"]  # the name of an arm
 WAIT_MEMBER_LIST_NOT_LITERAL = ["python", "typescript"]  # each member of a Rust wait is an arm of the macro
 WAIT_MEMBER_COUNT_ABOVE_MAXIMUM = ["python", "typescript"]  # the macro of a Rust wait does not compile with more arms
 WAIT_MEMBER_NAME_EMPTY = ["python", "typescript"]  # the name of an arm of the Rust macro is an identifier, which is never empty
-RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
+RECORD_FUNCTION_CALLS_ENGINE = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
 SIGNAL_MATCH_KEY_MISSING = ["python", "typescript"]  # the type of a Rust signal refuses the wait
@@ -444,7 +444,7 @@ OBSERVED_RUN_NOT_IN_DEFINITIONS = []
 
 [family.t_database]
 catalog = "TransientCode"
-source = "core/src/db/failure.rs, core/src/refusal/convert/database.rs: every statement on the horsies database"
+source = "core/src/db/failure.rs, core/src/refusal/convert/database.rs: every statement on the Perennial database"
 codes = [
   "DATABASE_UNREACHABLE", "DATABASE_CONNECTION_LOST", "DATABASE_POOL_WAIT_TIMED_OUT",
   "DATABASE_CONNECTION_LIMIT_REACHED", "DATABASE_SERVER_RESOURCES_EXHAUSTED", "DATABASE_SERVER_OUT_OF_MEMORY",
@@ -592,7 +592,7 @@ codes = ["RUN_VALUE_UNREADABLE", "RUN_ERROR_CODE_UNKNOWN", "VALUE_CODEC_REFUSED"
 
 [family.x_already_aborted]
 catalog = "CallerTransactionCode"
-source = "SQLSTATE 25P02 on a caller connection: the caller's transaction was aborted before this call (a statement or a horsies call before it failed); the core gives it"
+source = "SQLSTATE 25P02 on a caller connection: the caller's transaction was aborted before this call (a statement or a Perennial call before it failed); the core gives it"
 codes = ["TRANSACTION_ALREADY_ABORTED"]
 
 [family.d_caller_connection]
@@ -608,7 +608,7 @@ codes = ["APP_DATABASE_READ_REFUSED"]
 [family.d_app_outbox]
 catalog = "DeployCode"
 source = "core/src/broker/outbox.rs, core/src/operations/ops/install_outbox.rs"
-codes = ["APP_DATABASE_IS_HORSIES_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
+codes = ["APP_DATABASE_IS_ENGINE_DATABASE", "APP_DATABASE_OUTBOX_SCHEMA_OLD", "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"]
 
 [family.d_schedule]
 catalog = "DeployCode"
@@ -665,7 +665,7 @@ codes = [
 
 [family.i_option_key]
 catalog = "InvalidCallCode"
-source = "clients/typescript/horsies/src/engine/option_keys.ts: a key that a call does not take"
+source = "clients/typescript/perennial/src/engine/option_keys.ts: a key that a call does not take"
 codes = ["OPTION_KEY_UNKNOWN"]
 
 [family.i_input]
@@ -700,7 +700,7 @@ codes = ["TEXT_HAS_NUL"]
 
 [family.i_time_maximum]
 catalog = "InvalidCallCode"
-source = "core/src/operations/wire/scalars.rs, clients/typescript/horsies/src/engine/call_arguments.ts: a point in time that is no due time, above the last one that the wire holds; TypeScript also for an invalid Date"
+source = "core/src/operations/wire/scalars.rs, clients/typescript/perennial/src/engine/call_arguments.ts: a point in time that is no due time, above the last one that the wire holds; TypeScript also for an invalid Date"
 codes = ["DUE_TIME_OVER_MAXIMUM"]
 
 [family.i_time]
@@ -730,7 +730,7 @@ codes = ["NAME_INVALID"]
 
 [family.i_batch]
 catalog = "InvalidCallCode"
-source = "core/src/core/history/enqueue.rs, clients/rust/horsies/src/wire.rs"
+source = "core/src/core/history/enqueue.rs, clients/rust/perennial/src/wire.rs"
 codes = ["KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "BATCH_EMPTY"]
 
 [family.i_parse]
@@ -790,7 +790,7 @@ codes = ["NOT_A_FIRE_TIME_OF_PATTERN"]
 
 [family.i_caller_transaction]
 catalog = "InvalidCallCode"
-source = "the clients: clients/python/horsies/core/caller_tx.py and clients/typescript/horsies/src/engine/caller_tx.ts ask the driver for its transaction state; a Rust adapter whose type guarantees a transaction has no producer"
+source = "the clients: clients/python/perennial/core/caller_tx.py and clients/typescript/perennial/src/engine/caller_tx.ts ask the driver for its transaction state; a Rust adapter whose type guarantees a transaction has no producer"
 codes = ["CALLER_TRANSACTION_NOT_OPEN"]
 
 [family.i_text_utf8]
@@ -820,7 +820,7 @@ codes = ["TIME_ZONE_MISSING"]
 
 [family.i_worker_config]
 catalog = "InvalidCallCode"
-source = "core/src/client/serve.rs; the clients: clients/python/horsies/core/worker/child_entry.py and the TypeScript serve path give WORKER_ENTRY_NOT_RERUNNABLE"
+source = "core/src/client/serve.rs; the clients: clients/python/perennial/core/worker/child_entry.py and the TypeScript serve path give WORKER_ENTRY_NOT_RERUNNABLE"
 codes = ["WORKER_CONFIG_MISSING", "WORKER_ENTRY_NOT_RERUNNABLE"]
 
 [family.i_test_database]
@@ -1296,7 +1296,7 @@ from = "tx_rerun"
 add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
-# A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
+# A call on a separate app database writes one outbox row with the caller connection; Perennial applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
 InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul", "i_option_key"]
@@ -1596,7 +1596,7 @@ SENT_RUN_NOT_IN_DEFINITIONS = "List the sent task or the started workflow in `De
 END_HOOK_CYCLE = "Break the cycle: a run end hook must not lead back to its own workflow."
 END_HOOK_TARGET_MAXIMUM_REACHED = "Name fewer end hook targets in this build; the detail states how many rows they make."
 RUN_LIMIT_KEY_ON_END_HOOK_TARGET = "Use a hook target whose run limit is not keyed by an input field, or remove the hook."
-RECORD_FUNCTION_CALLS_HORSIES = "Do not call horsies or the context inside a `record` function: record only a computation."
+RECORD_FUNCTION_CALLS_ENGINE = "Do not call Perennial or the context inside a `record` function: record only a computation."
 RECORD_FUNCTION_DOES_IO = "Move the I/O out of the `record` function into a step."
 PATCH_NOT_DECLARED = "List the patch in `patches` of the durable function."
 NEW_SEGMENT_OF_ANOTHER_WORKFLOW = "Start a new segment of this same workflow; start another workflow with `ctx.start`."
@@ -1629,18 +1629,18 @@ SCHEDULE_NAME_OWNED_BY_OTHER_SET = "Rename the schedule, or deploy its old sched
 CHILD_PROCESS_EXIT_NOT_SEEN = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."
 SYNCHRONOUS_REPLICATION_OFF = "Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover."
 SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED = "Set `default_transaction_isolation` to `read committed` for the server, the database or the role, or begin each transaction that you give to `app.transaction` at READ COMMITTED."
-VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the horsies schema the lz4 setting: a restored schema can lack it."
+VALUE_COMPRESSION_WITHOUT_LZ4 = "Use a PostgreSQL server that is built with lz4. If the server has it, give the columns of the Perennial schema the lz4 setting: a restored schema can lack it."
 IDLE_TRANSACTION_TIMEOUT_OFF = "Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit."
 SHARED_LOCK_TABLE_SMALL_FOR_BATCHES = "Raise `max_locks_per_transaction` of the server, or lower `batches_at_once` of the cluster settings."
 VALUE_CODEC_CANNOT_DECODE = "Make the value codec of this build read the stored values: keep the old format readable."
 TASK_RUNS_WITHOUT_LIVE_WORKER = "Start a worker that registers the task."
 SCHEDULE_STORED_INPUT_DOES_NOT_FIT = "Change the stored input of the schedule (`schedules.change`) to the target's input type, or keep the old input type."
 GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS = "Keep the graph builder in this build until its unbuilt runs are built, or cancel those runs."
-APP_DATABASE_IS_HORSIES_DATABASE = "Point the app database at another database than the horsies database, or remove it from the configuration."
+APP_DATABASE_IS_ENGINE_DATABASE = "Point the app database at another database than the Perennial database, or remove it from the configuration."
 APP_DATABASE_UNREADABLE = "Check the URL of the app database and grant its role read access."
 APP_DATABASE_RELAY_WITHOUT_LISTEN = "Check that the app database answers on its LISTEN URL. The worker tries the LISTEN again by itself; its log has the cause."
-SERVER_CONNECTION_LIMIT_UNREADABLE = "Grant the role of horsies the right to read `max_connections`."
-OUTCOME_DISCARDED_WITHOUT_IGNORE = "Handle the outcome, or discard it on purpose with `horsies.ignore(...)`."
+SERVER_CONNECTION_LIMIT_UNREADABLE = "Grant the role of Perennial the right to read `max_connections`."
+OUTCOME_DISCARDED_WITHOUT_IGNORE = "Handle the outcome, or discard it on purpose with `perennial.ignore(...)`."
 DECLARED_ERROR_IS_FINAL = "Remove `@final` from the declared error class."
 CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "Remove the cancel grace: a thread seat cannot be cancelled."
 WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "Add a child process group of the task's mode, or an isolated group, to the worker profile."

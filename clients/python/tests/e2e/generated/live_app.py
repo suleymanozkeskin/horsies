@@ -10,7 +10,7 @@ import functools
 from datetime import timedelta
 from typing import Final, get_args
 
-import horsies
+import perennial
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.palette import palette
 from tests.e2e.generated.live_hold import body_timeout
@@ -37,19 +37,19 @@ WAKE_UP_LIMIT_MARGIN: Final[timedelta] = timedelta(seconds=60)
 is not below the wake-up time limit (an inline step runs inside a wake-up of a shared seat)."""
 
 
-def live_worker(name: str) -> horsies.Worker:
+def live_worker(name: str) -> perennial.Worker:
     """A worker with all three child groups and the short liveness of the scenario workers (`common`), whose wake-up time
     limit is above the body timeout of the palette."""
-    return horsies.Worker(
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(
             count=1, seats_per_process=SHARED_SEATS_PER_PROCESS, max_drain_time=MAX_DRAIN_TIME
         ),
-        shared_thread=horsies.SharedThreadProcesses(
+        shared_thread=perennial.SharedThreadProcesses(
             count=1, seats_per_process=SHARED_SEATS_PER_PROCESS, max_drain_time=MAX_DRAIN_TIME
         ),
-        workflows=horsies.WorkflowPolicy(
+        workflows=perennial.WorkflowPolicy(
             wake_up_crash_limit=WAKE_UP_CRASH_LIMIT, wake_up_time_limit=body_timeout() + WAKE_UP_LIMIT_MARGIN
         ),
         claim_lease=CLAIM_LEASE,
@@ -61,17 +61,17 @@ def live_worker(name: str) -> horsies.Worker:
 
 
 @functools.cache
-def live_app(mode: Mode) -> horsies.AsyncHorsies:
+def live_app(mode: Mode) -> perennial.AsyncPerennial:
     """The app that a live worker of `mode` serves."""
     return worker_app(palette(mode).definitions, live_worker(f'gen-{mode}'))
 
 
 def locator_of(mode: Mode) -> str:
-    """The locator text of the app of `mode`, for `horsies worker`."""
+    """The locator text of the app of `mode`, for `perennial worker`."""
     return f'tests.e2e.generated.live_app:app_{mode}'
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the app of a mode, for the worker command."""
     for mode in get_args(Mode):
         if name == f'app_{mode}':

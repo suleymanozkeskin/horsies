@@ -40,11 +40,11 @@ fn orders_at(url: &str) -> AppDatabasesManifest {
 /// was created: the reply of a statement of the install is lost.
 #[tokio::test]
 async fn an_install_whose_connection_is_lost_tries_again_and_installs_the_outbox() {
-    let horsies = TestDatabase::create().await;
+    let perennial = TestDatabase::create().await;
     let app = TestDatabase::create_empty().await;
     let proxy = TaskFaultProxy::start_for_url(app.url()).await;
     let client = client_with(
-        horsies.url(),
+        perennial.url(),
         orders_at(&proxy.plaintext_url_for(app.url())),
     );
     proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"CREATE INDEX"));
@@ -61,5 +61,5 @@ async fn an_install_whose_connection_is_lost_tries_again_and_installs_the_outbox
     assert_eq!(client.repair_counts().transient_retried, 1);
     let _closed = client.close().await;
     app.drop().await;
-    horsies.drop().await;
+    perennial.drop().await;
 }

@@ -4,7 +4,7 @@
 # A negative test passes when tsc refuses the file (exit code not 0), every marked line has an error with the marked
 # code (`ANY`: any code), and no error is on an unmarked line or in another file. `fixture` is the control: tsc must
 # accept it. `n3` is the dropped-outcome test: tsc has no check for an unused value, so tsc must accept it; the lint
-# rule `horsies/no-dropped-result` refuses it (see `../lint/`). The script only runs the type checker.
+# rule `perennial/no-dropped-result` refuses it (see `../lint/`). The script only runs the type checker.
 set -u
 
 cd "$(dirname "$0")" || exit 2

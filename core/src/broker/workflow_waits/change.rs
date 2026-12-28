@@ -337,9 +337,9 @@ static CHANGE_WAIT_CHECKOUT: TypedStatement =
 static RESOLVE_VALUE_NAME: TypedStatement = TypedStatement::new(
     "workflow_waits_change_resolve_value_name",
     "SELECT vn.value_name_id \
-     FROM horsies.horsies_value_names vn \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = vn.workflow_id \
-     JOIN horsies.horsies_workflow_runs r ON r.workflow_version_id = wv.workflow_version_id \
+     FROM perennial.perennial_value_names vn \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = vn.workflow_id \
+     JOIN perennial.perennial_workflow_runs r ON r.workflow_version_id = wv.workflow_version_id \
      WHERE vn.owner_kind = 2 AND vn.name = $3 AND r.id = $1 AND r.retention_class_id = $2",
     &[
         ParameterType::Uuid,
@@ -548,9 +548,9 @@ async fn read_state_once(watch: &Watch<'_>) -> Result<Read, ChangeWaitError> {
             reason: format!("retention_class_id {class} is not registered"),
         });
     };
-    let leaf = retention_leaf_name("horsies_workflow_runs", id, class, meta)?;
+    let leaf = retention_leaf_name("perennial_workflow_runs", id, class, meta)?;
     let sql = format!(
-        "SELECT state, state_change_seq FROM horsies.{leaf} WHERE id = $1 AND retention_class_id = $2"
+        "SELECT state, state_change_seq FROM perennial.{leaf} WHERE id = $1 AND retention_class_id = $2"
     );
     let rows = query_unnamed_on(
         &mut conn,

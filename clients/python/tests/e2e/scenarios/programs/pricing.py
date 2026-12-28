@@ -11,7 +11,7 @@ A child starts on the version that its parent's code calls: the family of a buil
 build registers.
 
 `program(mode, versions)` builds the definitions of a worker that registers the versions `versions`. The worker reads
-them from the environment variable `HORSIES_E2E_VER03_VERSIONS` (`1`, `1,2`, `1,2,3`) when its module loads.
+them from the environment variable `PERENNIAL_E2E_VER03_VERSIONS` (`1`, `1,2`, `1,2,3`) when its module loads.
 `app_<mode>` is the worker app (shared_async).
 """
 
@@ -22,12 +22,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
-VERSIONS_VARIABLE: Final = 'HORSIES_E2E_VER03_VERSIONS'
+VERSIONS_VARIABLE: Final = 'PERENNIAL_E2E_VER03_VERSIONS'
 ALL_VERSIONS: Final = (1, 2, 3)
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 GO_WINDOW: Final = timedelta(minutes=10)
@@ -36,15 +36,15 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 6
 
 
-@horsies.signal('ver03_go', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('ver03_go', buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     by: str
 
 
-@horsies.signal('ver03_begin', buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('ver03_begin', buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Begin(horsies.Signal):
+class Begin(perennial.Signal):
     by: str
 
 
@@ -69,18 +69,18 @@ class Priced:
 class Program:
     mode: Mode
     versions: tuple[int, ...]
-    definitions: horsies.Definitions
-    price_runs: dict[int, horsies.DurableFunction[Label, Priced, Any]]
-    price_family: horsies.DurableFunction[Label, Priced, Any]
+    definitions: perennial.Definitions
+    price_runs: dict[int, perennial.DurableFunction[Label, Priced, Any]]
+    price_family: perennial.DurableFunction[Label, Priced, Any]
     tasks: dict[str, Any]  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
 
-def _step_task(name: str, effect: str, execution: horsies.Execution) -> horsies.Task[Label, Step, Never]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
-    async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Step]:
+def _step_task(name: str, effect: str, execution: perennial.Execution) -> perennial.Task[Label, Step, Never]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT)
+    async def body(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Step]:
         await ledger.record_start_async(effect, value.label, facts_of(attempt))
         await ledger.apply_effect_async(effect, value.label, facts_of(attempt))
-        return horsies.Ok(Step(label=value.label, step=effect))
+        return perennial.Ok(Step(label=value.label, step=effect))
 
     return body
 
@@ -92,96 +92,96 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     execution = mode.execution
     tasks = {effect: _step_task(f'ver03_{effect}', effect, execution) for effect in ('quote', 'finalize', 'audit', 'screen')}
     quote, finalize, audit, screen = tasks['quote'], tasks['finalize'], tasks['audit'], tasks['screen']
-    async def await_go(ctx: horsies.AsyncWorkflowContext, value: Label) -> None:
+    async def await_go(ctx: perennial.AsyncWorkflowContext, value: Label) -> None:
         match await ctx.wait(Go.arrival(match_key=value.label), until=GO_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 return
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
 
     price_runs: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if 1 in versions:
 
-        @horsies.durable_function('ver03_price_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
-        async def price_run_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
+        @perennial.durable_function('ver03_price_run', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        async def price_run_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
             await await_go(ctx, value)
             match await ctx.run_step(finalize, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
-                    return horsies.Ok(Priced(label=value.label, code_version=1))
+                case perennial.Completed():
+                    return perennial.Ok(Priced(label=value.label, code_version=1))
 
         price_runs[1] = price_run_1
     if 2 in versions:
 
-        @horsies.durable_function('ver03_price_run', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
-        async def price_run_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
+        @perennial.durable_function('ver03_price_run', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        async def price_run_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(quote, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
             await await_go(ctx, value)
             match await ctx.run_step(finalize, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
             match await ctx.run_step(audit, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
-                    return horsies.Ok(Priced(label=value.label, code_version=2))
+                case perennial.Completed():
+                    return perennial.Ok(Priced(label=value.label, code_version=2))
 
         price_runs[2] = price_run_2
     if 3 in versions:
 
-        @horsies.durable_function('ver03_price_run', version=3, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
-        async def price_run_3(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
+        @perennial.durable_function('ver03_price_run', version=3, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,))
+        async def price_run_3(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
             match await ctx.run_step(screen, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
             match await ctx.run_step(quote, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
+                case perennial.Completed():
                     pass
             await await_go(ctx, value)
             match await ctx.run_step(finalize, value):
-                case horsies.NotCompleted() as failure:
+                case perennial.NotCompleted() as failure:
                     return failure
-                case horsies.Completed():
-                    return horsies.Ok(Priced(label=value.label, code_version=3))
+                case perennial.Completed():
+                    return perennial.Ok(Priced(label=value.label, code_version=3))
 
         price_runs[3] = price_run_3
     assert price_runs, 'every worker of VER-03 registers at least version 1'
     child_definition = price_runs[max(price_runs)]
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'ver03_price_family', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Begin,)
     )
-    async def price_family(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Priced]:
+    async def price_family(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Priced]:
         match await ctx.wait(Begin.arrival(match_key=value.label), until=GO_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Begin within the window')
         match await ctx.run_child(child_definition, Label(label=f'{value.label}-child')):
-            case horsies.Completed(priced):
-                return horsies.Ok(priced)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(priced):
+                return perennial.Ok(priced)
+            case perennial.NotCompleted() as failure:
                 return failure
             case other:
                 raise AssertionError(f'unexpected child outcome: {other!r}')
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=tuple(tasks.values()), workflows=(*price_runs.values(), price_family)
     )
     return Program(
@@ -190,13 +190,13 @@ def program(mode: Mode, versions: tuple[int, ...]) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     versions = tuple(int(v) for v in environment.required_variable(VERSIONS_VARIABLE).split(','))
     worker = mixed_worker(f'ver03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode, versions).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode, of the versions that the environment names."""
     for mode in (Mode.SHARED_ASYNC,):
         if name == f'app_{mode.value}':

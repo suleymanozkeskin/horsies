@@ -1,7 +1,7 @@
 {
   "extends": "./pyproject.toml",
   "include": [
-    "horsies",
+    "perennial",
     "tests/unit/made_up_fact_scan.py",
     "tests/unit/source_scan_support.py",
     "tests/unit/test_exhaustive_matches.py",

@@ -297,7 +297,7 @@ async fn insert_ended_wait_outcomes_in(
 ) -> Result<LeafAnswer<()>, BrokerError> {
     let begun = ctx.start.begun;
     let sql = format!(
-        "INSERT INTO horsies.{} ( \
+        "INSERT INTO perennial.{} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) \

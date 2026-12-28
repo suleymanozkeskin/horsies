@@ -48,7 +48,7 @@ async fn run_and_leaf(client: &Client, run: Uuid) -> (WorkflowRunLocation, Strin
     let row = client
         .query_one(
             "SELECT r.retention_class_id, c.relname::text \
-             FROM horsies.horsies_workflow_runs r JOIN pg_class c ON c.oid = r.tableoid \
+             FROM perennial.perennial_workflow_runs r JOIN pg_class c ON c.oid = r.tableoid \
              WHERE r.id = $1",
             &[&run],
         )
@@ -138,7 +138,7 @@ async fn a_session_waits_for_a_lock(observer: &Client) {
 async fn let_go_when_a_session_waits(holder: &Client, observer: &Client) -> DateTime<Utc> {
     a_session_waits_for_a_lock(observer).await;
     let let_go_after: DateTime<Utc> = holder
-        .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+        .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
         .await
         .expect("the clock of the database")
         .get(0);
@@ -168,7 +168,7 @@ async fn lock_behind(
 async fn take_the_exclusive_lock(holder: &Client, run: Uuid) {
     let _locked = holder
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &run],
         )
         .await
@@ -180,7 +180,7 @@ async fn take_the_exclusive_lock(holder: &Client, run: Uuid) {
 async fn take_the_row_lock(holder: &Client, run: Uuid, leaf: &str) {
     let _locked = holder
         .execute(
-            &format!("SELECT id FROM horsies.{leaf} WHERE id = $1 FOR UPDATE"),
+            &format!("SELECT id FROM perennial.{leaf} WHERE id = $1 FOR UPDATE"),
             &[&run],
         )
         .await
@@ -252,7 +252,7 @@ async fn the_lock_statement_reads_the_row_as_it_is_after_its_wait() {
     // only when its table has a name that the scan knows.
     let changed_to: i32 = holder
         .query_one(
-            "UPDATE horsies.horsies_workflow_runs SET next_ended_rank = next_ended_rank + 1 \
+            "UPDATE perennial.perennial_workflow_runs SET next_ended_rank = next_ended_rank + 1 \
              WHERE id = $1 RETURNING next_ended_rank",
             &[&run],
         )
@@ -348,7 +348,7 @@ async fn the_lock_statement_of_a_claimed_run_gives_no_row_when_its_claim_is_lost
     // Through the table, as in the test of the row after the wait.
     let changed = holder
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET wake_up_generation = wake_up_generation + 1 \
+            "UPDATE perennial.perennial_workflow_runs SET wake_up_generation = wake_up_generation + 1 \
              WHERE id = $1",
             &[&run],
         )

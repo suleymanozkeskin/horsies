@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AppDatabase, Client, Config, Database, Definitions, InvalidConfig, RelayWake,
     SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
@@ -21,10 +21,10 @@ pub fn definitions() -> Definitions {
 /// Sender-only web client (no worker) for saving orders, delivering payment webhooks,
 /// and reading published checkout stages on the shop page.
 pub fn create_web_client(
-    horsies_db_url: &str,
+    perennial_db_url: &str,
     orders_db_url: &str,
 ) -> Result<Client, InvalidConfig> {
-    let db = Database::new(horsies_db_url);
+    let db = Database::new(perennial_db_url);
     let orders_db = AppDatabase::new(
         ORDERS_APP_DATABASE,
         orders_db_url,
@@ -35,7 +35,7 @@ pub fn create_web_client(
 }
 
 pub fn create_worker_client(
-    horsies_db_url: &str,
+    perennial_db_url: &str,
     orders_db_url: &str,
 ) -> Result<Client, InvalidConfig> {
     let spec = SharedProcessSpec {
@@ -47,7 +47,7 @@ pub fn create_worker_client(
         .shared_async(SharedAsyncProcesses::new(spec))
         .workflows(WorkflowPolicy::new(5))
         .shutdown_wait_limit(Duration::from_secs(120));
-    let db = Database::new(horsies_db_url);
+    let db = Database::new(perennial_db_url);
     let orders_db = AppDatabase::new(
         ORDERS_APP_DATABASE,
         orders_db_url,

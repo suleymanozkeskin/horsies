@@ -217,7 +217,7 @@ fn the_answer_of_a_command_reads_back_for_each_effect() {
 /// `RelayedReplyUnreadable`, raised.
 #[test]
 fn a_reply_that_has_no_answer_member_raises_the_unreadable_reply_defect() {
-    use crate::refusal::{ContractDefect, DefectCause, HorsiesDefect};
+    use crate::refusal::{ContractDefect, DefectCause, PerennialDefect};
     let reply = WireReply::Answered {
         meta: b"{}".to_vec(),
         values: Vec::new(),
@@ -225,7 +225,7 @@ fn a_reply_that_has_no_answer_member_raises_the_unreadable_reply_defect() {
     let unwound = std::panic::catch_unwind(|| read_reply::<CommandApplied>(reply));
     let defect = unwound
         .expect_err("the reader raises")
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the payload is the defect");
     assert_eq!(
         defect.cause,

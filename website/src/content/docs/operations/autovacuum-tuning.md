@@ -1,14 +1,14 @@
 ---
 title: Autovacuum Tuning
 section: shared
-summary: The per-table autovacuum settings that the horsies schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up.
+summary: The per-table autovacuum settings that the Perennial schema applies to its high-churn tables, why the default autovacuum_naptime is enough, how an old transaction makes claims slower, and the queries that verify that vacuum keeps up.
 related: [../configuration/remote-postgres, ../internals/database-schema, deployment-topology]
 tags: [operations, autovacuum, postgres, maintenance]
 ---
 
 # Autovacuum Tuning
 
-The queue tables of horsies are rewritten many times between a send and an end. Every rewrite leaves a dead row. PostgreSQL removes dead rows with autovacuum. The default trigger of autovacuum (50 dead rows plus 20 % of the live rows) is too slow for a table that churns.
+The queue tables of Perennial are rewritten many times between a send and an end. Every rewrite leaves a dead row. PostgreSQL removes dead rows with autovacuum. The default trigger of autovacuum (50 dead rows plus 20 % of the live rows) is too slow for a table that churns.
 
 ## Client Forms
 
@@ -16,27 +16,27 @@ The schema and the server setting are the same for every client. Only the comman
 
 | Python | TypeScript | Rust |
 |--------|------------|------|
-| `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` (the binary calls `horsies::cli::run(client)`) |
+| `perennial check <module:app> --live` | `perennial check ./setup.ts --live` | `<binary> check --live` (the binary calls `perennial::cli::run(client)`) |
 
 The same check is a call: `app.ops.check_live()` in Python, `app.ops.checkLive()` in TypeScript, `app.ops().check_live()` in Rust. The commands in the text of this page are the Python commands.
 
 ## What the Schema Sets
 
-The horsies schema sets the storage parameters of its tables when it installs them. You do not run `ALTER TABLE` yourself. The tables with a fixed vacuum trigger (`autovacuum_vacuum_scale_factor = 0`, `autovacuum_vacuum_threshold = 1000`, unless the table says otherwise) are:
+The Perennial schema sets the storage parameters of its tables when it installs them. You do not run `ALTER TABLE` yourself. The tables with a fixed vacuum trigger (`autovacuum_vacuum_scale_factor = 0`, `autovacuum_vacuum_threshold = 1000`, unless the table says otherwise) are:
 
 | Table | `fillfactor` | Trigger |
 |-------|--------------|---------|
-| `horsies_attempt_queue` | 80 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
-| `horsies_wake_up_queue` | 70 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
-| `horsies_workflow_run_inbox` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
-| `horsies_feed_pending` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
-| `horsies_workflow_run_open_waits`, `horsies_workflow_run_quarantines`, `horsies_workflow_run_ready_steps`, `horsies_run_change_waiters`, `horsies_run_change_notices`, `horsies_operator_commands` | 100 | 1,000 dead rows |
-| `horsies_caller_commands` | 90 | 1,000 dead rows |
-| `horsies_idempotency_keys` | 100 | 10,000 dead rows |
+| `perennial_attempt_queue` | 80 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_wake_up_queue` | 70 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_workflow_run_inbox` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_feed_pending` | 100 | 1,000 dead rows; no cost delay; insert trigger at 10,000 rows |
+| `perennial_workflow_run_open_waits`, `perennial_workflow_run_quarantines`, `perennial_workflow_run_ready_steps`, `perennial_run_change_waiters`, `perennial_run_change_notices`, `perennial_operator_commands` | 100 | 1,000 dead rows |
+| `perennial_caller_commands` | 90 | 1,000 dead rows |
+| `perennial_idempotency_keys` | 100 | 10,000 dead rows |
 
-Tables that are updated in place and stay small (`horsies_workers`, `horsies_queue_permit_stripes`, `horsies_run_limit_keys`, `horsies_run_limit_places`, `horsies_feed_readers`, `horsies_feed_counter`) have a lower `fillfactor` (50 to 70) so that updates stay on the same page.
+Tables that are updated in place and stay small (`perennial_workers`, `perennial_queue_permit_stripes`, `perennial_run_limit_keys`, `perennial_run_limit_places`, `perennial_feed_readers`, `perennial_feed_counter`) have a lower `fillfactor` (50 to 70) so that updates stay on the same page.
 
-The fact tables (task runs, workflow runs, steps) are partitioned by retention class and by time. Their leaves get their storage parameters when the partition manager creates them. See [Retention Config](/horsies/configuration/retention-config/).
+The fact tables (task runs, workflow runs, steps) are partitioned by retention class and by time. Their leaves get their storage parameters when the partition manager creates them. See [Retention Config](/perennial/configuration/retention-config/).
 
 ## What You Set
 
@@ -48,10 +48,10 @@ The table compares 1 s with 1 min: PostgreSQL 18, one worker, tasks only, 10 min
 |-------------|-----|-------|
 | Pages of one claim at 250 tasks/s | 25 | 25 |
 | Pages of one claim at 30 tasks/s | 18 | 19 |
-| Most dead rows in `horsies_attempt_queue` at 250 tasks/s | 2,533 | 38,608 |
-| Most dead rows in `horsies_attempt_queue` at 30 tasks/s | 1,039 | 5,379 |
-| Largest size of `horsies_attempt_queue` at 250 tasks/s | 0.4 MiB | 5.3 MiB |
-| Pages of one scan of `horsies_feed_pending` at 250 tasks/s | 14 | 181 |
+| Most dead rows in `perennial_attempt_queue` at 250 tasks/s | 2,533 | 38,608 |
+| Most dead rows in `perennial_attempt_queue` at 30 tasks/s | 1,039 | 5,379 |
+| Largest size of `perennial_attempt_queue` at 250 tasks/s | 0.4 MiB | 5.3 MiB |
+| Pages of one scan of `perennial_feed_pending` at 250 tasks/s | 14 | 181 |
 | Planning time for each task, one task at a time, one every 30 ms | 0.388 ms | 0.052 ms |
 
 The same comparison for durable functions: one worker with 8 shared async children, 96 open runs with 10 queued steps each, 5 minutes for each setting, about 107,000 steps.
@@ -74,11 +74,11 @@ SELECT relname,
        last_autovacuum,
        now() - last_autovacuum AS autovacuum_age
 FROM pg_stat_user_tables
-WHERE schemaname = 'horsies' AND relname LIKE 'horsies_%'
+WHERE schemaname = 'perennial' AND relname LIKE 'perennial_%'
 ORDER BY n_dead_tup DESC;
 ```
 
-A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. `horsies check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
+A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. `perennial check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
 
 ## Old Transactions on the Same Server
 
@@ -86,7 +86,7 @@ An open transaction that has written something makes the claims slower until it 
 
 The read that finds 10 waiting tasks beside 15,000 ended ones touches 467 pages, and 13,207 pages while such a transaction is open (PostgreSQL 18.7, no vacuum in between). After the transaction ends, the next claim marks the entries. No action is needed on the tables.
 
-`horsies check app:app --live` prints the oldest one on its `[TRANSACTION]` line, with its database and its age. This query finds the oldest open transactions of the whole server:
+`perennial check app:app --live` prints the oldest one on its `[TRANSACTION]` line, with its database and its age. This query finds the oldest open transactions of the whole server:
 
 ```sql
 SELECT datname, pid, usename, state,
@@ -110,10 +110,10 @@ The storage parameters of a table, as the server holds them:
 SELECT c.relname, c.reloptions
 FROM pg_class AS c
 JOIN pg_namespace AS n ON n.oid = c.relnamespace
-WHERE n.nspname = 'horsies' AND c.relname = 'horsies_attempt_queue';
+WHERE n.nspname = 'perennial' AND c.relname = 'perennial_attempt_queue';
 ```
 
 ## Things to Avoid
 
-- Do not run `VACUUM FULL` on a live horsies database. It takes an `ACCESS EXCLUSIVE` lock and blocks claims and ends for its duration.
+- Do not run `VACUUM FULL` on a live Perennial database. It takes an `ACCESS EXCLUSIVE` lock and blocks claims and ends for its duration.
 - Do not disable autovacuum to reduce load. Dead rows then accumulate in the pages that the claim path reads.

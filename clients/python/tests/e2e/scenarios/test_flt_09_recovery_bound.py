@@ -8,7 +8,7 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app
@@ -32,13 +32,13 @@ END_AFTER_KILL_BOUND: Final = DEATH_WATCH_BOUND + MACHINE_SLACK
 3 s; the death span of the profile is 10 s)."""
 
 
-async def beat_of(app: horsies.AsyncHorsies, worker: horsies.WorkerId) -> datetime:
+async def beat_of(app: perennial.AsyncPerennial, worker: perennial.WorkerId) -> datetime:
     health = await app.ops.health()
     # guarantee: B23
     # guarantee: L17
-    assert isinstance(health, horsies.Found), health
+    assert isinstance(health, perennial.Found), health
     for facts in health.value.workers:
-        if isinstance(facts, horsies.WorkerFacts) and facts.id == worker:
+        if isinstance(facts, perennial.WorkerFacts) and facts.id == worker:
             return facts.last_beat_at
     raise AssertionError(f'worker {worker} is not in the health read')
 
@@ -58,7 +58,7 @@ async def test_flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_
         await wait_body_starts(scenario.url, BOUND_STAGE, LABEL, 1)
         attempts = await inv.attempts(app, run)
         # guarantee: L2
-        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptOpen), attempts
+        assert len(attempts) == 1 and isinstance(attempts[0], perennial.AttemptOpen), attempts
         owner = next(w for w in (first, second) if ids[w.pid] == attempts[0].worker)
         survivor = second if owner is first else first
         owner_id = ids[owner.pid]
@@ -72,7 +72,7 @@ async def test_flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_
 
         assert is_lost_with_worker(end), end
         facts = await inv.attempts(app, run)
-        assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptEnded), facts
+        assert len(facts) == 1 and isinstance(facts[0], perennial.AttemptEnded), facts
         ended_at = facts[0].end.ended_at
         after_last_beat = ended_at - last_beat
         after_kill = ended_at - killed_at
@@ -88,8 +88,8 @@ async def test_flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_
         )
 
         # crash_traceable: the end names the killed worker and the recovery.
-        assert isinstance(facts[0].end, horsies.AttemptEndedByHorsies), facts[0]
-        assert facts[0].end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER and facts[0].end.ended_by is horsies.EndedBy.RECOVERY
+        assert isinstance(facts[0].end, perennial.AttemptEndedByEngine), facts[0]
+        assert facts[0].end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER and facts[0].end.ended_by is perennial.EndedBy.RECOVERY
         assert facts[0].worker == owner_id, facts[0]
         assert survivor.alive()
         inv.check_effects_once(scenario.url, {})

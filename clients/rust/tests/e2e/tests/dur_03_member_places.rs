@@ -4,19 +4,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, LimitSetMaxOpenOutcome, RunEndKind, WorkflowRef};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::describe_run;
-use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{wait_completed, wake_up_ends};
-use horsies_e2e::programs::member_places::{
+use perennial::{Client, LimitSetMaxOpenOutcome, RunEndKind, WorkflowRef};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::describe_run;
+use perennial_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{wait_completed, wake_up_ends};
+use perennial_e2e::programs::member_places::{
     self as program, AllEnded, LIMIT_NAME, MEMBERS, PLACES, member_gate,
 };
-use horsies_e2e::sch_helpers::pass_database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::sch_helpers::pass_database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 

@@ -113,7 +113,7 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     const PROGRESS_WRITE_ANSWER: Option<fn() -> Self::Answer> = None;
 
     /// The answer of a call on a database that was never installed (no schema
-    /// `horsies`, or an empty one): `Some` for a call whose answer is the same
+    /// `perennial`, or an empty one): `Some` for a call whose answer is the same
     /// as on an installed database with no row to read (`ops.replay_test`),
     /// `None` for every other call, which is refused with
     /// `DATABASE_SCHEMA_OBJECT_MISSING`.

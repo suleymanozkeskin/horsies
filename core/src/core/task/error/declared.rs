@@ -15,7 +15,7 @@
 //! The Python client takes the codes from the task decorator
 //! (`error_codes=`); the Rust client from `CustomErrorCode::CODES` of the
 //! task's code type. Each client refuses a bad set when the task is defined,
-//! with the HRS code of [`DeclaredCodeRefusal::error_code`].
+//! with the code of [`DeclaredCodeRefusal::error_code`].
 
 use std::collections::BTreeSet;
 
@@ -26,7 +26,7 @@ use super::{
     RESERVED_DECLARED_ERROR_CODES,
 };
 use crate::catalog::{each_engine_written_error_code, CodeEnum};
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 
 /// The label value of a custom code that the task does not declare.
 pub const UNDECLARED_LABEL: &str = "undeclared";
@@ -80,17 +80,17 @@ pub enum DeclaredCodeRefusal {
 }
 
 impl DeclaredCodeRefusal {
-    /// The HRS code of the refusal: `HRS-212` for the name of a built-in or
-    /// a reserved code (as for the codes of an exception mapper), `HRS-112`
-    /// for another text that fails the code-text rule, `HRS-113` for a
+    /// The code of the refusal: `CHECK_RESERVED_CODE_COLLISION` for the name of a built-in or
+    /// a reserved code (as for the codes of an exception mapper), `TASK_INVALID_ERROR_CODE`
+    /// for another text that fails the code-text rule, `TASK_DUPLICATE_ERROR_CODE` for a
     /// repeated code.
-    pub(crate) fn error_code(&self) -> HorsiesErrorCode {
+    pub(crate) fn error_code(&self) -> EngineErrorCode {
         match self {
             Self::Text {
                 refusal: CodeTextRefusal::ReservedName,
                 ..
             }
-            | Self::BuiltInName { .. } => HorsiesErrorCode::CheckReservedCodeCollision,
+            | Self::BuiltInName { .. } => EngineErrorCode::CheckReservedCodeCollision,
             Self::Text {
                 refusal:
                     CodeTextRefusal::Empty
@@ -98,8 +98,8 @@ impl DeclaredCodeRefusal {
                     | CodeTextRefusal::NotUpperSnakeCase
                     | CodeTextRefusal::OverBound,
                 ..
-            } => HorsiesErrorCode::TaskInvalidErrorCode,
-            Self::Repeated { .. } => HorsiesErrorCode::TaskDuplicateErrorCode,
+            } => EngineErrorCode::TaskInvalidErrorCode,
+            Self::Repeated { .. } => EngineErrorCode::TaskDuplicateErrorCode,
         }
     }
 }
@@ -345,11 +345,11 @@ mod tests {
                 }],
                 "{code:?}"
             );
+            assert_eq!(found[0].error_code(), EngineErrorCode::TaskInvalidErrorCode);
             assert_eq!(
-                found[0].error_code(),
-                HorsiesErrorCode::TaskInvalidErrorCode
+                found[0].error_code().as_code_str(),
+                "TASK_INVALID_ERROR_CODE"
             );
-            assert_eq!(found[0].error_code().as_code_str(), "HRS-112");
         }
     }
 
@@ -367,7 +367,7 @@ mod tests {
             );
             assert_eq!(
                 found[0].error_code(),
-                HorsiesErrorCode::CheckReservedCodeCollision
+                EngineErrorCode::CheckReservedCodeCollision
             );
         }
     }
@@ -384,7 +384,7 @@ mod tests {
         );
         assert_eq!(
             found[0].error_code(),
-            HorsiesErrorCode::CheckReservedCodeCollision
+            EngineErrorCode::CheckReservedCodeCollision
         );
     }
 
@@ -402,9 +402,12 @@ mod tests {
             );
             assert_eq!(
                 found[0].error_code(),
-                HorsiesErrorCode::CheckReservedCodeCollision
+                EngineErrorCode::CheckReservedCodeCollision
             );
-            assert_eq!(found[0].error_code().as_code_str(), "HRS-212");
+            assert_eq!(
+                found[0].error_code().as_code_str(),
+                "CHECK_RESERVED_CODE_COLLISION"
+            );
         }
     }
 
@@ -422,9 +425,12 @@ mod tests {
         assert_eq!(found, [repeat.clone(), repeat]);
         assert_eq!(
             found[0].error_code(),
-            HorsiesErrorCode::TaskDuplicateErrorCode
+            EngineErrorCode::TaskDuplicateErrorCode
         );
-        assert_eq!(found[0].error_code().as_code_str(), "HRS-113");
+        assert_eq!(
+            found[0].error_code().as_code_str(),
+            "TASK_DUPLICATE_ERROR_CODE"
+        );
     }
 
     /// Each refused entry gets one refusal, from the first rule that refuses

@@ -13,16 +13,16 @@ import psycopg
 import pydantic
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.flow_support import Num, open_runtime, run_idle
 from tests.outcome_support import SystemFailureText, system_failure_text
 from tests.ss_support import uuid_of
 from tests.task_support import WEEK, shared_task
 
 
-class AnyDataError(horsies.Error, code='PGAP_ANY_DATA'):
+class AnyDataError(perennial.Error, code='PGAP_ANY_DATA'):
     data: Any
 
 
@@ -64,99 +64,99 @@ class Nothing:
 
 
 @shared_task('pgap_data_error', retention=WEEK)
-async def _data_error(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
+async def _data_error(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, AnyDataError]:
     _ = attempt
     match value.n:
         case 1:
-            return horsies.Err(AnyDataError(data=_dict_that_holds_itself()))
+            return perennial.Err(AnyDataError(data=_dict_that_holds_itself()))
         case 2:
-            return horsies.Err(AnyDataError(data=_deep(302)))
+            return perennial.Err(AnyDataError(data=_deep(302)))
         case 3:
-            return horsies.Err(AnyDataError(data=b'\xff\xfe'))
+            return perennial.Err(AnyDataError(data=b'\xff\xfe'))
         case 4:
-            return horsies.Err(AnyDataError(data={frozenset({1}): 'key without a JSON form'}))
+            return perennial.Err(AnyDataError(data={frozenset({1}): 'key without a JSON form'}))
         case 5:
-            return horsies.Err(AnyDataError(data='\ud800'))
+            return perennial.Err(AnyDataError(data='\ud800'))
         case 6:
-            return horsies.Err(AnyDataError(data={'\ud800': 1}))
+            return perennial.Err(AnyDataError(data={'\ud800': 1}))
         case _:
-            return horsies.Ok(value.n)
+            return perennial.Ok(value.n)
 
 
 @shared_task('pgap_value_result', retention=WEEK)
-async def _value_result(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[Any, AnyDataError]:
+async def _value_result(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[Any, AnyDataError]:
     _ = attempt
     match value.n:
         case 1:
-            return horsies.Ok({'\ud800': 1})
+            return perennial.Ok({'\ud800': 1})
         case 2:
-            return horsies.Ok(_dict_that_holds_itself())
+            return perennial.Ok(_dict_that_holds_itself())
         case 3:
-            return horsies.Ok(_deep(302))
+            return perennial.Ok(_deep(302))
         case 4:
-            return horsies.Ok({frozenset({1}): 2})
+            return perennial.Ok({frozenset({1}): 2})
         case 6:
-            return horsies.Ok(_deep(201))
+            return perennial.Ok(_deep(201))
         case 5:
-            return horsies.Ok(Text(text='\ud800'))
+            return perennial.Ok(Text(text='\ud800'))
         case _:
-            return horsies.Ok(value.n)
+            return perennial.Ok(value.n)
 
 
 @shared_task('pgap_raises', retention=WEEK)
-async def _raises(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
+async def _raises(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, AnyDataError]:
     _ = attempt
     match value.n:
         case 1:
             raise ValueError('text with a lone surrogate \ud800 inside')
         case 2:
             Strict(count=11)
-            return horsies.Ok(0)
+            return perennial.Ok(0)
         case 3:
             Strict.model_validate({'count': 'secret-marker-77'})
-            return horsies.Ok(0)
+            return perennial.Ok(0)
         case _:
-            return horsies.Ok(value.n)
+            return perennial.Ok(value.n)
 
 
 @shared_task('pgap_strict_input', retention=WEEK)
-async def _strict_input(attempt: horsies.AsyncAttempt, value: Strict) -> horsies.TaskResult[int, AnyDataError]:
+async def _strict_input(attempt: perennial.AsyncAttempt, value: Strict) -> perennial.TaskResult[int, AnyDataError]:
     _ = attempt
-    return horsies.Ok(value.count)
+    return perennial.Ok(value.count)
 
 
 @shared_task('pgap_no_input', retention=WEEK)
-async def _no_input(attempt: horsies.AsyncAttempt, value: Nothing) -> horsies.TaskResult[int, AnyDataError]:
+async def _no_input(attempt: perennial.AsyncAttempt, value: Nothing) -> perennial.TaskResult[int, AnyDataError]:
     _ = (attempt, value)
-    return horsies.Ok(42)
+    return perennial.Ok(42)
 
 
 @shared_task('pgap_num_echo', retention=WEEK)
-async def _num_echo(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, AnyDataError]:
+async def _num_echo(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, AnyDataError]:
     _ = attempt
-    return horsies.Ok(value.n)
+    return perennial.Ok(value.n)
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(_data_error, _value_result, _raises, _strict_input, _no_input, _num_echo)
 )
 
 
-async def _end_of[In, T, E: horsies.Error](
-    runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
-) -> horsies.sets.TaskWaitOutcome[T, E]:
+async def _end_of[In, T, E: perennial.Error](
+    runtime: perennial.TestRuntime, task: perennial.Task[In, T, E], value: In
+) -> perennial.sets.TaskWaitOutcome[T, E]:
     sent = await runtime.app.send(task, value)
-    assert isinstance(sent, horsies.Sent), sent
+    assert isinstance(sent, perennial.Sent), sent
     await run_idle(runtime)
     return await runtime.app.wait(sent.run, max_wait=timedelta(seconds=10))
 
 
-async def _end_then_a_later_run_completes[In, T, E: horsies.Error](
-    runtime: horsies.TestRuntime, task: horsies.Task[In, T, E], value: In
+async def _end_then_a_later_run_completes[In, T, E: perennial.Error](
+    runtime: perennial.TestRuntime, task: perennial.Task[In, T, E], value: In
 ) -> SystemFailureText:
     failure = system_failure_text(await _end_of(runtime, task, value))
     later = await _end_of(runtime, _num_echo, Num(n=9))
-    assert later == horsies.Completed(9), 'the worker goes on after the refused value'
+    assert later == perennial.Completed(9), 'the worker goes on after the refused value'
     return failure
 
 
@@ -181,7 +181,7 @@ async def test_a_declared_error_whose_data_the_codec_refuses_ends_the_task_with_
     # A key of another type is a mismatch; the other faults are of values of the right type.
     of_the_type = phrase != 'key'
     assert failure.code is (
-        horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+        perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else perennial.BuiltInCode.RETURN_TYPE_MISMATCH
     )
     assert failure.detail.startswith('the data of the declared error cannot be encoded: '), failure.detail
     assert phrase in failure.detail, failure.detail
@@ -208,7 +208,7 @@ async def test_a_value_that_the_codec_refuses_ends_the_task_with_the_code_of_its
     # A key of another type is a mismatch; the other faults are of values of the right type.
     of_the_type = phrase != 'key'
     assert failure.code is (
-        horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else horsies.BuiltInCode.RETURN_TYPE_MISMATCH
+        perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE if of_the_type else perennial.BuiltInCode.RETURN_TYPE_MISMATCH
     )
     assert failure.detail.startswith('the return value cannot be encoded: '), failure.detail
     assert phrase in failure.detail, failure.detail
@@ -222,7 +222,7 @@ async def test_an_exception_whose_text_holds_a_lone_surrogate_ends_the_task_as_u
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         failure = await _end_then_a_later_run_completes(runtime, _raises, Num(n=1))
-    assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert failure.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION
     # the lone surrogate cannot cross as UTF-8: the bridge carries the text with the bad code point escaped
     assert failure.detail == 'ValueError: text with a lone surrogate \\ud800 inside', failure.detail
 
@@ -235,7 +235,7 @@ async def test_a_validator_error_raised_in_a_body_ends_the_task_as_unhandled_exc
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         failure = await _end_then_a_later_run_completes(runtime, _raises, Num(n=2))
-    assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert failure.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION
     assert failure.detail.startswith('ValidationError: '), failure.detail
     assert 'the count 11 is too large' in failure.detail, failure.detail
 
@@ -248,25 +248,25 @@ async def test_a_validation_error_raised_in_a_body_stores_no_part_of_the_value_t
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         failure = system_failure_text(await _end_of(runtime, _raises, Num(n=3)))
-    assert failure.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+    assert failure.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION
     assert 'secret-marker-77' not in failure.detail, failure.detail
     assert 'count' in failure.detail, failure.detail
 
 
-async def _end_with_stored_input[In, T, E: horsies.Error](
-    db_url: str, task: horsies.Task[In, T, E], sent_value: In, stored_json: str
-) -> horsies.sets.TaskWaitOutcome[T, E]:
-    runtime = await open_runtime(horsies.Definitions(tasks=(task,)), db_url)
+async def _end_with_stored_input[In, T, E: perennial.Error](
+    db_url: str, task: perennial.Task[In, T, E], sent_value: In, stored_json: str
+) -> perennial.sets.TaskWaitOutcome[T, E]:
+    runtime = await open_runtime(perennial.Definitions(tasks=(task,)), db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('default', reason='hold'), perennial.Applied)
         sent = await runtime.app.send(task, sent_value)
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
             await conn.execute(
-                'UPDATE horsies.horsies_task_runs SET input = %s WHERE id = %s',
+                'UPDATE perennial.perennial_task_runs SET input = %s WHERE id = %s',
                 (b'\x00' + stored_json.encode(), uuid_of(sent.run)),
             )
-        assert isinstance(await runtime.app.queues.resume('default', reason='go'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.resume('default', reason='go'), perennial.Applied)
         await run_idle(runtime)
         return await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
@@ -286,7 +286,7 @@ async def test_a_stored_input_that_is_no_valid_json_ends_the_run_as_stored_input
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), stored_json)
     failure = system_failure_text(ended)
-    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
+    assert failure.code is perennial.BuiltInCode.STORED_INPUT_UNREADABLE, failure
     assert failure.detail.startswith('stored input refused: '), failure.detail
     assert phrase in failure.detail, failure.detail
 
@@ -298,14 +298,14 @@ async def test_a_validator_text_with_a_lone_surrogate_ends_the_run_as_stored_inp
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), '{"count":11}')
     failure = system_failure_text(ended)
-    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
+    assert failure.code is perennial.BuiltInCode.STORED_INPUT_UNREADABLE, failure
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_stored_input_of_an_empty_object_runs_a_task_whose_input_has_no_field(db_url: str) -> None:
     ended = await _end_with_stored_input(db_url, _no_input, Nothing(), '{}')
-    assert ended == horsies.Completed(42)
+    assert ended == perennial.Completed(42)
 
 
 @pytest.mark.integration
@@ -323,4 +323,4 @@ async def test_a_result_nested_201_levels_is_refused_as_an_input_of_that_depth_i
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         ended = await _end_of(runtime, _value_result, Num(n=6))
-    assert isinstance(ended, horsies.NotCompleted), ended
+    assert isinstance(ended, perennial.NotCompleted), ended

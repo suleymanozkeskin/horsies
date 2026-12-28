@@ -3,24 +3,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunState, WaitAnswer,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
 };
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::mix;
-use horsies_e2e::mod_helpers::{
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::mix;
+use perennial_e2e::mod_helpers::{
     DEATH_BOUND, check_fresh_completed, children_modes, fresh_producer, run_states, send_task,
     stop_worker, wait_completed,
 };
-use horsies_e2e::programs::topologies::{
+use perennial_e2e::programs::topologies::{
     self as program, Done, HOLD_GATE, Job, TOPOLOGY_VARIABLE, body_name, task_name,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 /// The subject that `ops.check_live` gives a waiting route of the isolated class on the default queue.
@@ -346,17 +346,17 @@ async fn scenario(mode: Mode) {
     running_names.extend(others.iter().map(|other| task_name(*other).to_owned()));
     running_names.sort();
     assert_eq!(
-        run_states(&app, horsies::TaskRunOpenCode::Running).await,
+        run_states(&app, perennial::TaskRunOpenCode::Running).await,
         running_names,
         "running task runs"
     );
     assert_eq!(
-        run_states(&app, horsies::TaskRunOpenCode::Claimed).await,
+        run_states(&app, perennial::TaskRunOpenCode::Claimed).await,
         Vec::<String>::new(),
         "claimed task runs"
     );
     assert_eq!(
-        run_states(&app, horsies::TaskRunOpenCode::Waiting).await,
+        run_states(&app, perennial::TaskRunOpenCode::Waiting).await,
         vec![task_name(mode).to_owned(), task_name(mode).to_owned()],
         "waiting task runs"
     );

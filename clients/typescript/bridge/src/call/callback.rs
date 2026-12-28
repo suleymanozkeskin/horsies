@@ -597,7 +597,7 @@ mod tests {
     /// The child test to run, set in the environment of a child process. The
     /// table of pending calls and the end of the environment are per
     /// process, so the tests that fill or end them run in a child process.
-    const CHILD_TEST_ENV: &str = "HORSIES_TYPESCRIPT_CALLBACK_CHILD_TEST";
+    const CHILD_TEST_ENV: &str = "PERENNIAL_TYPESCRIPT_CALLBACK_CHILD_TEST";
 
     fn in_child(test: &str) -> bool {
         std::env::var(CHILD_TEST_ENV).is_ok_and(|name| name == test)

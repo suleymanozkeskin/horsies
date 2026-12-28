@@ -3,8 +3,8 @@
 use std::error::Error;
 use std::path::Path;
 
-use horsies::{Client, Config, Database, Definitions};
-use horsies_program_test_support::live::LiveApp;
+use perennial::{Client, Config, Database, Definitions};
+use perennial_program_test_support::live::LiveApp;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -20,7 +20,7 @@ pub async fn start_program(
 ) -> TestResult<LiveApp> {
     let live = LiveApp::start(
         Path::new(WORKER_BINARY),
-        &[("HORSIES_PROGRAM", program)],
+        &[("PERENNIAL_PROGRAM", program)],
         label,
         |url| Client::create(definitions, Config::new(Database::new(url))),
     )

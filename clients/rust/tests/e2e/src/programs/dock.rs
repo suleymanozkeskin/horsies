@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphEnd, GraphRunRef,
     GraphSpec, NoError, PlaceReuseDelay, RunLimit, RunStop, Task, TaskCall, TaskRunRef, TaskSpec,
@@ -119,7 +119,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Unload;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Unload {
                 const NAME: &'static str = "lim02_unload";
                 type Input = UnloadIn;
@@ -154,7 +154,7 @@ macro_rules! async_program {
             );
 
             pub struct DoorHold;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for DoorHold {
                 const NAME: &'static str = "lim02_door_hold";
                 type Input = HoldIn;
@@ -193,7 +193,7 @@ macro_rules! async_program {
             );
 
             pub struct DockSession;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for DockSession {
                 const NAME: &'static str = "lim02_dock_session";
                 const VERSION: u16 = 1;
@@ -225,7 +225,7 @@ macro_rules! async_program {
             }
 
             pub struct DoorSession;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for DoorSession {
                 const NAME: &'static str = "lim02_door_session";
                 const VERSION: u16 = 1;
@@ -256,7 +256,7 @@ macro_rules! async_program {
             }
 
             pub struct DockParent;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for DockParent {
                 const NAME: &'static str = "lim02_dock_parent";
                 const VERSION: u16 = 1;
@@ -287,7 +287,7 @@ macro_rules! async_program {
             }
 
             pub struct DockGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for DockGraph {
                 const NAME: &'static str = "lim02_dock_graph";
                 const VERSION: u16 = 1;
@@ -355,7 +355,7 @@ macro_rules! async_program {
                 DockParent::call(input)
             }
 
-            pub fn dock_graph_call(input: ParentIn) -> horsies::GraphCall<ParentIn, SessionOut> {
+            pub fn dock_graph_call(input: ParentIn) -> perennial::GraphCall<ParentIn, SessionOut> {
                 DockGraph::call(input)
             }
         }
@@ -433,7 +433,7 @@ pub fn dock_parent_call(
     }
 }
 
-pub fn dock_graph_call(mode: Mode, input: ParentIn) -> horsies::GraphCall<ParentIn, SessionOut> {
+pub fn dock_graph_call(mode: Mode, input: ParentIn) -> perennial::GraphCall<ParentIn, SessionOut> {
     match mode {
         Mode::Isolated => isolated::dock_graph_call(input),
         Mode::SharedAsync => shared_async::dock_graph_call(input),
@@ -450,38 +450,38 @@ pub type DoorSessionRef = DurableRunRef<DoorIn, DoorOut, NoError>;
 pub type DockParentRef = DurableRunRef<ParentIn, SessionOut, NoError>;
 pub type DockGraphRef = GraphRunRef<ParentIn, SessionOut>;
 
-pub fn unload_ref(id: horsies::TaskRunId) -> UnloadRef {
+pub fn unload_ref(id: perennial::TaskRunId) -> UnloadRef {
     isolated::Unload::ref_of(id)
 }
 
-pub fn door_hold_ref(id: horsies::TaskRunId) -> DoorHoldRef {
+pub fn door_hold_ref(id: perennial::TaskRunId) -> DoorHoldRef {
     isolated::DoorHold::ref_of(id)
 }
 
-pub fn dock_session_ref(id: horsies::WorkflowRunId) -> DockSessionRef {
+pub fn dock_session_ref(id: perennial::WorkflowRunId) -> DockSessionRef {
     isolated::DockSession::ref_of(id)
 }
 
-pub fn door_session_ref(id: horsies::WorkflowRunId) -> DoorSessionRef {
+pub fn door_session_ref(id: perennial::WorkflowRunId) -> DoorSessionRef {
     isolated::DoorSession::ref_of(id)
 }
 
-pub fn dock_parent_ref(id: horsies::WorkflowRunId) -> DockParentRef {
+pub fn dock_parent_ref(id: perennial::WorkflowRunId) -> DockParentRef {
     isolated::DockParent::ref_of(id)
 }
 
-pub fn dock_graph_ref(id: horsies::WorkflowRunId) -> DockGraphRef {
+pub fn dock_graph_ref(id: perennial::WorkflowRunId) -> DockGraphRef {
     isolated::DockGraph::ref_of(id)
 }
 
-pub fn dock_session_definition() -> horsies::DefinitionRef<DockSessionRef> {
+pub fn dock_session_definition() -> perennial::DefinitionRef<DockSessionRef> {
     isolated::DockSession::definition()
 }
 
-pub fn dock_graph_definition() -> horsies::DefinitionRef<DockGraphRef> {
+pub fn dock_graph_definition() -> perennial::DefinitionRef<DockGraphRef> {
     isolated::DockGraph::definition()
 }
 
-pub fn door_session_definition() -> horsies::DefinitionRef<DoorSessionRef> {
+pub fn door_session_definition() -> perennial::DefinitionRef<DoorSessionRef> {
     isolated::DoorSession::definition()
 }

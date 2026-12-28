@@ -10,7 +10,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use horsies::Client;
+use perennial::Client;
 
 use crate::error::SupportError;
 
@@ -59,7 +59,7 @@ impl WorkerProcess {
 
         let count = LOG_COUNT.fetch_add(1, Ordering::SeqCst);
         let log_path = std::env::temp_dir().join(format!(
-            "horsies-program-worker-{}-{count}.log",
+            "perennial-program-worker-{}-{count}.log",
             std::process::id()
         ));
         let log = File::create(&log_path)

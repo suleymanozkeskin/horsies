@@ -31,11 +31,11 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 /// the version when `$4`. A workflow with no such version writes none.
 static ENSURE_START_ROUTE_PAIRS: TypedStatement = TypedStatement::new(
     "workflow_start_in_caller_ensure_route_pairs",
-    "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+    "INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
      SELECT r.route_id, p.priority \
-     FROM horsies.horsies_workflows w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_id = w.workflow_id \
-     JOIN horsies.horsies_claim_routes r \
+     FROM perennial.perennial_workflows w \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_id = w.workflow_id \
+     JOIN perennial.perennial_claim_routes r \
        ON r.kind = 2 \
       AND r.workflow_version_id = wv.workflow_version_id \
       AND r.execution_mode = wv.execution_mode \

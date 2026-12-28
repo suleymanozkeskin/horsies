@@ -217,7 +217,7 @@ def seed_frames() -> None:
             b"",
         ),
         "init_host": (
-            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
+            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"perennial-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
             b"",
         ),
         "run_isolated": (
@@ -469,7 +469,7 @@ def seed_manifests() -> None:
             "tcp_user_timeout": {"kind": "AFTER", "microseconds": 30000000},
         },
         "send": {"retain_rerun_input_default": False},
-        "app_databases": {"core": {"kind": "SAME_AS_HORSIES_DATABASE"}},
+        "app_databases": {"core": {"kind": "SAME_AS_ENGINE_DATABASE"}},
     }
     write_text("manifests", "producer.json", json.dumps(producer, separators=(",", ":")))
     producer_session = json.loads(json.dumps(producer))
@@ -599,13 +599,13 @@ def seed_manifests() -> None:
         "child_launch": {
             "command": {
                 "program": "/usr/bin/python3",
-                "args": ["-X", "dev", "-m", "horsies.core.worker.child_main"],
+                "args": ["-X", "dev", "-m", "perennial.core.worker.child_main"],
             },
             "preload": {
                 "kind": "COMMAND",
                 "command": {
                     "program": "/usr/bin/python3",
-                    "args": ["-X", "dev", "-m", "horsies.core.worker.preload_main"],
+                    "args": ["-X", "dev", "-m", "perennial.core.worker.preload_main"],
                 },
             },
             "program": {
@@ -614,7 +614,7 @@ def seed_manifests() -> None:
                 "imports": ["app.tasks"],
                 "sys_path_roots": ["/srv/app"],
                 "parent_sys_path": ["/srv/app", "/usr/lib/python3.13"],
-                "parent_argv": ["horsies", "worker", "app.main:app", "--profile", "batch"],
+                "parent_argv": ["perennial", "worker", "app.main:app", "--profile", "batch"],
             },
             "log_level": "INFO",
             "start_hook": {"kind": "NO_START_HOOK"},

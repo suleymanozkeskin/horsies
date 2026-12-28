@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { h } from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { fromWireJsonValue } from "../../horsies/src/engine/schema.ts";
+import { h } from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { fromWireJsonValue } from "../../perennial/src/engine/schema.ts";
 import { toWireJsonValue } from "../support/schema_throwing.ts";
 
 requireDevAddon();

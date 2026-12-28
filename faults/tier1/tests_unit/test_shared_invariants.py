@@ -44,7 +44,7 @@ def test_inv1_accepts_single_end_and_planted_duplicate_or_live_row_fails() -> No
         live_attempt_queue_ids=('t2',),
         expected_end_counts=(('t1', 1),),
     )
-    assert live == ['INV-1 ended task_run_id=t2 still has a horsies_attempt_queue row']
+    assert live == ['INV-1 ended task_run_id=t2 still has a perennial_attempt_queue row']
     missing = evaluate_inv1_task_ends(
         duplicate_end_counts=(),
         live_attempt_queue_ids=(),
@@ -93,14 +93,14 @@ def test_inv4_accepts_clean_ended_workflow_and_planted_orphans_fail() -> None:
         open_runs_without_work=(),
         expected_workflow_states=(WorkflowStateRow('w1', ended=True),),
     )
-    assert queue == ['INV-4 ended workflow w1 still has a horsies_wake_up_queue row']
+    assert queue == ['INV-4 ended workflow w1 still has a perennial_wake_up_queue row']
     steps = evaluate_inv4_workflows(
         ended_runs_with_wake_up_queue=(),
         ended_runs_with_open_step_entries=('w1',),
         open_runs_without_work=(),
         expected_workflow_states=(WorkflowStateRow('w1', ended=True),),
     )
-    assert steps == ['INV-4 ended workflow w1 still has an open step entry in horsies_attempt_queue']
+    assert steps == ['INV-4 ended workflow w1 still has an open step entry in perennial_attempt_queue']
     orphan = evaluate_inv4_workflows(
         ended_runs_with_wake_up_queue=(),
         ended_runs_with_open_step_entries=(),
@@ -319,7 +319,7 @@ class _FeedDatabase:
             self.snapshot = self.committed_events
         seen = self.committed_events if self.snapshot is None else self.snapshot
         self.committed_events += 2
-        if 'horsies_feed_counter' in sql:
+        if 'perennial_feed_counter' in sql:
             self.rows = [{'dropped_below': 1, 'next_position': seen + 1}]
         elif 'outside_count' in sql:
             assert params is not None

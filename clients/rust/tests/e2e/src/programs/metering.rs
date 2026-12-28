@@ -7,10 +7,10 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphRunRef, GraphSpec, HorsiesError, NoError, NodeValue, RunStop, Signal, Task, TaskRunId,
+    GraphRunRef, GraphSpec, NoError, NodeValue, PerennialError, RunStop, Signal, Task, TaskRunId,
     TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowRunId, wait_first,
 };
 use serde::{Deserialize, Serialize};
@@ -71,9 +71,9 @@ pub struct Billed {
     pub customer: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum MeterError {
-    #[horsies(code = "SESSION_ABANDONED")]
+    #[perennial(code = "SESSION_ABANDONED")]
     SessionAbandoned { customer: String },
 }
 
@@ -84,7 +84,7 @@ macro_rules! async_program {
 
             pub struct Bill;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Bill {
                 const NAME: &'static str = "sig02_bill";
                 type Input = BillIn;
@@ -109,7 +109,7 @@ macro_rules! async_program {
 
             pub struct Record;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Record {
                 const NAME: &'static str = "sig02_record";
                 type Input = RecordIn;
@@ -135,7 +135,7 @@ macro_rules! async_program {
 
             pub struct MeterSession;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for MeterSession {
                 const NAME: &'static str = "sig02_meter_session";
                 const VERSION: u16 = 1;
@@ -188,7 +188,7 @@ macro_rules! async_program {
 
             pub struct SessionGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for SessionGraph {
                 const NAME: &'static str = "sig02_session_graph";
                 const VERSION: u16 = 1;

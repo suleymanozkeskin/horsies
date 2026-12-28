@@ -5,10 +5,10 @@
 # Several pytest processes run at the same time, each with one shard of all tests (--test-shard) and a database prefix of its
 # own. The shards run each test once. The output of a process is printed when it has ended.
 #
-# Needs: HORSIES_TEST_DATABASE_URL, and the Python environment of clients/python with horsies installed.
+# Needs: PERENNIAL_TEST_DATABASE_URL, and the Python environment of clients/python with Perennial installed.
 # Exit status: nonzero if a process is red or runs no test.
 set -euo pipefail
-: "${HORSIES_TEST_DATABASE_URL:?the URL of the test server}"
+: "${PERENNIAL_TEST_DATABASE_URL:?the URL of the test server}"
 cd "$(dirname "${BASH_SOURCE[0]}")/../../clients/python"
 
 # Engine tuning, for a runner with four cores. The same 186 tests took 342 s with two processes and 254 s with four, on four
@@ -20,7 +20,7 @@ trap 'rm -r "$logs"' EXIT
 running=()
 for ((shard = 0; shard < processes; shard++)); do
   # Two digits: `_` stands for any character in the LIKE pattern of a prefix, so one prefix must not begin another one.
-  HORSIES_TEST_DATABASE_PREFIX="$(printf 'horsies_gen%02d_' "$shard")" \
+  PERENNIAL_TEST_DATABASE_PREFIX="$(printf 'perennial_gen%02d_' "$shard")" \
     .venv/bin/python -m pytest -v --tb=short -p no:cacheprovider tests/e2e/generated \
     --gen-set landing --test-shard "$shard/$processes" >"$logs/$shard" 2>&1 &
   running+=("$shard:$!")

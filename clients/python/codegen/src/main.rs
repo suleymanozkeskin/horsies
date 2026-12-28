@@ -1,11 +1,11 @@
-//! `horsies-codegen`: renders the Python catalog, defaults, wire codec, event,
-//! producer-metric, and `_core.pyi` files from horsies-core.
+//! `perennial-codegen`: renders the Python catalog, defaults, wire codec, event,
+//! producer-metric, and `_core.pyi` files from perennial-core.
 //!
 //! Usage:
 //!
 //! ```text
-//! horsies-codegen write <package-dir>   write the files
-//! horsies-codegen check <package-dir>   compare; exit 1 when a file is stale
+//! perennial-codegen write <package-dir>   write the files
+//! perennial-codegen check <package-dir>   compare; exit 1 when a file is stale
 //! ```
 
 #![deny(
@@ -43,7 +43,7 @@ const EXIT_STALE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_FILE_ERROR: u8 = 3;
 
-const USAGE: &str = "usage: horsies-codegen (write | check) <package-dir>";
+const USAGE: &str = "usage: perennial-codegen (write | check) <package-dir>";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -114,7 +114,7 @@ fn main() -> ExitCode {
                 extra,
             }) => {
                 report(&format!(
-                    "generated files are stale; run `horsies-codegen write {}`\n\
+                    "generated files are stale; run `perennial-codegen write {}`\n\
                      differing: {differing:?}\nmissing: {missing:?}\nextra: {extra:?}",
                     package_dir.display()
                 ));
@@ -143,15 +143,15 @@ mod tests {
     #[test]
     fn write_and_check_take_a_package_folder() {
         assert_eq!(
-            parse_arguments(arguments(&["write", "horsies"])),
+            parse_arguments(arguments(&["write", "perennial"])),
             Ok(Command::Write {
-                package_dir: PathBuf::from("horsies")
+                package_dir: PathBuf::from("perennial")
             })
         );
         assert_eq!(
-            parse_arguments(arguments(&["check", "clients/python/horsies"])),
+            parse_arguments(arguments(&["check", "clients/python/perennial"])),
             Ok(Command::Check {
-                package_dir: PathBuf::from("clients/python/horsies")
+                package_dir: PathBuf::from("clients/python/perennial")
             })
         );
     }
@@ -167,11 +167,11 @@ mod tests {
             Err(UsageError::MissingPackageDir)
         );
         assert_eq!(
-            parse_arguments(arguments(&["render", "horsies"])),
+            parse_arguments(arguments(&["render", "perennial"])),
             Err(UsageError::UnknownCommand("render".to_owned()))
         );
         assert_eq!(
-            parse_arguments(arguments(&["write", "horsies", "more"])),
+            parse_arguments(arguments(&["write", "perennial", "more"])),
             Err(UsageError::ExtraArguments)
         );
     }

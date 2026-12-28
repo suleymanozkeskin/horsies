@@ -80,8 +80,8 @@ pub(crate) fn event_of(kind: FeedEventKind, subject: Uuid, at: DateTime<Utc>) ->
     }
 }
 
-static WRITE_GROUP_SQL: &str = "INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-     VALUES (pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), $1, $2)";
+static WRITE_GROUP_SQL: &str = "INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+     VALUES (pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), $1, $2)";
 
 /// Writes one group row for `events`, as a writing statement does: the
 /// transaction id of the session's transaction, the next place in it, and the
@@ -102,7 +102,7 @@ pub(crate) async fn write_group<C: GenericClient>(client: &C, events: &[PackedEv
 /// The count of group rows that wait for the sequencer.
 pub(crate) async fn pending_groups(client: &Client) -> i64 {
     client
-        .query_one("SELECT count(*) FROM horsies.horsies_feed_pending", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_feed_pending", &[])
         .await
         .expect("count the pending groups")
         .get(0)
@@ -112,7 +112,7 @@ pub(crate) async fn pending_groups(client: &Client) -> i64 {
 pub(crate) async fn sequenced_groups(client: &Client) -> Vec<(i64, i64, i16)> {
     client
         .query(
-            "SELECT position, xact_id, event_count FROM horsies.horsies_feed_events ORDER BY position",
+            "SELECT position, xact_id, event_count FROM perennial.perennial_feed_events ORDER BY position",
             &[],
         )
         .await
@@ -126,7 +126,7 @@ pub(crate) async fn sequenced_groups(client: &Client) -> Vec<(i64, i64, i16)> {
 pub(crate) async fn counter_next_position(client: &Client) -> Option<i64> {
     client
         .query_opt(
-            "SELECT next_position FROM horsies.horsies_feed_counter",
+            "SELECT next_position FROM perennial.perennial_feed_counter",
             &[],
         )
         .await
@@ -141,7 +141,7 @@ pub(crate) async fn pending_packed_events(url: &str) -> Vec<PackedEvent> {
     let client = crate::test_support::connect(url).await;
     let rows = client
         .query(
-            "SELECT event_count, events FROM horsies.horsies_feed_pending ORDER BY xact_id, seq",
+            "SELECT event_count, events FROM perennial.perennial_feed_pending ORDER BY xact_id, seq",
             &[],
         )
         .await

@@ -11,9 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final, Literal
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.generated.palette_spec import SIGNAL_BUFFER_LIMITS
 
 TIME_UNIT_HOURS: Final[int] = 1  # design 3.2: TIME_UNIT is one hour
@@ -23,7 +23,7 @@ StepKindText = Literal['queued', 'inline', 'database']
 BoundKind = Literal['value', 'outcome']
 
 
-class GenError(horsies.Error, code='GEN_ERROR'):
+class GenError(perennial.Error, code='GEN_ERROR'):
     """The declared error of every palette task and of a durable body that returns `ReturnErr` or fails a step.
 
     `trail`: the summary entries (canonical JSON texts) that the durable body had made when it ended with this error.
@@ -36,21 +36,21 @@ class GenError(horsies.Error, code='GEN_ERROR'):
     trail: tuple[str, ...]
 
 
-@horsies.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'])
+@perennial.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'])
 @dataclass(frozen=True)
-class GenNote(horsies.Signal):
+class GenNote(perennial.Signal):
     text: str
 
 
-@horsies.signal('gen_tight', buffer_limit=SIGNAL_BUFFER_LIMITS['GenTight'])
+@perennial.signal('gen_tight', buffer_limit=SIGNAL_BUFFER_LIMITS['GenTight'])
 @dataclass(frozen=True)
-class GenTight(horsies.Signal):
+class GenTight(perennial.Signal):
     word: str
 
 
-@horsies.signal('gen_ask', buffer_limit=SIGNAL_BUFFER_LIMITS['GenAsk'])
+@perennial.signal('gen_ask', buffer_limit=SIGNAL_BUFFER_LIMITS['GenAsk'])
 @dataclass(frozen=True)
-class GenAsk(horsies.Signal[str]):
+class GenAsk(perennial.Signal[str]):
     question: str
 
 
@@ -58,19 +58,19 @@ class GenAsk(horsies.Signal[str]):
 # key and with none, and the engine keeps the two forms of one name apart.
 
 
-@horsies.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'], match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('gen_note', buffer_limit=SIGNAL_BUFFER_LIMITS['GenNote'], match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class KeyedGenNote(GenNote):
     """`GenNote` with a match key."""
 
 
-@horsies.signal('gen_tight', buffer_limit=SIGNAL_BUFFER_LIMITS['GenTight'], match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('gen_tight', buffer_limit=SIGNAL_BUFFER_LIMITS['GenTight'], match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class KeyedGenTight(GenTight):
     """`GenTight` with a match key."""
 
 
-@horsies.signal('gen_ask', buffer_limit=SIGNAL_BUFFER_LIMITS['GenAsk'], match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('gen_ask', buffer_limit=SIGNAL_BUFFER_LIMITS['GenAsk'], match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class KeyedGenAsk(GenAsk):
     """`GenAsk` with a match key."""
@@ -107,10 +107,10 @@ class GenPublished:
     text: str
 
 
-GEN_PUBLISHED: Final = horsies.PublishedValue('gen_published', GenPublished)
+GEN_PUBLISHED: Final = perennial.PublishedValue('gen_published', GenPublished)
 """The one published value of the palette. The durable definitions declare it (DEF-12, DEF-18)."""
 
-GEN_PATCH: Final = horsies.Patch('gen_patch')
+GEN_PATCH: Final = perennial.Patch('gen_patch')
 """The one patch of the palette: `ctx.patch_applies(GEN_PATCH)` reads True."""
 
 
@@ -125,7 +125,7 @@ class RunSummary:
 NodeValue = WorkOut | RunSummary | GenNote | GenTight
 """Every value that a graph node can hold: a task value, a durable child, a signal, or a graph child's output."""
 
-AnyNodeOutcome = horsies.sets.NodeOutcome[NodeValue | None, GenError] | horsies.NotCompleted[horsies.EndJoinNotMet]
+AnyNodeOutcome = perennial.sets.NodeOutcome[NodeValue | None, GenError] | perennial.NotCompleted[perennial.EndJoinNotMet]
 
 
 @dataclass(frozen=True)

@@ -53,7 +53,7 @@ pub enum WorkerStartRead {
     NotRegistered,
 }
 
-/// The columns that [`start_of`] reads, of the row `w` of `horsies_workers`.
+/// The columns that [`start_of`] reads, of the row `w` of `perennial_workers`.
 macro_rules! worker_start_columns {
     () => {
         "(extract(epoch FROM w.death_span) * 1000000)::bigint AS death_span, \
@@ -81,9 +81,9 @@ static READ_WORKER_START: TypedStatement = TypedStatement::new(
         "SELECT ",
         worker_start_columns!(),
         ", \
-         ARRAY(SELECT q.name FROM horsies.horsies_queues q ORDER BY q.priority, q.name) AS queue_names, \
-         ARRAY(SELECT q.priority FROM horsies.horsies_queues q ORDER BY q.priority, q.name) AS queue_priorities \
-     FROM horsies.horsies_workers w WHERE w.worker_id = $1::integer"
+         ARRAY(SELECT q.name FROM perennial.perennial_queues q ORDER BY q.priority, q.name) AS queue_names, \
+         ARRAY(SELECT q.priority FROM perennial.perennial_queues q ORDER BY q.priority, q.name) AS queue_priorities \
+     FROM perennial.perennial_workers w WHERE w.worker_id = $1::integer"
     ),
     &[ParameterType::Int4],
 );

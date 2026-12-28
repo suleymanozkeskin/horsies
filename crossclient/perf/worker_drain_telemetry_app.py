@@ -1,4 +1,4 @@
-"""The app module that ``horsies worker`` loads in a drain with tracing: the
+"""The app module that ``perennial worker`` loads in a drain with tracing: the
 levels ``tracing``, ``handler`` and ``worker-ended-spans``.
 
 The worker process and each of its children import this module

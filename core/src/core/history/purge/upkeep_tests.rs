@@ -76,7 +76,7 @@ async fn older_transaction(fx: &TaskSendFixture) -> Client {
     let older = crate::test_support::connect(fx.pool.url()).await;
     older
         .batch_execute(
-            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM horsies.horsies_workers",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM perennial.perennial_workers",
         )
         .await
         .expect("open a transaction with a snapshot");
@@ -107,7 +107,7 @@ async fn index_of(client: &Client, name: &str) -> Option<(u32, bool)> {
             "SELECT c.oid, i.indisvalid FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_index i ON i.indexrelid = c.oid \
-             WHERE n.nspname = 'horsies' AND c.relname = $1",
+             WHERE n.nspname = 'perennial' AND c.relname = $1",
             &[&name],
         )
         .await
@@ -130,7 +130,7 @@ async fn a_worker_does_not_drop_the_index_that_another_worker_builds() {
     let older = older_transaction(&fx).await;
 
     let first = pass_of_a_worker(&fx, PurgeOptions::default());
-    let index_exists = format!("SELECT to_regclass('horsies.{index}') IS NOT NULL");
+    let index_exists = format!("SELECT to_regclass('perennial.{index}') IS NOT NULL");
     wait_until(&client, "the first worker builds", &index_exists, || {
         first.is_finished()
     })

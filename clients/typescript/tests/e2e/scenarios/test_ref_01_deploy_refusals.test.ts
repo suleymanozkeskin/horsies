@@ -28,11 +28,11 @@ const WORKER_EXIT_BOUND_MS = 60_000;
 const DEPLOYMENT_PROBLEM_EXIT_CODE = 3;
 
 const TABLES = [
-  "horsies_task_runs",
-  "horsies_workflow_runs",
-  "horsies_schedule_definitions",
-  "horsies_schedule_names",
-  "horsies_workers",
+  "perennial_task_runs",
+  "perennial_workflow_runs",
+  "perennial_schedule_definitions",
+  "perennial_schedule_names",
+  "perennial_workers",
 ] as const;
 
 async function counts(url: string): Promise<Record<string, number>> {
@@ -44,7 +44,7 @@ async function counts(url: string): Promise<Record<string, number>> {
     const result: Record<string, number> = {};
 
     for (const table of TABLES) {
-      const row = await client.query(`SELECT count(*)::int AS n FROM horsies.${table}`);
+      const row = await client.query(`SELECT count(*)::int AS n FROM perennial.${table}`);
       const value = row.rows[0] as { readonly n?: unknown } | undefined;
 
       assert.ok(value !== undefined, `no count row of ${table}`);
@@ -188,7 +188,7 @@ test("ref_01_calls_to_unregistered_targets_answer_their_exact_code_and_write_not
     const lines = conflict.logTail().split(/\r?\n/u);
 
     assert.ok(
-      lines.some((line) => line.startsWith("horsies worker refused [VERSION_DEFINITION_CONFLICT]")),
+      lines.some((line) => line.startsWith("perennial worker refused [VERSION_DEFINITION_CONFLICT]")),
       lines.join("\n"),
     );
     const afterConflict = await counts(url);

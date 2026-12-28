@@ -1,4 +1,4 @@
-// Outside report service client and process helpers for keyed_send. Declared, not implemented. No horsies name.
+// Outside report service client and process helpers for keyed_send. Declared, not implemented. No Perennial name.
 
 import type { ReportFormat } from "./domain";
 

@@ -1,16 +1,16 @@
-//! Scenario ADP-01, the task timeout: horsies writes the timeout of a task only after its child process exited.
+//! Scenario ADP-01, the task timeout: Perennial writes the timeout of a task only after its child process exited.
 
 use std::collections::BTreeSet;
 
-use horsies::{AttemptFacts, Reason, ReasonCode, WaitError};
-use horsies_e2e::exit_watch::ExitWatch;
-use horsies_e2e::flt_helpers::wait_body_starts;
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer};
-use horsies_e2e::invariants::{self, attempt_end_time};
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mod_helpers::send_task;
-use horsies_e2e::programs::task_timeout::{self as program, HoldIn};
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial::{AttemptFacts, Reason, ReasonCode, WaitError};
+use perennial_e2e::exit_watch::ExitWatch;
+use perennial_e2e::flt_helpers::wait_body_starts;
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer};
+use perennial_e2e::invariants::{self, attempt_end_time};
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mod_helpers::send_task;
+use perennial_e2e::programs::task_timeout::{self as program, HoldIn};
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CLEAN_EXIT: i32 = 0;

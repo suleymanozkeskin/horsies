@@ -1,4 +1,4 @@
-"""Outside mailer client for quick_start. Declared, not implemented. No horsies name."""
+"""Outside mailer client for quick_start. Declared, not implemented. No Perennial name."""
 
 from typing import Protocol
 

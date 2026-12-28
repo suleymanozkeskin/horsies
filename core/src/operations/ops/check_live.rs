@@ -71,7 +71,7 @@ pub const LIVE_CHECK_BUILDERS_RUN: u32 = 0;
 
 /// The process name of the declaration that the live check compares. The
 /// check registers nothing and reads no field of the worker identity.
-const LIVE_CHECK_PROCESS_NAME: &str = "horsies-check-live";
+const LIVE_CHECK_PROCESS_NAME: &str = "perennial-check-live";
 
 /// The idempotency key horizon of the app config of a client with no worker.
 /// The live check reads no key horizon; the config type needs one.

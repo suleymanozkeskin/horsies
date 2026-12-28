@@ -8,7 +8,7 @@ import {
   Definitions,
   Duration,
   check,
-  Horsies,
+  Perennial,
   Once,
   Queue,
   RunLimit,
@@ -21,8 +21,8 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Perennial as PerennialApp } from "../../perennial/src/index.ts";
 import { DEFAULT_GIVE_UP_SETTINGS, LOST_REPLY_GIVE_UP } from "../support/give_up_bounds.ts";
 import type { GiveUpSettings } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -87,7 +87,7 @@ const DEFINITIONS = Definitions({ tasks: [echoBody, limitedBody, failingBody], w
 
 async function withApp(
   label: string,
-  body: (app: HorsiesApp, rt: TestRuntime) => Promise<void>,
+  body: (app: PerennialApp, rt: TestRuntime) => Promise<void>,
   settings: GiveUpSettings = DEFAULT_GIVE_UP_SETTINGS,
 ): Promise<void> {
   await withTempDatabase(label, async (url) => {
@@ -459,7 +459,7 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
 
   test("create accepts a giveUpAfter of zero (one try) and a giveUpAfter above zero", async () => {
     for (const giveUpAfter of [Duration.microseconds(0), Duration.seconds(2)]) {
-      const created = Horsies.create(DEFINITIONS, {
+      const created = Perennial.create(DEFINITIONS, {
         database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
         giveUpAfter,
       });
@@ -473,7 +473,7 @@ describe("lost replies of signals and commands, parsed lost calls, create", () =
   });
 
   test("create answers a giveUpAfter with a part below one microsecond with InvalidConfig, never a throw", () => {
-    const created = Horsies.create(DEFINITIONS, {
+    const created = Perennial.create(DEFINITIONS, {
       database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
       giveUpAfter: Duration.microseconds(0.5),
     });

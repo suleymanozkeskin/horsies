@@ -16,7 +16,7 @@
 //!   connection. The main pool sends unnamed statements only in PgBouncer
 //!   transaction mode; the session pool always keeps its session.
 //! - A child of a worker ([`PoolProfile::Child`]) gets the pool of Python's
-//!   child (`clients/python/horsies/core/worker/child_pool.py:122-136`): its main URL pool
+//!   child (`clients/python/perennial/core/worker/child_pool.py:122-136`): its main URL pool
 //!   keeps `min_size` connections open, and with `check` it pings every
 //!   pooled connection at checkout in place of the 1 s idle ping. A shared
 //!   child can have a second pool on the main URL, which only its database
@@ -89,7 +89,7 @@ pub enum PoolProfile {
     /// `check=ConnectionPool.check_connection`); without `check` it pings
     /// none.
     Child { kept_open: KeptOpen, check: bool },
-    /// The handle of a monitoring command (`horsies web`, `horsies metrics`):
+    /// The handle of a monitoring command (`perennial web`, `perennial metrics`):
     /// the pools of a producer, whose connections are
     /// [`ConnectPurpose::MonitoringReads`]: a URL with no
     /// `target_session_attrs` connects to the first host that answers. Only
@@ -1106,7 +1106,7 @@ mod tests {
 
     fn config() -> PostgresConfig {
         let mut config =
-            PostgresConfig::from_database_url("postgresql://horsies:secret@db.example:5432/app");
+            PostgresConfig::from_database_url("postgresql://perennial:secret@db.example:5432/app");
         config.pool_size = 5;
         config.max_overflow = 3;
         config.pool_timeout = crate::manifest::WholeMicroseconds::from_secs(7);
@@ -1199,7 +1199,7 @@ mod tests {
         assert_eq!(shape.reserve, Reserve::NoReserve);
         let mut separate = config();
         separate.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
             &separate,
@@ -1391,7 +1391,7 @@ mod tests {
 
         let mut separate = config();
         separate.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
             &separate,
@@ -1433,7 +1433,7 @@ mod tests {
         let interval = Duration::from_secs(2);
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let loops = LoopWork::WorkerParent {
             beat_interval: interval,
@@ -1466,7 +1466,7 @@ mod tests {
     fn a_distinct_session_url_gets_its_own_pool() {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         let pools = BrokerPools::open_with_environment(
             &config,
@@ -1481,7 +1481,7 @@ mod tests {
         ));
         assert_eq!(
             pools.session_masked_url().as_str(),
-            "postgresql://horsies:***@direct.example:5432/app"
+            "postgresql://perennial:***@direct.example:5432/app"
         );
     }
 
@@ -1489,7 +1489,7 @@ mod tests {
     fn a_url_the_statement_layer_refuses_names_its_pool() {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies@direct.example/app?keepalives=0".to_owned(),
+            url: "postgresql://perennial@direct.example/app?keepalives=0".to_owned(),
         };
         let refused = BrokerPools::open_with_environment(
             &config,
@@ -1513,7 +1513,7 @@ mod tests {
     ) -> PostgresConfig {
         let mut config = config();
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: "postgresql://horsies:secret@direct.example:5432/app".to_owned(),
+            url: "postgresql://perennial:secret@direct.example:5432/app".to_owned(),
         };
         config.tcp_keepalives = tcp_keepalives.into();
         config.tcp_user_timeout = tcp_user_timeout.into();
@@ -1773,7 +1773,7 @@ mod kept_session_tests {
                 enable_bitmapscan_source: "session".to_owned(),
                 isolation: "read committed".to_owned(),
                 isolation_source: "session".to_owned(),
-                search_path: crate::db::HORSIES_SEARCH_PATH.to_owned(),
+                search_path: crate::db::PERENNIAL_SEARCH_PATH.to_owned(),
                 search_path_source: "session".to_owned(),
             }
         }
@@ -1886,7 +1886,7 @@ mod kept_session_tests {
         let separator = if url.contains('?') { '&' } else { '?' };
         let mut config = one_connection_config(&url);
         config.session_database = crate::core::config::SessionDatabase::Separate {
-            url: format!("{url}{separator}application_name=horsies_session"),
+            url: format!("{url}{separator}application_name=perennial_session"),
         };
         let pools = open_test_pools(&config);
         let SessionPool::Separate { pool: session, .. } = &pools.session else {

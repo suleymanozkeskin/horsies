@@ -51,7 +51,7 @@ use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookTargetId};
 /// cleared and fills again from reads.
 pub const HOOK_TARGET_CACHE_ENTRIES: usize = 4_096;
 
-/// The most rows of `horsies_hook_targets`. Reason: no path deletes a target
+/// The most rows of `perennial_hook_targets`. Reason: no path deletes a target
 /// row, and a step's hook with a deadline computed per call writes a new
 /// target each time; without a maximum the table grows without limit. A
 /// write that would pass it is refused (`END_HOOK_TARGET_MAXIMUM_REACHED`).
@@ -61,14 +61,14 @@ pub const HOOK_TARGET_ROWS_MAXIMUM: i64 = 100_000;
 /// insert that rolls back or loses a race to the same identity still takes a
 /// value.
 pub(crate) const COUNT_HOOK_TARGETS_SQL: &str =
-    "SELECT count(*) AS target_rows FROM horsies.horsies_hook_targets";
+    "SELECT count(*) AS target_rows FROM perennial.perennial_hook_targets";
 
 /// The read of a task target by identity: the task name row with the scope of
 /// its run limit, and the target row when it exists.
 pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.kind AS task_kind, \
             tn.run_limit_scope, t.hook_target_id \
-     FROM horsies.horsies_task_names tn \
-     LEFT JOIN horsies.horsies_hook_targets t \
+     FROM perennial.perennial_task_names tn \
+     LEFT JOIN perennial.perennial_hook_targets t \
        ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
       AND t.deadline_kind = $2::int2 \
       AND t.deadline_length IS NOT DISTINCT FROM $3::int8 * interval '1 microsecond' \
@@ -78,23 +78,23 @@ pub(crate) const READ_TASK_HOOK_TARGET_SQL: &str = "SELECT tn.task_name_id, tn.k
 /// the scope of its run limit, and the target row when it exists.
 pub(crate) const READ_WORKFLOW_HOOK_TARGET_SQL: &str = "SELECT wv.workflow_version_id, \
             wv.run_limit_scope, t.hook_target_id \
-     FROM horsies.horsies_workflows wf \
-     JOIN horsies.horsies_workflow_versions wv \
+     FROM perennial.perennial_workflows wf \
+     JOIN perennial.perennial_workflow_versions wv \
        ON wv.workflow_id = wf.workflow_id AND wv.version = $2::int2 \
-     LEFT JOIN horsies.horsies_hook_targets t \
+     LEFT JOIN perennial.perennial_hook_targets t \
        ON t.kind = 2 AND t.task_name_id IS NULL AND t.workflow_version_id = wv.workflow_version_id \
       AND t.deadline_kind IS NULL AND t.deadline_length IS NULL \
      WHERE wf.name = $1::text";
 
 /// The insert of one target on its identity. A row with the identity stays as
 /// it is; the sequence value that the insert took is not reused.
-pub(crate) const INSERT_HOOK_TARGET_SQL: &str = "INSERT INTO horsies.horsies_hook_targets ( \
+pub(crate) const INSERT_HOOK_TARGET_SQL: &str = "INSERT INTO perennial.perennial_hook_targets ( \
          hook_target_id, task_name_id, workflow_version_id, deadline_length, kind, deadline_kind \
      ) VALUES ( \
-         nextval('horsies.horsies_hook_target_id'), $1::int4, $2::int4, \
+         nextval('perennial.perennial_hook_target_id'), $1::int4, $2::int4, \
          $3::int8 * interval '1 microsecond', $4::int2, $5::int2 \
      ) \
-     ON CONFLICT ON CONSTRAINT horsies_hook_targets_identity DO NOTHING";
+     ON CONFLICT ON CONSTRAINT perennial_hook_targets_identity DO NOTHING";
 
 static READ_TASK_HOOK_TARGET: TypedStatement = TypedStatement::new(
     "end_hooks_read_task_target",

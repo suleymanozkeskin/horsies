@@ -2,19 +2,19 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{Client, NoError, RunEndKind, StepFacts, TaskRunId};
-use horsies_e2e::flt_helpers::{
+use perennial::{Client, NoError, RunEndKind, StepFacts, TaskRunId};
+use perennial_e2e::flt_helpers::{
     RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, check_lost_once, check_queue_state,
     is_lost_with_worker, max_overlap, start_run, wait_body_starts,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
-use horsies_e2e::programs::recovery_chain::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
+use perennial_e2e::programs::recovery_chain::{
     self as program, AfterOut, ChainIn, ChainRef, Done, Finished, RECOVERY_QUEUE_NAME, StepOut,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CHAIN: &str = "chain-1";
@@ -69,8 +69,8 @@ async fn node_task_id(app: &Client, root: &ChainRef, node: &str, what: &str) -> 
 async fn read_attempts<T, V, E>(
     app: &Client,
     id: TaskRunId,
-    make_ref: fn(TaskRunId) -> horsies::TaskRunRef<T, V, E>,
-) -> Vec<horsies::AttemptFacts> {
+    make_ref: fn(TaskRunId) -> perennial::TaskRunRef<T, V, E>,
+) -> Vec<perennial::AttemptFacts> {
     invariants::attempts(app, &make_ref(id)).await
 }
 
@@ -177,7 +177,7 @@ async fn scenario(mode: Mode) {
             Some(outcome) => {
                 // guarantee: C4
                 assert!(
-                    is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
+                    is_lost_with_worker::<Done, NoError, perennial::sets::NodeEndReason>(outcome),
                     "{node_id}: {outcome:?}"
                 )
             }

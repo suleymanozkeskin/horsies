@@ -36,7 +36,7 @@ fn launch() -> ChildLaunch {
         served_app: crate::worker::served_app::ServedApp::NoClient,
         command: ChildCommand {
             program: PathBuf::from("/usr/bin/python3"),
-            args: vec!["-m".into(), "horsies.core.worker.child_main".into()],
+            args: vec!["-m".into(), "perennial.core.worker.child_main".into()],
         },
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Python(PythonProgram {
@@ -44,7 +44,7 @@ fn launch() -> ChildLaunch {
             imports: vec!["app.tasks".to_owned()],
             sys_path_roots: vec!["/srv/app".to_owned()],
             parent_sys_path: vec!["/srv/app".to_owned()],
-            parent_argv: vec!["horsies".to_owned(), "worker".to_owned()],
+            parent_argv: vec!["perennial".to_owned(), "worker".to_owned()],
         }),
         log_level: ChildLogLevel::Info,
         start_hook: crate::worker::executor::protocol::StartHookLimit::NoStartHook,
@@ -523,7 +523,7 @@ fn the_stop_reports_of_the_pools_join_their_killed_tasks() {
 fn preload_command() -> ChildCommand {
     ChildCommand {
         program: PathBuf::from("/usr/bin/python3"),
-        args: vec!["-m".into(), "horsies.core.worker.preload_main".into()],
+        args: vec!["-m".into(), "perennial.core.worker.preload_main".into()],
     }
 }
 
@@ -635,9 +635,9 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
 fn the_readme_names_three_clients() {
     let readme = include_str!("../../../README.md");
     for client in [
-        "the `horsies` package on PyPI",
-        "the `horsies` crate",
-        "the `horsies` package on npm",
+        "the `perennial` package on PyPI",
+        "the `perennial` crate",
+        "the `perennial` package on npm",
     ] {
         assert!(readme.contains(client), "the README lacks {client}");
     }

@@ -25,7 +25,7 @@ const times = (count: number, word: string): string => `${count.toLocaleString('
 const totalOf = (codes: readonly RefusedCallCode[]): number => codes.reduce((sum, { calls }) => sum + calls, 0);
 
 export function codeWords({ kind, calls }: RefusedCallCode): string {
-  return `${times(calls, 'call')} had this code. The transaction committed, and horsies did not carry out the call. ${KINDS[kind].next}`;
+  return `${times(calls, 'call')} had this code. The transaction committed, and Perennial did not carry out the call. ${KINDS[kind].next}`;
 }
 
 function CodeRow({ entry, most }: { entry: RefusedCallCode; most: number }): ReactNode {

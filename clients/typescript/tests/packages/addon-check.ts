@@ -8,7 +8,7 @@
 
 import { isAbsolute } from "node:path";
 
-import { openAddonFile } from "../../horsies/src/native/addon-file.ts";
+import { openAddonFile } from "../../perennial/src/native/addon-file.ts";
 import { baselineAnswerProblem, missingExportsIn, testOnlyExportsIn } from "./addon-exports.ts";
 
 /** The name and version of the runtime that runs this script. */

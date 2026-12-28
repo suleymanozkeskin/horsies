@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.harness import WorkerProcess, wait_until
@@ -40,10 +40,10 @@ def pids_of(worker: WorkerProcess) -> set[int]:
 
 
 async def task_run_refs[In, T, E](
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: horsies.Task[In, T, E], numbers: list[int]
-) -> list[horsies.TaskRunRef[In, T, E]]:
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, definition: perennial.Task[In, T, E], numbers: list[int]
+) -> list[perennial.TaskRunRef[In, T, E]]:
     """The task run refs that the steps `numbers` of a durable run made, as `definition` refs, in the given order."""
-    refs: list[horsies.TaskRunRef[In, T, E]] = []
+    refs: list[perennial.TaskRunRef[In, T, E]] = []
     for number in numbers:
         made = await inv.step_run_id(app, run, number, definition)
         assert made is not None, f'{run.id} step {number} made no run'
@@ -51,14 +51,14 @@ async def task_run_refs[In, T, E](
     return refs
 
 
-async def ended_steps_of_kind(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind) -> int:
+async def ended_steps_of_kind(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, kind: perennial.StepKind) -> int:
     """How many steps of `kind` of a workflow run have ended."""
-    return sum(1 for step in await inv.steps(app, run) if isinstance(step, horsies.StepEnded) and step.kind is kind)
+    return sum(1 for step in await inv.steps(app, run) if isinstance(step, perennial.StepEnded) and step.kind is kind)
 
 
-async def kinds_of_steps(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> dict[horsies.StepKind, int]:
+async def kinds_of_steps(app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef) -> dict[perennial.StepKind, int]:
     """The number of steps of each kind that a workflow run recorded."""
-    counted: dict[horsies.StepKind, int] = {}
+    counted: dict[perennial.StepKind, int] = {}
     for step in await inv.steps(app, run):
         counted[step.kind] = counted.get(step.kind, 0) + 1
     return counted
@@ -69,15 +69,15 @@ SCHEDULER_CHECK_INTERVAL: Final = timedelta(seconds=1)
 schedule, so a fire time is made within about a second of its due time."""
 
 
-def worker_app_with_scheduler(definitions: horsies.Definitions, worker: horsies.Worker) -> horsies.AsyncHorsies:
+def worker_app_with_scheduler(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
     """The async worker app of a scenario that also runs the scheduler (`Scheduler`), on the database of the scenario."""
-    created = horsies.AsyncHorsies.create(
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
+        database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)),
         worker=worker,
-        scheduler=horsies.Scheduler(check_interval=SCHEDULER_CHECK_INTERVAL),
+        scheduler=perennial.Scheduler(check_interval=SCHEDULER_CHECK_INTERVAL),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -86,13 +86,13 @@ def worker_app_with_scheduler(definitions: horsies.Definitions, worker: horsies.
 UTC: Final = ZoneInfo('UTC')
 
 
-async def history_of(app: horsies.AsyncHorsies, name: str) -> list[horsies.Fire]:
+async def history_of(app: perennial.AsyncPerennial, name: str) -> list[perennial.Fire]:
     """The fire history of a schedule: every entry (a fired run or a refusal), oldest first."""
-    entries: list[horsies.Fire] = []
-    after: horsies.PageCursor | None = None
+    entries: list[perennial.Fire] = []
+    after: perennial.PageCursor | None = None
     for _ in range(inv.PAGE_BOUND):
         found = await app.schedules.fires(name, page_size=inv.PAGE_SIZE, after=after)
-        assert isinstance(found, horsies.Found), (name, found)
+        assert isinstance(found, perennial.Found), (name, found)
         entries.extend(found.value.items)
         after = found.value.next_page
         if after is None:
@@ -100,29 +100,29 @@ async def history_of(app: horsies.AsyncHorsies, name: str) -> list[horsies.Fire]
     raise AssertionError(f'{name}: more than {inv.PAGE_BOUND} pages of fires')
 
 
-ONLY_ID_RANGE_CLOSED: Final = frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED})
+ONLY_ID_RANGE_CLOSED: Final = frozenset({perennial.FireRefusalCode.ID_RANGE_CLOSED})
 """A fire time that the scheduler meets before the worker opens the id range of a new database is refused
 `ID_RANGE_CLOSED` and stays refused."""
 
 
 async def fires_of(
-    app: horsies.AsyncHorsies, name: str, *, allowed: frozenset[horsies.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
-) -> list[horsies.FiredRun]:
+    app: perennial.AsyncPerennial, name: str, *, allowed: frozenset[perennial.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
+) -> list[perennial.FiredRun]:
     """The fires of a schedule that made a run. A refusal whose code is not in `allowed` fails the read."""
     entries = await history_of(app, name)
     for entry in entries:
-        if isinstance(entry, horsies.FireRefused):
+        if isinstance(entry, perennial.FireRefused):
             assert entry.code in allowed, f'{name}: {entry}'
-    return [entry for entry in entries if isinstance(entry, horsies.FiredRun)]
+    return [entry for entry in entries if isinstance(entry, perennial.FiredRun)]
 
 
-async def database_time(app: horsies.AsyncHorsies) -> datetime:
+async def database_time(app: perennial.AsyncPerennial) -> datetime:
     read = await app.ops.database_time()
-    assert isinstance(read, horsies.Found), read
+    assert isinstance(read, perennial.Found), read
     return read.value
 
 
-async def pass_database_time(app: horsies.AsyncHorsies, span: timedelta, what: str) -> datetime:
+async def pass_database_time(app: perennial.AsyncPerennial, span: timedelta, what: str) -> datetime:
     """Wait until the database clock has advanced by `span`; gives the time that it read at the end."""
     until = (await database_time(app)) + span
 
@@ -134,9 +134,9 @@ async def pass_database_time(app: horsies.AsyncHorsies, span: timedelta, what: s
 
 
 async def wait_fires(
-    app: horsies.AsyncHorsies, name: str, count: int, *, allowed: frozenset[horsies.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
-) -> list[horsies.FiredRun]:
-    async def read() -> list[horsies.FiredRun] | None:
+    app: perennial.AsyncPerennial, name: str, count: int, *, allowed: frozenset[perennial.FireRefusalCode] = ONLY_ID_RANGE_CLOSED
+) -> list[perennial.FiredRun]:
+    async def read() -> list[perennial.FiredRun] | None:
         fires = await fires_of(app, name, allowed=allowed)
         return fires if len(fires) >= count else None
 
@@ -164,9 +164,9 @@ def datetime_key(value: datetime) -> str:
 
 
 async def check_catch_up[In, T, E](
-    app: horsies.AsyncHorsies,
-    target: horsies.DurableFunction[In, T, E] | horsies.Graph[In, T],
-    fires_after: list[horsies.FiredRun],
+    app: perennial.AsyncPerennial,
+    target: perennial.DurableFunction[In, T, E] | perennial.Graph[In, T],
+    fires_after: list[perennial.FiredRun],
     last_before: datetime,
     step: timedelta,
     catch_up: int,
@@ -180,9 +180,9 @@ async def check_catch_up[In, T, E](
     the workflow `target` with a fire time after `last_before`, oldest first."""
     assert len(fires_after) >= catch_up, f'{subject}: {len(fires_after)} fires after {last_before}, catch-up {catch_up}'
     first_run = fires_after[0].run_id
-    assert isinstance(first_run, horsies.WorkflowRunId), fires_after[0]
+    assert isinstance(first_run, perennial.WorkflowRunId), fires_after[0]
     first = await app.state(target.ref(first_run))
-    assert isinstance(first, horsies.Found), first
+    assert isinstance(first, perennial.Found), first
     block = [fire for fire in fires_after if fire.fire_time <= first.value.started_at]
     assert len(block) == catch_up, f'{subject}: {len(block)} fires made in the first pass, catch-up {catch_up}: {fires_after}'
     times = [fire.fire_time for fire in block]

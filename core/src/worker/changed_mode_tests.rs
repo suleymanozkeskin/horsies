@@ -110,7 +110,7 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
         worker: WorkerIdentity {
             pid: 9002,
             hostname: "later-build-host".to_owned(),
-            process_name: "horsies-worker".to_owned(),
+            process_name: "perennial-worker".to_owned(),
             capabilities: vec![1, 2, 3],
             death_span: TEST_DEATH_SPAN,
             settle_span: TEST_SETTLE_SPAN,
@@ -273,8 +273,8 @@ struct Entry {
 async fn entry_of(client: &tokio_postgres::Client, run: Uuid) -> Entry {
     let row = client
         .query_one(
-            "SELECT state, route_id, claims, due_at <= horsies.horsies_now() \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, route_id, claims, due_at <= perennial.perennial_now() \
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&run],
         )
         .await

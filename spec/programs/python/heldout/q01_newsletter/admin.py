@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Err,
     Found,
@@ -31,7 +31,7 @@ from .tasks import (
 STATUS_WAIT = timedelta(milliseconds=100)
 
 
-async def read_welcome_email_status(app: AsyncHorsies, run_id_text: str) -> AdminEmailView:
+async def read_welcome_email_status(app: AsyncPerennial, run_id_text: str) -> AdminEmailView:
     match TaskRunId.parse(run_id_text):
         case Ok(run_id):
             return await _read_status_by_id(app, run_id)
@@ -39,7 +39,7 @@ async def read_welcome_email_status(app: AsyncHorsies, run_id_text: str) -> Admi
             return AdminNotSent(run_id=run_id_text, reason=error.code.value, detail=error.detail)
 
 
-async def _read_status_by_id(app: AsyncHorsies, run_id: TaskRunId) -> AdminEmailView:
+async def _read_status_by_id(app: AsyncPerennial, run_id: TaskRunId) -> AdminEmailView:
     ref = send_welcome_email.ref(run_id)
     id_text = run_id.to_text()
     match await app.wait(ref, max_wait=STATUS_WAIT):
@@ -65,7 +65,7 @@ async def _read_status_by_id(app: AsyncHorsies, run_id: TaskRunId) -> AdminEmail
             return AdminNotSent(run_id=id_text, reason=reason.code.value, detail=reason.detail)
 
 
-async def list_unsent_welcome_emails(app: AsyncHorsies) -> list[AdminNotSent]:
+async def list_unsent_welcome_emails(app: AsyncPerennial) -> list[AdminNotSent]:
     unsent: list[AdminNotSent] = []
     cursor: PageCursor | None = None
     run_filter = RunFilter.ended_task_runs(ends=NOT_COMPLETED_ENDS, task=send_welcome_email)

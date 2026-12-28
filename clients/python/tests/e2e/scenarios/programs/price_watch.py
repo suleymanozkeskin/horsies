@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -58,9 +58,9 @@ WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 ISOLATED_PROCESSES: Final = 3
 SEATS_PER_SHARED_PROCESS: Final = 6
 
-WATCH: Final = horsies.PublishedValue('dur04_watch', int)
-QUOTE: Final = horsies.PublishedValue('dur04_quote', int)
-BULK: Final = horsies.PublishedValue('dur04_bulk', str)
+WATCH: Final = perennial.PublishedValue('dur04_watch', int)
+QUOTE: Final = perennial.PublishedValue('dur04_quote', int)
+BULK: Final = perennial.PublishedValue('dur04_bulk', str)
 
 
 def quote_gate(number: int) -> str:
@@ -125,11 +125,11 @@ def args_key(value: PersistIn) -> str:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    price_watch: horsies.DurableFunction[WatchIn, Watch, Any]
-    peer: horsies.DurableFunction[PeerIn, PeerOut, Any]
-    quote_feed: horsies.Task[QuoteIn, QuotesDone, Any]
-    persist: horsies.Task[PersistIn, Persisted, Any]
+    definitions: perennial.Definitions
+    price_watch: perennial.DurableFunction[WatchIn, Watch, Any]
+    peer: perennial.DurableFunction[PeerIn, PeerOut, Any]
+    quote_feed: perennial.Task[QuoteIn, QuotesDone, Any]
+    persist: perennial.Task[PersistIn, Persisted, Any]
 
 
 RECORDED_CALL: Final = ledger.AttemptFacts(operation_key='recorded-function', attempt=0, fencing_token=0)
@@ -143,23 +143,23 @@ def compute_band(sku: str) -> int:
     return BAND_BASE + len(sku) + ledger.record_counted_start('band', sku, RECORDED_CALL)
 
 
-def _persist(facts: ledger.AttemptFacts, value: PersistIn) -> horsies.TaskResult[Persisted]:
+def _persist(facts: ledger.AttemptFacts, value: PersistIn) -> perennial.TaskResult[Persisted]:
     ledger.record_start('persist_args', args_key(value), facts)
     ledger.record_start('persist', value.sku, facts)
     closed = ledger.wait_gate(PERSIST_GATE)
     if closed is not None:
         raise RuntimeError(f'persist {value.sku}: the gate {closed.gate} was never opened')
     ledger.apply_effect('persist', value.sku, facts)
-    return horsies.Ok(Persisted(sku=value.sku))
+    return perennial.Ok(Persisted(sku=value.sku))
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    shared = horsies.Execution.SHARED
+    shared = perennial.Execution.SHARED
 
-    @horsies.task('dur04_quote_feed', execution=execution, timeout=GATED_BODY_TIMEOUT, published=(QUOTE,))
-    async def quote_feed(attempt: horsies.AsyncAttempt, value: QuoteIn) -> horsies.TaskResult[QuotesDone]:
+    @perennial.task('dur04_quote_feed', execution=execution, timeout=GATED_BODY_TIMEOUT, published=(QUOTE,))
+    async def quote_feed(attempt: perennial.AsyncAttempt, value: QuoteIn) -> perennial.TaskResult[QuotesDone]:
         for number in range(1, QUOTE_COUNT + 1):
             if number > 1:
                 closed = await ledger.wait_gate_async(quote_gate(number))
@@ -168,61 +168,61 @@ def program(mode: Mode) -> Program:
             await attempt.publish(QUOTE, number)
             await ledger.record_start_async('quotes', f'{value.sku}-{number}', facts_of(attempt))
             await ledger.apply_effect_async('quotes', f'{value.sku}-{number}', facts_of(attempt))
-        return horsies.Ok(QuotesDone(sku=value.sku))
+        return perennial.Ok(QuotesDone(sku=value.sku))
 
-    @horsies.task('dur04_persist', execution=shared, timeout=INLINE_GATED_TIMEOUT)
-    async def persist(attempt: horsies.AsyncAttempt, value: PersistIn) -> horsies.TaskResult[Persisted]:
+    @perennial.task('dur04_persist', execution=shared, timeout=INLINE_GATED_TIMEOUT)
+    async def persist(attempt: perennial.AsyncAttempt, value: PersistIn) -> perennial.TaskResult[Persisted]:
         return await asyncio.to_thread(_persist, facts_of(attempt), value)
 
-    @horsies.durable_function('dur04_peer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def peer(ctx: horsies.AsyncWorkflowContext, value: PeerIn) -> horsies.WorkflowResult[PeerOut]:
+    @perennial.durable_function('dur04_peer', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def peer(ctx: perennial.AsyncWorkflowContext, value: PeerIn) -> perennial.WorkflowResult[PeerOut]:
         await ctx.sleep(PEER_SLEEP)
-        return horsies.Ok(PeerOut(sku=value.sku))
+        return perennial.Ok(PeerOut(sku=value.sku))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'dur04_price_watch', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         published=(WATCH, BULK), other_targets=(quote_feed, peer),
     )
-    async def price_watch(ctx: horsies.AsyncWorkflowContext, value: WatchIn) -> horsies.WorkflowResult[Watch]:
+    async def price_watch(ctx: perennial.AsyncWorkflowContext, value: WatchIn) -> perennial.WorkflowResult[Watch]:
         t0 = await ctx.now()
         ref = await ctx.new_id()
         match await ctx.record(lambda: compute_band(value.sku)):
-            case horsies.Ok(band):
+            case perennial.Ok(band):
                 pass
-            case horsies.Err() as refused:
+            case perennial.Err() as refused:
                 raise AssertionError(f'record refused: {refused}')
         await ctx.publish(WATCH, 1)
         if value.oversize:
             await ctx.publish(BULK, 'x' * OVERSIZE_CHARS)
-            return horsies.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=(), peer=PeerOut(sku=value.sku)))
+            return perennial.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=(), peer=PeerOut(sku=value.sku)))
         match await ctx.send(quote_feed, QuoteIn(sku=value.sku)):
-            case horsies.Sent(feed):
+            case perennial.Sent(feed):
                 pass
             case other_send:
                 raise AssertionError(f'send refused: {other_send}')
         quotes: list[int] = []
-        token: horsies.ChangeToken | None = None
+        token: perennial.ChangeToken | None = None
         for _ in range(QUOTE_COUNT):
-            match await ctx.wait(horsies.ChangeOf.published(feed, QUOTE, after=token), until=WAIT_WINDOW):
-                case horsies.Seen(quote, seen_token):
+            match await ctx.wait(perennial.ChangeOf.published(feed, QUOTE, after=token), until=WAIT_WINDOW):
+                case perennial.Seen(quote, seen_token):
                     quotes.append(quote)
                     token = seen_token
                 case other_change:
                     raise AssertionError(f'quote change wait gave {other_change}')
         match await ctx.start(peer, PeerIn(sku=value.sku)):
-            case horsies.Started(peer_run):
+            case perennial.Started(peer_run):
                 pass
             case other_start:
                 raise AssertionError(f'start refused: {other_start}')
-        match await ctx.wait(horsies.ChangeOf.state(peer_run), until=WAIT_WINDOW):
-            case horsies.Seen():
+        match await ctx.wait(perennial.ChangeOf.state(peer_run), until=WAIT_WINDOW):
+            case perennial.Seen():
                 pass
             case other_state:
                 raise AssertionError(f'state wait gave {other_state}')
-        match await ctx.wait(horsies.ChangeOf.end(peer_run), until=WAIT_WINDOW):
-            case horsies.Completed(peer_out):
+        match await ctx.wait(perennial.ChangeOf.end(peer_run), until=WAIT_WINDOW):
+            case perennial.Completed(peer_out):
                 pass
-            case horsies.NotCompleted() as peer_failed:
+            case perennial.NotCompleted() as peer_failed:
                 return peer_failed
             case other_end:
                 raise AssertionError(f'end wait gave {other_end}')
@@ -230,35 +230,35 @@ def program(mode: Mode) -> Program:
         outcome = await ctx.run_inline_step(persist, persist_input)
         for _ in range(PERSIST_TRIES - 1):
             match outcome:
-                case horsies.Completed():
+                case perennial.Completed():
                     break
-                case horsies.NotCompleted():
+                case perennial.NotCompleted():
                     outcome = await ctx.run_inline_step(persist, persist_input)
         match outcome:
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
-            case horsies.NotCompleted() as persist_failed:
+            case perennial.NotCompleted() as persist_failed:
                 return persist_failed
         await ctx.publish(WATCH, 2)
-        return horsies.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=tuple(quotes), peer=peer_out))
+        return perennial.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=tuple(quotes), peer=peer_out))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(quote_feed, persist),
         workflows=(price_watch, peer),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(
         mode=mode, definitions=definitions, price_watch=price_watch, peer=peer, quote_feed=quote_feed, persist=persist
     )
 
 
-def _worker(name: str) -> horsies.Worker:
-    return horsies.Worker(
+def _worker(name: str) -> perennial.Worker:
+    return perennial.Worker(
         name,
-        isolated=horsies.IsolatedProcesses(count=ISOLATED_PROCESSES),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=ISOLATED_PROCESSES),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -267,11 +267,11 @@ def _worker(name: str) -> horsies.Worker:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     return worker_app(program(mode).definitions, _worker(f'dur04-{mode.value}'))
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode. Modes: isolated, shared_async."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

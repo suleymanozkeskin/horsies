@@ -4,7 +4,7 @@
 //! A case passes when `check` of the crate with that one feature fails, and one error with the expected code points
 //! into the lines of that case. An error with the same code at another place does not pass the case. A case whose doc
 //! line names a lint (`unused_must_use`) expects the code of that lint. A case whose doc line names no code (a derive
-//! error) expects an error in its lines whose text holds `HorsiesError` or `error code`. A case whose doc line names
+//! error) expects an error in its lines whose text holds `PerennialError` or `error code`. A case whose doc line names
 //! `wait_first!` and no code quotes a part of the message (`says ".."`) and expects the macro to say it. The control (no feature) must
 //! compile with no warning.
 //!
@@ -31,7 +31,7 @@ enum Expected {
     ErrorCode(String),
     /// An error of this denied lint, for example `unused_must_use`.
     Lint(String),
-    /// A derive refusal: an error whose text holds `HorsiesError` or `error code`.
+    /// A derive refusal: an error whose text holds `PerennialError` or `error code`.
     DeriveMessage,
     /// A refusal of `wait_first!`: an error of the macro whose text holds this part of its message.
     WaitFirstMessage(String),
@@ -236,7 +236,7 @@ fn is_expected(diagnostic: &Value, expected: &Expected) -> bool {
         }
         Expected::DeriveMessage => {
             let text = text_of(diagnostic);
-            text.contains("HorsiesError") || text.contains("error code")
+            text.contains("PerennialError") || text.contains("error code")
         }
         Expected::WaitFirstMessage(message) => {
             let text = text_of(diagnostic);

@@ -24,11 +24,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, TimeZone, Utc};
-use horsies::blocking::Attempt as BlockingAttempt;
-use horsies::{
+use perennial::blocking::Attempt as BlockingAttempt;
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, ChildProcessStart, ChildStartFailure,
-    Client, Config, Database, Definitions, Execution, FeedEvent, HorsiesError, IsolatedProcesses,
-    LogFormat, NoError, RunEndKind, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
+    Client, Config, Database, Definitions, Execution, FeedEvent, IsolatedProcesses, LogFormat,
+    NoError, PerennialError, RunEndKind, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
     SharedThreadProcesses, StopRequestAnswer, Task, TaskCall, TaskRunEvent, TaskRunId, TaskSpec,
     Telemetry, Value, Worker,
 };
@@ -377,7 +377,7 @@ macro_rules! big_task_struct {
     ($async_struct:ident, $thread_struct:ident, $isolated_struct:ident, $kind:literal, $ty:ty, $pool:ident) => {
         pub struct $async_struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $async_struct {
             const NAME: &'static str = concat!("big_", $kind, "_async");
             type Input = BigInput;
@@ -399,7 +399,7 @@ macro_rules! big_task_struct {
 
         pub struct $thread_struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $thread_struct {
             const NAME: &'static str = concat!("big_", $kind, "_thread");
             type Input = BigInput;
@@ -421,7 +421,7 @@ macro_rules! big_task_struct {
 
         pub struct $isolated_struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $isolated_struct {
             const NAME: &'static str = concat!("big_", $kind, "_isolated");
             type Input = BigInput;
@@ -520,7 +520,7 @@ big_task_struct!(
 /// The input arm: a large text input; returns its length.
 pub struct InStrAsync;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for InStrAsync {
     const NAME: &'static str = "in_str_async";
     type Input = String;
@@ -540,7 +540,7 @@ impl Task for InStrAsync {
 
 pub struct InStrThread;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for InStrThread {
     const NAME: &'static str = "in_str_thread";
     type Input = String;
@@ -560,7 +560,7 @@ impl BlockingTask for InStrThread {
 
 pub struct InStrIsolated;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for InStrIsolated {
     const NAME: &'static str = "in_str_isolated";
     type Input = String;
@@ -583,7 +583,7 @@ impl BlockingTask for InStrIsolated {
 /// cancel, which closes the child).
 pub struct ShortAsync;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ShortAsync {
     const NAME: &'static str = "short_async";
     type Input = SeqInput;
@@ -611,7 +611,7 @@ impl Task for ShortAsync {
 
 pub struct ShortThread;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for ShortThread {
     const NAME: &'static str = "short_thread";
     type Input = SeqInput;
@@ -635,7 +635,7 @@ impl BlockingTask for ShortThread {
 /// their deadline is killed, and the keeper keeps that kill out of the cell.
 pub struct KeeperThread;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for KeeperThread {
     const NAME: &'static str = "keeper_thread";
     type Input = SeqInput;
@@ -769,7 +769,7 @@ fn input_text(item: &PlanItem) -> String {
     "x".repeat(arg(item, "size") as usize - 2)
 }
 
-async fn send_call<In: Value, T: Value, E: HorsiesError>(
+async fn send_call<In: Value, T: Value, E: PerennialError>(
     app: &Client,
     call: TaskCall<In, T, E>,
 ) -> Result<String, String> {
@@ -851,7 +851,7 @@ async fn send_plan(app: &Client, plan_path: &str) -> Result<(), String> {
 async fn install_schema() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let install_out =
-        std::env::temp_dir().join(format!("horsies-bench-install-{}", std::process::id()));
+        std::env::temp_dir().join(format!("perennial-bench-install-{}", std::process::id()));
     fs::create_dir_all(&install_out).map_err(|e| format!("create temp dir: {e}"))?;
     let mut child = std::process::Command::new(exe)
         .args(["worker", "--profile", &mode()])
@@ -872,8 +872,8 @@ async fn install_schema() -> Result<(), String> {
         if let Ok(report) = driver.ops().health().await {
             if let Some(entry) = report.workers.first() {
                 worker_id = Some(match entry {
-                    horsies::WorkerEntry::Reported(facts) => facts.id.clone(),
-                    horsies::WorkerEntry::WithoutSnapshot { id, .. } => id.clone(),
+                    perennial::WorkerEntry::Reported(facts) => facts.id.clone(),
+                    perennial::WorkerEntry::WithoutSnapshot { id, .. } => id.clone(),
                 });
                 break;
             }

@@ -890,7 +890,7 @@ def test_g54_a_pick_outside_the_allowed_set_is_refused_even_when_one_option_is_a
 
 # --- independence and totality ----------------------------------------------------------------------------------
 
-FORBIDDEN_ROOTS: Final[tuple[str, ...]] = ('horsies', 'tests.e2e.scenarios', 'core')
+FORBIDDEN_ROOTS: Final[tuple[str, ...]] = ('perennial', 'tests.e2e.scenarios', 'core')
 
 
 def _imported_modules(source: str) -> list[str]:
@@ -907,7 +907,7 @@ def _imported_modules(source: str) -> list[str]:
 
 
 def test_the_model_imports_nothing_from_the_product() -> None:
-    """Design 2.3: the model imports nothing from `horsies` or from `scenarios/`; it is written from the promises."""
+    """Design 2.3: the model imports nothing from `perennial-engine` or from `scenarios/`; it is written from the promises."""
     imported = _imported_modules((GENERATED_DIR / 'model.py').read_text())
     assert imported, 'the scan found no import at all'
     for name in imported:
@@ -915,9 +915,9 @@ def test_the_model_imports_nothing_from_the_product() -> None:
 
 
 def test_the_import_scan_refuses_a_product_import() -> None:
-    assert _imported_modules('from horsies import app\nimport horsies.core') == ['horsies', 'horsies.core']
-    flagged = [n for n in _imported_modules('import horsies.core') if n.startswith('horsies')]
-    assert flagged == ['horsies.core']
+    assert _imported_modules('from perennial import app\nimport perennial.core') == ['perennial', 'perennial.core']
+    flagged = [n for n in _imported_modules('import perennial.core') if n.startswith('perennial')]
+    assert flagged == ['perennial.core']
 
 
 def test_the_model_reads_no_core_source() -> None:

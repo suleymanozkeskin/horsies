@@ -83,7 +83,7 @@ async fn task_runs_of(database: &TestDatabase, run: Uuid) -> i64 {
     database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -128,7 +128,10 @@ async fn crashed_send(runtime: &TestRuntime, database: &TestDatabase) -> Uuid {
     );
     database
         .client()
-        .query_one("SELECT task_run_id FROM horsies.horsies_attempt_queue", &[])
+        .query_one(
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue",
+            &[],
+        )
         .await
         .expect("the send committed before the crash")
         .get(0)
@@ -380,9 +383,9 @@ async fn a_recorded_call_after_an_accepted_cancel_records_no_step() {
         database
             .client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_inbox \
+                "INSERT INTO perennial.perennial_workflow_run_inbox \
                  (workflow_run_id, seq, kind, command, ending_task_policy) \
-                 VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), 4, 3, 1)",
+                 VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), 4, 3, 1)",
                 &[&run],
             )
             .await
@@ -393,7 +396,7 @@ async fn a_recorded_call_after_an_accepted_cancel_records_no_step() {
     let steps: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

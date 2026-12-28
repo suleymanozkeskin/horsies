@@ -1,6 +1,6 @@
 // Regression test of the TypeScript difference that CMP-09 found, on a live worker: a task body that waits through an
 // app that its module keeps is refused (the app was called inside a worker child process), its attempt ends
-// UNHANDLED_EXCEPTION, and the detail is `HorsiesDefect: WAIT: <the defect text of the core>`: the `Type: message` that
+// UNHANDLED_EXCEPTION, and the detail is `PerennialDefect: WAIT: <the defect text of the core>`: the `Type: message` that
 // the Python client stores for the same body (`tests/e2e/test_pt_child_calls_live.py`). The refusal exists only in a
 // worker child process (the test runtime runs bodies in its own process), so the test runs a worker.
 
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../../perennial/src/index.ts";
 import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
@@ -45,8 +45,8 @@ kept = created.value;
 `;
 
 describe("a kept app called in a task body", () => {
-  test("ends the attempt UNHANDLED_EXCEPTION with the HorsiesDefect text of Python", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-kept-app-"));
+  test("ends the attempt UNHANDLED_EXCEPTION with the PerennialDefect text of Python", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-kept-app-"));
 
     try {
       await withTempDatabase("digest_finding_detail", async (url) => {
@@ -55,7 +55,7 @@ describe("a kept app called in a task body", () => {
         writeFileSync(modulePath, `${workerModuleSource(TASKS_SOURCE)}${KEPT_APP_SOURCE}`, "utf8");
 
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], url);
-        const created = Horsies.create(SENDER, { database: { url } });
+        const created = Perennial.create(SENDER, { database: { url } });
 
         assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -84,7 +84,7 @@ describe("a kept app called in a task body", () => {
 
             assert.equal(reason.kind, "BUILT_IN_FAILURE", JSON.stringify(outcome));
             assert.equal(reason.code, "UNHANDLED_EXCEPTION", JSON.stringify(outcome));
-            assert.equal(reason.detail, `HorsiesDefect: WAIT: ${DEFECT_TEXT}`, JSON.stringify(outcome));
+            assert.equal(reason.detail, `PerennialDefect: WAIT: ${DEFECT_TEXT}`, JSON.stringify(outcome));
           }
         } finally {
           worker.child.kill("SIGTERM");

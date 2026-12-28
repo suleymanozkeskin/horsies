@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
     CallerTransaction, DatabaseStepSpec, DatabaseStepStop, DatabaseStepTask, Definitions,
@@ -129,10 +129,10 @@ pub async fn attempt_generations(url: &str, task_run: &str) -> BTreeMap<i32, i64
     let client = pg(url).await;
     let rows = match client
         .query(
-            "SELECT attempt::int, claim_generation::bigint FROM horsies.horsies_task_run_superseded_attempts \
+            "SELECT attempt::int, claim_generation::bigint FROM perennial.perennial_task_run_superseded_attempts \
              WHERE task_run_id = $1::text::uuid \
              UNION ALL \
-             SELECT final_attempt::int, claim_generation::bigint FROM horsies.horsies_task_run_ends \
+             SELECT final_attempt::int, claim_generation::bigint FROM perennial.perennial_task_run_ends \
              WHERE task_run_id = $1::text::uuid",
             &[&task_run],
         )
@@ -392,51 +392,51 @@ pub struct Posted {
     pub bad: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum FeeServiceBusy {
-    #[horsies(code = "FEE_SERVICE_BUSY")]
+    #[perennial(code = "FEE_SERVICE_BUSY")]
     FeeServiceBusy { entry_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum FxQuoteBusy {
-    #[horsies(code = "FX_QUOTE_BUSY")]
+    #[perennial(code = "FX_QUOTE_BUSY")]
     FxQuoteBusy { entry_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum EntryRejected {
-    #[horsies(code = "ENTRY_REJECTED")]
+    #[perennial(code = "ENTRY_REJECTED")]
     EntryRejected { entry_id: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum FlakyEntry {
-    #[horsies(code = "FLAKY_ENTRY")]
+    #[perennial(code = "FLAKY_ENTRY")]
     FlakyEntry { entry_id: String },
 }
 
-fn fee_retry() -> horsies::Retry<FeeServiceBusy> {
-    horsies::Retry::fixed(3, RETRY_DELAY).on(FeeServiceBusy::FEE_SERVICE_BUSY)
+fn fee_retry() -> perennial::Retry<FeeServiceBusy> {
+    perennial::Retry::fixed(3, RETRY_DELAY).on(FeeServiceBusy::FEE_SERVICE_BUSY)
 }
 
-fn fx_retry() -> horsies::Retry<FxQuoteBusy> {
-    horsies::Retry::fixed(2, LONG_RETRY_DELAY).on(FxQuoteBusy::FX_QUOTE_BUSY)
+fn fx_retry() -> perennial::Retry<FxQuoteBusy> {
+    perennial::Retry::fixed(2, LONG_RETRY_DELAY).on(FxQuoteBusy::FX_QUOTE_BUSY)
 }
 
-fn limits_retry() -> horsies::Retry<FeeServiceBusy> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on(FeeServiceBusy::FEE_SERVICE_BUSY)
+fn limits_retry() -> perennial::Retry<FeeServiceBusy> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on(FeeServiceBusy::FEE_SERVICE_BUSY)
 }
 
-fn stamp_retry() -> horsies::Retry<NoError> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
+fn stamp_retry() -> perennial::Retry<NoError> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
-fn flaky_retry() -> horsies::Retry<FlakyEntry> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on(FlakyEntry::FLAKY_ENTRY)
+fn flaky_retry() -> perennial::Retry<FlakyEntry> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on(FlakyEntry::FLAKY_ENTRY)
 }
 
-pub fn describe<T, E: horsies::HorsiesError>(
+pub fn describe<T, E: perennial::PerennialError>(
     outcome: &Result<T, StepError<E, StepEndReason>>,
     type_name: &str,
 ) -> String {
@@ -446,7 +446,7 @@ pub fn describe<T, E: horsies::HorsiesError>(
         Err(StepError::NotCompleted(not_completed)) => match &not_completed.reason {
             StepEndReason::BuiltInFailure(reason) => reason.code.text().to_owned(),
             StepEndReason::FailedOutcomeReturned(reason) => {
-                horsies::Reason::code(reason).text().to_owned()
+                perennial::Reason::code(reason).text().to_owned()
             }
             StepEndReason::Cancelled(reason) => reason.code.text().to_owned(),
             StepEndReason::DeadlinePassed(reason) => reason.code.text().to_owned(),
@@ -461,7 +461,7 @@ macro_rules! async_program {
 
             pub struct ComputeFee;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ComputeFee {
                 const NAME: &'static str = "dur02_compute_fee";
                 type Input = PostingRef;
@@ -492,7 +492,7 @@ macro_rules! async_program {
 
             pub struct QuoteFx;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for QuoteFx {
                 const NAME: &'static str = "dur02_quote_fx";
                 type Input = PostingRef;
@@ -523,7 +523,7 @@ macro_rules! async_program {
 
             pub struct CheckLimits;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for CheckLimits {
                 const NAME: &'static str = "dur02_check_limits";
                 type Input = PostingRef;
@@ -548,7 +548,7 @@ macro_rules! async_program {
 
             pub struct Sign;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Sign {
                 const NAME: &'static str = "dur02_sign";
                 type Input = PostingRef;
@@ -574,7 +574,7 @@ macro_rules! async_program {
 
             pub struct Stamp;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Stamp {
                 const NAME: &'static str = "dur02_stamp";
                 type Input = PostingRef;
@@ -810,7 +810,7 @@ macro_rules! async_program {
 
             pub struct Seal;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Seal {
                 const NAME: &'static str = "dur02_seal";
                 type Input = PostingRef;
@@ -835,7 +835,7 @@ macro_rules! async_program {
 
             pub struct SealEntry;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SealEntry {
                 const NAME: &'static str = "dur02_seal_entry";
                 const VERSION: u16 = 1;
@@ -895,7 +895,7 @@ macro_rules! async_program {
 
             pub struct BookTransfer;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for BookTransfer {
                 const NAME: &'static str = "dur02_book_transfer";
                 const VERSION: u16 = 1;
@@ -920,7 +920,7 @@ macro_rules! async_program {
 
             pub struct Reconcile;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Reconcile {
                 const NAME: &'static str = "dur02_reconcile";
                 const VERSION: u16 = 1;
@@ -945,7 +945,7 @@ macro_rules! async_program {
 
             pub struct PostLedger;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for PostLedger {
                 const NAME: &'static str = "dur02_post_ledger";
                 const VERSION: u16 = 1;
@@ -1039,7 +1039,7 @@ pub mod shared_thread {
 
     pub struct ComputeFee;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ComputeFee {
         const NAME: &'static str = "dur02_compute_fee";
         type Input = PostingRef;
@@ -1070,7 +1070,7 @@ pub mod shared_thread {
 
     pub struct QuoteFx;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for QuoteFx {
         const NAME: &'static str = "dur02_quote_fx";
         type Input = PostingRef;
@@ -1101,7 +1101,7 @@ pub mod shared_thread {
 
     pub struct CheckLimits;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for CheckLimits {
         const NAME: &'static str = "dur02_check_limits";
         type Input = PostingRef;
@@ -1126,7 +1126,7 @@ pub mod shared_thread {
 
     pub struct Sign;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Sign {
         const NAME: &'static str = "dur02_sign";
         type Input = PostingRef;
@@ -1152,7 +1152,7 @@ pub mod shared_thread {
 
     pub struct Stamp;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Stamp {
         const NAME: &'static str = "dur02_stamp";
         type Input = PostingRef;
@@ -1363,7 +1363,7 @@ pub mod shared_thread {
 
     pub struct Seal;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Seal {
         const NAME: &'static str = "dur02_seal";
         type Input = PostingRef;
@@ -1388,7 +1388,7 @@ pub mod shared_thread {
 
     pub struct SealEntry;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for SealEntry {
         const NAME: &'static str = "dur02_seal_entry";
         const VERSION: u16 = 1;
@@ -1448,7 +1448,7 @@ pub mod shared_thread {
 
     pub struct BookTransfer;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for BookTransfer {
         const NAME: &'static str = "dur02_book_transfer";
         const VERSION: u16 = 1;
@@ -1473,7 +1473,7 @@ pub mod shared_thread {
 
     pub struct Reconcile;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Reconcile {
         const NAME: &'static str = "dur02_reconcile";
         const VERSION: u16 = 1;
@@ -1498,7 +1498,7 @@ pub mod shared_thread {
 
     pub struct PostLedger;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for PostLedger {
         const NAME: &'static str = "dur02_post_ledger";
         const VERSION: u16 = 1;
@@ -1633,95 +1633,95 @@ pub fn book_transfer_call(
     }
 }
 
-pub fn seal_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, Sealed, NoError> {
+pub fn seal_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, Sealed, NoError> {
     isolated::Seal::ref_of(id)
 }
 
-pub fn transfer_ref(id: horsies::TaskRunId) -> TaskRunRef<TransferIn, Transferred, NoError> {
+pub fn transfer_ref(id: perennial::TaskRunId) -> TaskRunRef<TransferIn, Transferred, NoError> {
     task_ref_of("dur02_transfer", &id)
 }
 
 pub type PostLedgerRef = DurableRunRef<PostingRef, Posted, NoError>;
 pub type ReconcileRef = DurableRunRef<ReconcileIn, Reconciled, NoError>;
 
-pub fn post_ledger_ref(id: horsies::WorkflowRunId) -> PostLedgerRef {
+pub fn post_ledger_ref(id: perennial::WorkflowRunId) -> PostLedgerRef {
     isolated::PostLedger::ref_of(id)
 }
 
-pub fn reconcile_ref(id: horsies::WorkflowRunId) -> ReconcileRef {
+pub fn reconcile_ref(id: perennial::WorkflowRunId) -> ReconcileRef {
     isolated::Reconcile::ref_of(id)
 }
 
 pub fn check_limits_definition()
--> horsies::DefinitionRef<TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy>> {
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy>> {
     isolated::CheckLimits::definition()
 }
 
 pub fn compute_fee_definition()
--> horsies::DefinitionRef<TaskRunRef<PostingRef, Fee, FeeServiceBusy>> {
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, Fee, FeeServiceBusy>> {
     isolated::ComputeFee::definition()
 }
 
-pub fn quote_fx_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, FxQuote, FxQuoteBusy>>
-{
+pub fn quote_fx_definition()
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, FxQuote, FxQuoteBusy>> {
     isolated::QuoteFx::definition()
 }
 
-pub fn sign_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, Signed, NoError>> {
+pub fn sign_definition() -> perennial::DefinitionRef<TaskRunRef<PostingRef, Signed, NoError>> {
     isolated::Sign::definition()
 }
 
-pub fn stamp_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, Stamped, NoError>> {
+pub fn stamp_definition() -> perennial::DefinitionRef<TaskRunRef<PostingRef, Stamped, NoError>> {
     isolated::Stamp::definition()
 }
 
 pub fn post_entry_definition()
--> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>> {
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>> {
     isolated::PostEntry::definition()
 }
 
 pub fn reject_entry_definition()
--> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, EntryRejected>> {
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, EntryRejected>> {
     isolated::RejectEntry::definition()
 }
 
 pub fn flaky_entry_definition()
--> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryFlaked, FlakyEntry>> {
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, EntryFlaked, FlakyEntry>> {
     isolated::FlakyEntryTask::definition()
 }
 
-pub fn bad_entry_definition() -> horsies::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>>
-{
+pub fn bad_entry_definition()
+-> perennial::DefinitionRef<TaskRunRef<PostingRef, EntryPosted, NoError>> {
     isolated::BadEntry::definition()
 }
 
-pub fn reconcile_definition() -> horsies::DefinitionRef<ReconcileRef> {
+pub fn reconcile_definition() -> perennial::DefinitionRef<ReconcileRef> {
     isolated::Reconcile::definition()
 }
 
-pub fn compute_fee_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, Fee, FeeServiceBusy> {
+pub fn compute_fee_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, Fee, FeeServiceBusy> {
     isolated::ComputeFee::ref_of(id)
 }
 
-pub fn quote_fx_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, FxQuote, FxQuoteBusy> {
+pub fn quote_fx_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, FxQuote, FxQuoteBusy> {
     isolated::QuoteFx::ref_of(id)
 }
 
 pub fn check_limits_ref(
-    id: horsies::TaskRunId,
+    id: perennial::TaskRunId,
 ) -> TaskRunRef<PostingRef, LimitsChecked, FeeServiceBusy> {
     isolated::CheckLimits::ref_of(id)
 }
 
-pub fn sign_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, Signed, NoError> {
+pub fn sign_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, Signed, NoError> {
     isolated::Sign::ref_of(id)
 }
 
-pub fn stamp_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, Stamped, NoError> {
+pub fn stamp_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, Stamped, NoError> {
     isolated::Stamp::ref_of(id)
 }
 
-fn task_ref_of<In, T, E>(name: &str, id: &horsies::TaskRunId) -> TaskRunRef<In, T, E> {
+fn task_ref_of<In, T, E>(name: &str, id: &perennial::TaskRunId) -> TaskRunRef<In, T, E> {
     let wire = serde_json::json!({
         "id": id.to_string(),
         "task_name": name,
@@ -1729,20 +1729,22 @@ fn task_ref_of<In, T, E>(name: &str, id: &horsies::TaskRunId) -> TaskRunRef<In, 
     serde_json::from_value(wire).expect("a task run ref")
 }
 
-pub fn post_entry_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, EntryPosted, NoError> {
+pub fn post_entry_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, EntryPosted, NoError> {
     task_ref_of("dur02_post_entry", &id)
 }
 
 pub fn reject_entry_ref(
-    id: horsies::TaskRunId,
+    id: perennial::TaskRunId,
 ) -> TaskRunRef<PostingRef, EntryPosted, EntryRejected> {
     task_ref_of("dur02_reject_entry", &id)
 }
 
-pub fn flaky_entry_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, EntryFlaked, FlakyEntry> {
+pub fn flaky_entry_ref(
+    id: perennial::TaskRunId,
+) -> TaskRunRef<PostingRef, EntryFlaked, FlakyEntry> {
     task_ref_of("dur02_flaky_entry", &id)
 }
 
-pub fn bad_entry_ref(id: horsies::TaskRunId) -> TaskRunRef<PostingRef, EntryPosted, NoError> {
+pub fn bad_entry_ref(id: perennial::TaskRunId) -> TaskRunRef<PostingRef, EntryPosted, NoError> {
     task_ref_of("dur02_bad_entry", &id)
 }

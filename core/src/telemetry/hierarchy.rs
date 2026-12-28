@@ -7,10 +7,10 @@
 //! rows that it wrote; after the commit it builds and submits one span record
 //! for each end fact, or logs and drops a record that does not build:
 //!
-//! - the run span (`horsies.workflow.<name>`), at the run end writer;
-//! - each wake-up span (`horsies.wake_up.<name>`), at the wake-up end writer;
-//! - each step span (`horsies.step.<kind>`) and wait span
-//!   (`horsies.wait.<kind>`), at the step or wait end writer;
+//! - the run span (`perennial.workflow.<name>`), at the run end writer;
+//! - each wake-up span (`perennial.wake_up.<name>`), at the wake-up end writer;
+//! - each step span (`perennial.step.<kind>`) and wait span
+//!   (`perennial.wait.<kind>`), at the step or wait end writer;
 //! - the signal events accepted and consumed by the run and the signal event
 //!   that resolved each wait.
 //!
@@ -339,7 +339,7 @@ fn to_span_data(record: SpanRecord) -> SpanData {
         events,
         links,
         status: record.status,
-        instrumentation_scope: InstrumentationScope::builder("horsies.worker").build(),
+        instrumentation_scope: InstrumentationScope::builder("perennial.worker").build(),
     }
 }
 
@@ -366,7 +366,7 @@ pub fn install_otlp_sink(endpoint: String) {
     let worker_queue = Arc::clone(&queue);
     let installed_endpoint = endpoint.clone();
     let spawned = std::thread::Builder::new()
-        .name("horsies-span-export".to_owned())
+        .name("perennial-span-export".to_owned())
         .spawn(move || {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -393,7 +393,7 @@ pub fn install_otlp_sink(endpoint: String) {
                 }
             };
             let resource = opentelemetry_sdk::Resource::builder()
-                .with_service_name("horsies")
+                .with_service_name("perennial")
                 .build();
             opentelemetry_sdk::trace::SpanExporter::set_resource(&mut exporter, &resource);
             let mut logged = false;
@@ -457,7 +457,7 @@ where
     });
     let worker_queue = Arc::clone(&queue);
     let _spawned = std::thread::Builder::new()
-        .name("horsies-span-export-test".to_owned())
+        .name("perennial-span-export-test".to_owned())
         .spawn(move || {
             while let Some(batch) = take_batch(&worker_queue) {
                 export(batch);
@@ -543,7 +543,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT run_trace_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_trace_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -674,7 +674,7 @@ mod tests {
         let client = harness.db.client();
         let run_row = client
             .query_one(
-                "SELECT run_trace_id, run_span_id, trace_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_trace_id, run_span_id, trace_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -685,7 +685,7 @@ mod tests {
         assert!(caller_trace.is_none());
         let step_span: i64 = client
             .query_one(
-                "SELECT span_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT span_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&run],
             )
@@ -694,7 +694,7 @@ mod tests {
             .get(0);
         let task_row = client
             .query_one(
-                "SELECT trace_id, trace_carrier FROM horsies.horsies_task_runs \
+                "SELECT trace_id, trace_carrier FROM perennial.perennial_task_runs \
                  WHERE workflow_run_id = $1",
                 &[&run],
             )
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(run_record.trace_id, trace);
         let wake_ups: Vec<&SpanRecord> = spans
             .iter()
-            .filter(|span| span.name.starts_with("horsies.wake_up."))
+            .filter(|span| span.name.starts_with("perennial.wake_up."))
             .collect();
         assert!(!wake_ups.is_empty(), "no wake-up span");
         for wake_up in &wake_ups {
@@ -726,14 +726,14 @@ mod tests {
             .iter()
             .find(|span| span.span_id == step_span)
             .expect("step span");
-        assert_eq!(step_record.name, "horsies.step.queued_task");
+        assert_eq!(step_record.name, "perennial.step.queued_task");
         assert_eq!(step_record.trace_id, trace);
         assert_eq!(
-            attribute_of(step_record, "horsies.step.kind").as_deref(),
+            attribute_of(step_record, "perennial.step.kind").as_deref(),
             Some("queued_task")
         );
         assert_eq!(
-            attribute_of(step_record, "horsies.step.end").as_deref(),
+            attribute_of(step_record, "perennial.step.end").as_deref(),
             Some("succeeded")
         );
         assert!(matches!(step_record.status, Status::Unset));
@@ -769,7 +769,7 @@ mod tests {
         let client = harness.db.client();
         let parent_row = client
             .query_one(
-                "SELECT run_trace_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_trace_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&parent],
             )
             .await
@@ -777,7 +777,7 @@ mod tests {
         let trace: Uuid = parent_row.get(0);
         let child: Uuid = client
             .query_one(
-                "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+                "SELECT id FROM perennial.perennial_workflow_runs WHERE parent_workflow_run_id = $1",
                 &[&parent],
             )
             .await
@@ -786,14 +786,14 @@ mod tests {
         let child_row = client
             .query_one(
                 "SELECT trace_id, trace_carrier, run_trace_id, run_span_id \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&child],
             )
             .await
             .expect("child row");
         let parent_step_span: i64 = client
             .query_one(
-                "SELECT span_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT span_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&parent],
             )
@@ -831,7 +831,7 @@ mod tests {
             .client()
             .query_one(
                 "SELECT trace_id, trace_carrier, run_trace_id, run_span_id \
-                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                 FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -878,7 +878,7 @@ mod tests {
         let client = harness.db.client();
         let run_row = client
             .query_one(
-                "SELECT run_trace_id, run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_trace_id, run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -887,7 +887,7 @@ mod tests {
         let run_span_id: i64 = run_row.get(1);
         let step_row = client
             .query_one(
-                "SELECT span_id, wake_up_span_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT span_id, wake_up_span_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&run],
             )
@@ -897,7 +897,7 @@ mod tests {
         let opening_wake_up_span_id: i64 = step_row.get(1);
         let wake_ups = client
             .query(
-                "SELECT wake_up_generation, span_id FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT wake_up_generation, span_id FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
                 &[&run],
             )
@@ -914,26 +914,26 @@ mod tests {
             .iter()
             .find(|span| span.span_id == run_span_id)
             .expect("run span");
-        assert_eq!(run_span.name, "horsies.workflow.wf.sig");
+        assert_eq!(run_span.name, "perennial.workflow.wf.sig");
         assert_eq!(run_span.trace_id, trace);
         assert_eq!(run_span.parent_span_id, 0);
         assert_eq!(run_span.events.len(), 2);
-        assert_eq!(run_span.events[0].name, "horsies.signal.accepted");
+        assert_eq!(run_span.events[0].name, "perennial.signal.accepted");
         assert_eq!(
-            event_attribute_of(&run_span.events[0], "horsies.signal.name").as_deref(),
+            event_attribute_of(&run_span.events[0], "perennial.signal.name").as_deref(),
             Some("approval")
         );
         assert_eq!(
-            event_attribute_of(&run_span.events[0], "horsies.signal.seq").as_deref(),
+            event_attribute_of(&run_span.events[0], "perennial.signal.seq").as_deref(),
             Some("1")
         );
         assert_eq!(
-            event_attribute_of(&run_span.events[0], "horsies.signal.delivery").as_deref(),
+            event_attribute_of(&run_span.events[0], "perennial.signal.delivery").as_deref(),
             Some("delivered")
         );
-        assert_eq!(run_span.events[1].name, "horsies.signal.consumed");
+        assert_eq!(run_span.events[1].name, "perennial.signal.consumed");
         assert_eq!(
-            event_attribute_of(&run_span.events[1], "horsies.step.seq").as_deref(),
+            event_attribute_of(&run_span.events[1], "perennial.step.seq").as_deref(),
             Some("1")
         );
 
@@ -941,33 +941,33 @@ mod tests {
             .iter()
             .find(|span| span.span_id == wait_span_id)
             .expect("wait span");
-        assert_eq!(wait_span.name, "horsies.wait.signal_wait");
+        assert_eq!(wait_span.name, "perennial.wait.signal_wait");
         assert_eq!(wait_span.trace_id, trace);
         assert_eq!(wait_span.parent_span_id, first_wake_up_span_id);
         assert_ne!(wait_span.parent_span_id, second_wake_up_span_id);
         assert_eq!(
-            attribute_of(wait_span, "horsies.wait.kind").as_deref(),
+            attribute_of(wait_span, "perennial.wait.kind").as_deref(),
             Some("signal_wait")
         );
         assert_eq!(
-            attribute_of(wait_span, "horsies.wait.outcome").as_deref(),
+            attribute_of(wait_span, "perennial.wait.outcome").as_deref(),
             Some("succeeded")
         );
         assert_eq!(wait_span.events.len(), 1);
-        assert_eq!(wait_span.events[0].name, "horsies.signal.consumed");
+        assert_eq!(wait_span.events[0].name, "perennial.signal.consumed");
         assert_eq!(
-            event_attribute_of(&wait_span.events[0], "horsies.signal.name").as_deref(),
+            event_attribute_of(&wait_span.events[0], "perennial.signal.name").as_deref(),
             Some("approval")
         );
         assert_eq!(
-            event_attribute_of(&wait_span.events[0], "horsies.signal.seq").as_deref(),
+            event_attribute_of(&wait_span.events[0], "perennial.signal.seq").as_deref(),
             Some("1")
         );
         assert!(matches!(wait_span.status, Status::Unset));
         assert!(
             !spans
                 .iter()
-                .any(|span| span.name == "horsies.step.signal_wait"),
+                .any(|span| span.name == "perennial.step.signal_wait"),
             "a wait has one wait span, not a step span plus a wait span"
         );
         assert_no_sentinel_in_spans(
@@ -1012,7 +1012,7 @@ mod tests {
         let client = harness.db.client();
         let run_span_id: i64 = client
             .query_one(
-                "SELECT run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1027,15 +1027,15 @@ mod tests {
         assert!(run_span
             .events
             .iter()
-            .any(|event| event.name == "horsies.signal.accepted"));
+            .any(|event| event.name == "perennial.signal.accepted"));
         assert!(run_span
             .events
             .iter()
-            .any(|event| event.name == "horsies.signal.consumed"));
+            .any(|event| event.name == "perennial.signal.consumed"));
         assert!(run_span
             .events
             .iter()
-            .any(|event| event.name == "horsies.signal.not_consumed"));
+            .any(|event| event.name == "perennial.signal.not_consumed"));
         assert_eq!(
             buffer.text().matches("span event limit").count(),
             1,
@@ -1083,7 +1083,7 @@ mod tests {
 
         let run_span_id: i64 = client
             .query_one(
-                "SELECT run_span_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT run_span_id FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1091,7 +1091,7 @@ mod tests {
             .get(0);
         let wake_ups = client
             .query(
-                "SELECT wake_up_generation, span_id, ended_how FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT wake_up_generation, span_id, ended_how FROM perennial.perennial_workflow_run_wake_ups \
                  WHERE workflow_run_id = $1 ORDER BY wake_up_generation",
                 &[&run],
             )
@@ -1120,7 +1120,7 @@ mod tests {
             assert_eq!(wake_up.parent_span_id, run_span_id);
             if ended_how == 10 {
                 assert_eq!(
-                    attribute_of(wake_up, "horsies.wake_up.end").as_deref(),
+                    attribute_of(wake_up, "perennial.wake_up.end").as_deref(),
                     Some("worker_lost")
                 );
                 assert!(matches!(wake_up.status, Status::Error { .. }));
@@ -1148,13 +1148,16 @@ mod tests {
     async fn steal_queue_claim(harness: &GraphTestHarness, run: Uuid) {
         let client = harness.db.client();
         let generation: i64 = client
-            .query_one("SELECT nextval('horsies.horsies_claim_generation')", &[])
+            .query_one(
+                "SELECT nextval('perennial.perennial_claim_generation')",
+                &[],
+            )
             .await
             .expect("take a generation")
             .get(0);
         let changed = client
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue SET claim_generation = $2 \
+                "UPDATE perennial.perennial_wake_up_queue SET claim_generation = $2 \
                  WHERE workflow_run_id = $1 AND state = 2",
                 &[&run, &generation],
             )
@@ -1262,7 +1265,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1273,22 +1276,22 @@ mod tests {
         assert!(
             !spans
                 .iter()
-                .any(|span| span.name.starts_with("horsies.workflow.")),
+                .any(|span| span.name.starts_with("perennial.workflow.")),
             "the run has not ended"
         );
         assert!(
             spans
                 .iter()
-                .any(|span| span.name.starts_with("horsies.wake_up.")),
+                .any(|span| span.name.starts_with("perennial.wake_up.")),
             "a wake-up span is present before run end"
         );
         let step_spans: Vec<&SpanRecord> = spans
             .iter()
-            .filter(|span| span.name == "horsies.step.queued_task")
+            .filter(|span| span.name == "perennial.step.queued_task")
             .collect();
         assert_eq!(step_spans.len(), 1, "the ended task step has one span");
         assert_eq!(
-            attribute_of(step_spans[0], "horsies.step.end").as_deref(),
+            attribute_of(step_spans[0], "perennial.step.end").as_deref(),
             Some("succeeded")
         );
         harness.teardown().await;
@@ -1324,7 +1327,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT started_at FROM horsies.horsies_workflow_run_steps \
+                "SELECT started_at FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 2",
                 &[&run],
             )
@@ -1338,7 +1341,7 @@ mod tests {
         let spans = spans_of_trace(&captured, trace_of_run(&harness, run).await);
         let run_span = spans
             .iter()
-            .find(|span| span.name == "horsies.workflow.wf.main")
+            .find(|span| span.name == "perennial.workflow.wf.main")
             .expect("run span");
         assert!(matches!(run_span.status, Status::Error { .. }));
         assert_eq!(
@@ -1347,7 +1350,7 @@ mod tests {
         );
         let failed_step = spans
             .iter()
-            .find(|span| attribute_of(span, "horsies.step.seq").as_deref() == Some("1"))
+            .find(|span| attribute_of(span, "perennial.step.seq").as_deref() == Some("1"))
             .expect("failed step span");
         assert!(matches!(failed_step.status, Status::Error { .. }));
         assert_eq!(
@@ -1356,11 +1359,11 @@ mod tests {
         );
         let skipped: Vec<&SpanRecord> = spans
             .iter()
-            .filter(|span| attribute_of(span, "horsies.step.seq").as_deref() == Some("2"))
+            .filter(|span| attribute_of(span, "perennial.step.seq").as_deref() == Some("2"))
             .collect();
         assert_eq!(skipped.len(), 1, "the skipped step has one span");
         assert_eq!(
-            attribute_of(skipped[0], "horsies.step.end").as_deref(),
+            attribute_of(skipped[0], "perennial.step.end").as_deref(),
             Some("skipped")
         );
         harness.teardown().await;
@@ -1392,7 +1395,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT started_at FROM horsies.horsies_workflow_run_steps \
+                "SELECT started_at FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&run],
             )
@@ -1403,10 +1406,10 @@ mod tests {
         let spans = spans_of_trace(&captured, trace_of_run(&harness, run).await);
         let step = spans
             .iter()
-            .find(|span| span.name == "horsies.step.queued_task")
+            .find(|span| span.name == "perennial.step.queued_task")
             .expect("the immediate failure step span");
         assert_eq!(
-            attribute_of(step, "horsies.step.end").as_deref(),
+            attribute_of(step, "perennial.step.end").as_deref(),
             Some("failed")
         );
         assert!(matches!(step.status, Status::Error { .. }));
@@ -1444,7 +1447,7 @@ mod tests {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workflow_run_signals \
+                "UPDATE perennial.perennial_workflow_run_signals \
                  SET consumed_by_step_seq = 1 \
                  WHERE workflow_run_id = $1 AND retention_class_id = $2",
                 &[&run, &harness.workflow_class_id],
@@ -1461,7 +1464,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT span_id FROM horsies.horsies_workflow_run_steps \
+                "SELECT span_id FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 AND step_seq = 1",
                 &[&run],
             )

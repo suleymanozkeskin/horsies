@@ -1,14 +1,14 @@
 // A function of the package that throws ends the call of the core, whatever value it throws: a wait of the core with no
-// bound would else last for ever. Needs the addon (HORSIES_NATIVE_ADDON_PATH) with the cargo feature `test-probes`.
+// bound would else last for ever. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) with the cargo feature `test-probes`.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { describe, test } from "node:test";
 
-import { wrapNativeCallback } from "../../horsies/src/engine/bridge.ts";
-import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { wrapNativeCallback } from "../../perennial/src/engine/bridge.ts";
+import { envelopeValue } from "../../perennial/src/native/call/envelope.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { probeAddon } from "../support/callback_probe.ts";
 
 requireDevAddon();

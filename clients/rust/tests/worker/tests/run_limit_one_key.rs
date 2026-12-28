@@ -5,14 +5,14 @@
 
 use std::time::Duration;
 
-use horsies::{CancelScope, DurableFunction, LimitKey, LimitRole, PageRequest, RunId, Task};
-use horsies_test_support::poll;
-use horsies_test_worker::harness::{Must, Suite, succeeded, wait_running};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::limits::{KeyedInput, KeyedStepFlow, KeyedWork, TENANT_LIMIT};
+use perennial::{CancelScope, DurableFunction, LimitKey, LimitRole, PageRequest, RunId, Task};
+use perennial_test_support::poll;
+use perennial_test_worker::harness::{Must, Suite, succeeded, wait_running};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::limits::{KeyedInput, KeyedStepFlow, KeyedWork, TENANT_LIMIT};
 use serial_test::serial;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(60);
 const KEY: &str = "acme";
 /// Every run of the key fits one page: the test makes two.
@@ -50,8 +50,8 @@ async fn stored_keys(suite: &Suite) -> Vec<String> {
     let client = suite.client().await;
     client
         .query(
-            "SELECT t.limit_key_digest::text FROM horsies.horsies_task_runs t \
-             JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id \
+            "SELECT t.limit_key_digest::text FROM perennial.perennial_task_runs t \
+             JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id \
              WHERE n.name = $1",
             &[&KeyedWork::NAME],
         )

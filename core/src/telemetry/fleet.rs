@@ -10,19 +10,19 @@
 //!   value, `class_coverage`, is no query: the render derives it from
 //!   `oldest_waiting`, `wake_up_backlog` and `workers`. A query that fails or
 //!   passes its limit fails alone: its gauges are not set,
-//!   `horsies.fleet.query.failed{query}` is 1, and the other queries answer.
+//!   `perennial.fleet.query.failed{query}` is 1, and the other queries answer.
 //! - An answered `workers` query writes a series for every worker state and
 //!   every execution class: a state or a class with no live worker is 0. An
 //!   answered `open_waits` query writes a series for every kind of wait.
 //! - The labels `queue` and `schedule` take the names that code declared
-//!   (the rows of `horsies_queues` and the code-owned schedules). A schedule
+//!   (the rows of `perennial_queues` and the code-owned schedules). A schedule
 //!   that data owns counts under `(data_schedule)`.
 //! - A render ([`render_fleet`]) builds a registry for one reading, so a gauge
 //!   of a queue that is gone leaves with it. The counters of failed queries
 //!   live in [`FleetErrors`] and enter each render as their totals.
 //! - Counts are bounded: a count that passes [`FLEET_COUNT_LIMIT`] stops
-//!   there. A waiting task count past it is `horsies.queue.waiting.more_than`
-//!   and sets no `horsies.queue.tasks{status="WAITING"}` series.
+//!   there. A waiting task count past it is `perennial.queue.waiting.more_than`
+//!   and sets no `perennial.queue.tasks{status="WAITING"}` series.
 
 #![deny(
     clippy::too_many_lines,
@@ -286,14 +286,14 @@ impl FleetErrors {
 
 static READ_QUEUE_NAMES: TypedStatement = TypedStatement::new(
     "fleet_read_queue_names",
-    "SELECT name FROM horsies.horsies_queues ORDER BY name",
+    "SELECT name FROM perennial.perennial_queues ORDER BY name",
     &[],
 );
 
 static READ_CODE_SCHEDULE_NAMES: TypedStatement = TypedStatement::new(
     "fleet_read_code_schedule_names",
-    "SELECT n.name FROM horsies.horsies_schedule_names n \
-     JOIN horsies.horsies_schedule_definitions d USING (schedule_name_id) \
+    "SELECT n.name FROM perennial.perennial_schedule_names n \
+     JOIN perennial.perennial_schedule_definitions d USING (schedule_name_id) \
      WHERE d.owner = 1 ORDER BY n.name",
     &[],
 );
@@ -306,24 +306,24 @@ pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_waiting_tasks",
     "SELECT q.name AS queue, r.execution_mode AS mode, \
             coalesce(sum(d.n), 0)::int8 AS due, \
-            extract(epoch FROM (horsies.horsies_now() - min(d.oldest)))::float8 AS age_seconds, \
+            extract(epoch FROM (perennial.perennial_now() - min(d.oldest)))::float8 AS age_seconds, \
             coalesce(sum(l.n), 0)::int8 AS later \
-     FROM horsies.horsies_claim_routes r \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     LEFT JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
+     FROM perennial.perennial_claim_routes r \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
+     LEFT JOIN perennial.perennial_route_priorities p ON p.route_id = r.route_id \
      LEFT JOIN LATERAL ( \
          SELECT count(*)::int8 AS n, min(x.due_at) AS oldest FROM ( \
-             SELECT a.due_at FROM horsies.horsies_attempt_queue a \
+             SELECT a.due_at FROM perennial.perennial_attempt_queue a \
              WHERE a.route_id = p.route_id AND a.priority = p.priority \
                AND a.claimed_at IS NULL AND a.parked_at IS NULL \
-               AND a.due_at <= horsies.horsies_now() \
+               AND a.due_at <= perennial.perennial_now() \
              ORDER BY a.due_at LIMIT $1) x) d ON true \
      LEFT JOIN LATERAL ( \
          SELECT count(*)::int8 AS n FROM ( \
-             SELECT 1 FROM horsies.horsies_attempt_queue a \
+             SELECT 1 FROM perennial.perennial_attempt_queue a \
              WHERE a.route_id = p.route_id AND a.priority = p.priority \
                AND a.claimed_at IS NULL AND a.parked_at IS NULL \
-               AND a.due_at > horsies.horsies_now() \
+               AND a.due_at > perennial.perennial_now() \
              LIMIT $1) x) l ON true \
      WHERE r.kind = 1 GROUP BY 1, 2",
     &[ParameterType::Int8],
@@ -344,21 +344,21 @@ static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
     "SELECT 1::int2 AS part, q.name AS queue, r.execution_mode AS mode, a.state AS state, \
             a.worker_id AS worker_id, count(*)::int8 AS counted, NULL::int8 AS cap \
      FROM ( \
-         SELECT c.route_id, c.state, c.worker_id FROM horsies.horsies_attempt_queue c \
+         SELECT c.route_id, c.state, c.worker_id FROM perennial.perennial_attempt_queue c \
          WHERE c.claimed_at IS NOT NULL \
          UNION ALL \
-         SELECT p.route_id, p.state, NULL::int4 FROM horsies.horsies_attempt_queue p \
+         SELECT p.route_id, p.state, NULL::int4 FROM perennial.perennial_attempt_queue p \
          WHERE p.parked_at IS NOT NULL \
      ) a \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = a.route_id \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = a.route_id \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
      GROUP BY q.name, r.execution_mode, a.state, a.worker_id \
      UNION ALL \
      SELECT 2::int2, q.name, NULL::int2, NULL::int2, NULL::int4, \
             sum(s.capacity - s.free)::int8, p.permit_limit::int8 \
-     FROM horsies.horsies_queue_permit_pools p \
-     JOIN horsies.horsies_queue_permit_stripes s ON s.pool_id = p.pool_id \
-     LEFT JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+     FROM perennial.perennial_queue_permit_pools p \
+     JOIN perennial.perennial_queue_permit_stripes s ON s.pool_id = p.pool_id \
+     LEFT JOIN perennial.perennial_queues q ON q.queue_id = p.queue_id \
      GROUP BY p.pool_id, q.name, p.permit_limit",
     &[],
 );
@@ -369,16 +369,16 @@ static READ_HELD_WAKE_UPS: TypedStatement = TypedStatement::new(
     "fleet_read_held_wake_ups",
     "SELECT q.name AS queue, r.execution_mode AS mode, w.worker_id AS worker_id, \
             count(*)::int8 AS counted \
-     FROM horsies.horsies_wake_up_queue w \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = w.route_id \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     FROM perennial.perennial_wake_up_queue w \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = w.route_id \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
      WHERE w.worker_id IS NOT NULL GROUP BY 1, 2, 3 \
      UNION ALL \
      SELECT q.name, r.execution_mode, NULL::int4, count(*)::int8 \
-     FROM horsies.horsies_run_limit_waiters x \
-     JOIN horsies.horsies_wake_up_queue w ON w.workflow_run_id = x.subject_id \
-     JOIN horsies.horsies_claim_routes r ON r.route_id = w.route_id \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     FROM perennial.perennial_run_limit_waiters x \
+     JOIN perennial.perennial_wake_up_queue w ON w.workflow_run_id = x.subject_id \
+     JOIN perennial.perennial_claim_routes r ON r.route_id = w.route_id \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
      WHERE x.subject_kind = 2 GROUP BY 1, 2",
     &[],
 );
@@ -389,11 +389,11 @@ pub(crate) static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new
     "fleet_read_oldest_waiting_task",
     "SELECT q.name AS queue, r.execution_mode AS mode, \
             extract(epoch FROM (clock_timestamp() - min(o.due_at)))::float8 AS age_seconds \
-     FROM horsies.horsies_claim_routes r \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
+     FROM perennial.perennial_claim_routes r \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
+     JOIN perennial.perennial_route_priorities p ON p.route_id = r.route_id \
      CROSS JOIN LATERAL ( \
-         SELECT a.due_at FROM horsies.horsies_attempt_queue a \
+         SELECT a.due_at FROM perennial.perennial_attempt_queue a \
          WHERE a.route_id = p.route_id AND a.priority = p.priority \
            AND a.claimed_at IS NULL AND a.parked_at IS NULL AND a.due_at <= clock_timestamp() \
          ORDER BY a.due_at LIMIT 1) o \
@@ -409,16 +409,16 @@ pub(crate) static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new
 static READ_WAITING_WAKE_UPS: TypedStatement = TypedStatement::new(
     "fleet_read_waiting_wake_ups",
     "SELECT q.name AS queue, r.execution_mode AS mode, sum(d.n)::int8 AS due, \
-            extract(epoch FROM (horsies.horsies_now() - min(d.oldest)))::float8 AS age_seconds \
-     FROM horsies.horsies_claim_routes r \
-     JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
+            extract(epoch FROM (perennial.perennial_now() - min(d.oldest)))::float8 AS age_seconds \
+     FROM perennial.perennial_claim_routes r \
+     JOIN perennial.perennial_queues q ON q.queue_id = r.queue_id \
+     JOIN perennial.perennial_route_priorities p ON p.route_id = r.route_id \
      CROSS JOIN LATERAL ( \
          SELECT count(*)::int8 AS n, min(x.due_at) AS oldest FROM ( \
-             SELECT w.due_at FROM horsies.horsies_wake_up_queue w \
+             SELECT w.due_at FROM perennial.perennial_wake_up_queue w \
              WHERE w.route_id = p.route_id AND w.priority = p.priority \
                AND w.claimed_at IS NULL AND w.parked_at IS NULL \
-               AND w.due_at <= horsies.horsies_now() \
+               AND w.due_at <= perennial.perennial_now() \
              ORDER BY w.due_at LIMIT $1) x) d \
      WHERE r.kind = 2 GROUP BY 1, 2",
     &[ParameterType::Int8],
@@ -426,7 +426,7 @@ static READ_WAITING_WAKE_UPS: TypedStatement = TypedStatement::new(
 
 static READ_OPEN_WORKFLOWS: TypedStatement = TypedStatement::new(
     "fleet_read_open_workflows",
-    "SELECT state, count(*)::int8 AS counted FROM horsies.horsies_workflow_runs \
+    "SELECT state, count(*)::int8 AS counted FROM perennial.perennial_workflow_runs \
      WHERE ended_at IS NULL GROUP BY state",
     &[],
 );
@@ -435,7 +435,7 @@ static READ_OPEN_WORKFLOWS: TypedStatement = TypedStatement::new(
 /// wait and no other row, so the count reads the table.
 static READ_OPEN_WAITS: TypedStatement = TypedStatement::new(
     "fleet_read_open_waits",
-    "SELECT kind, count(*)::int8 AS counted FROM horsies.horsies_workflow_run_open_waits \
+    "SELECT kind, count(*)::int8 AS counted FROM perennial.perennial_workflow_run_open_waits \
      GROUP BY kind",
     &[],
 );
@@ -444,9 +444,9 @@ static READ_SCHEDULE_RUNS: TypedStatement = TypedStatement::new(
     "fleet_read_schedule_runs",
     "SELECT n.name AS name, d.owner AS owner, \
             extract(epoch FROM (clock_timestamp() - s.last_fire_at))::float8 AS age_seconds \
-     FROM horsies.horsies_schedule_state s \
-     JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
-     JOIN horsies.horsies_schedule_definitions d USING (schedule_name_id) \
+     FROM perennial.perennial_schedule_state s \
+     JOIN perennial.perennial_schedule_names n USING (schedule_name_id) \
+     JOIN perennial.perennial_schedule_definitions d USING (schedule_name_id) \
      WHERE s.last_fire_at IS NOT NULL",
     &[],
 );
@@ -1557,17 +1557,17 @@ mod tests {
         let text = text_of(&reading());
 
         assert!(text.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 7\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 7\n"
         ));
         assert!(text.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"RUNNING\"} 2\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"RUNNING\"} 2\n"
         ));
         assert!(text
-            .contains("horsies_queue_oldest_waiting_age_seconds{queue=\"default\",execution=\"ISOLATED\"} 90\n"));
-        assert!(text.contains("horsies_workflows{status=\"QUARANTINED_WHILE_PAUSED\"} 1\n"));
-        assert!(text.contains("horsies_fleet_query_failed{query=\"queue_tasks\"} 0\n"));
-        assert!(!text.contains("horsies_exporter"));
-        assert!(!text.contains("horsies_schema_version"));
+            .contains("perennial_queue_oldest_waiting_age_seconds{queue=\"default\",execution=\"ISOLATED\"} 90\n"));
+        assert!(text.contains("perennial_workflows{status=\"QUARANTINED_WHILE_PAUSED\"} 1\n"));
+        assert!(text.contains("perennial_fleet_query_failed{query=\"queue_tasks\"} 0\n"));
+        assert!(!text.contains("perennial_exporter"));
+        assert!(!text.contains("perennial_schema_version"));
     }
 
     #[test]
@@ -1575,10 +1575,10 @@ mod tests {
         let text = text_of(&reading());
 
         assert!(text.contains(
-            "horsies_queue_waiting_more_than{queue=\"reports\",execution=\"ISOLATED\"} 100000\n"
+            "perennial_queue_waiting_more_than{queue=\"reports\",execution=\"ISOLATED\"} 100000\n"
         ));
         assert!(!text.contains(
-            "horsies_queue_tasks{queue=\"reports\",execution=\"ISOLATED\",status=\"WAITING\"}"
+            "perennial_queue_tasks{queue=\"reports\",execution=\"ISOLATED\",status=\"WAITING\"}"
         ));
     }
 
@@ -1586,10 +1586,10 @@ mod tests {
     fn the_live_workers_count_by_state_and_a_dead_worker_counts_nowhere() {
         let text = text_of(&reading());
 
-        assert!(text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"));
-        assert!(text.contains("horsies_fleet_workers{state=\"degraded\"} 1\n"));
-        assert!(text.contains("horsies_fleet_workers{state=\"draining\"} 1\n"));
-        assert!(text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 6\n"));
+        assert!(text.contains("perennial_fleet_workers{state=\"serving\"} 1\n"));
+        assert!(text.contains("perennial_fleet_workers{state=\"degraded\"} 1\n"));
+        assert!(text.contains("perennial_fleet_workers{state=\"draining\"} 1\n"));
+        assert!(text.contains("perennial_fleet_seats{execution=\"ISOLATED\"} 6\n"));
     }
 
     /// An answered workers query writes every state: a state with no live
@@ -1620,14 +1620,14 @@ mod tests {
         let failed_text = text_of(&failed);
 
         for state in ["serving", "degraded", "draining"] {
-            let zero = format!("horsies_fleet_workers{{state=\"{state}\"}} 0\n");
+            let zero = format!("perennial_fleet_workers{{state=\"{state}\"}} 0\n");
             assert!(none_text.contains(&zero), "{zero}{none_text}");
         }
-        assert!(one_text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"));
-        assert!(one_text.contains("horsies_fleet_workers{state=\"degraded\"} 0\n"));
-        assert!(one_text.contains("horsies_fleet_workers{state=\"draining\"} 0\n"));
+        assert!(one_text.contains("perennial_fleet_workers{state=\"serving\"} 1\n"));
+        assert!(one_text.contains("perennial_fleet_workers{state=\"degraded\"} 0\n"));
+        assert!(one_text.contains("perennial_fleet_workers{state=\"draining\"} 0\n"));
         assert!(
-            !failed_text.contains("horsies_fleet_workers{"),
+            !failed_text.contains("perennial_fleet_workers{"),
             "{failed_text}"
         );
     }
@@ -1650,12 +1650,12 @@ mod tests {
             ("WAIT_FOR_ALL", 0),
             ("STOP_STEPS", 0),
         ] {
-            let line = format!("horsies_workflow_open_waits{{kind=\"{kind}\"}} {open}\n");
+            let line = format!("perennial_workflow_open_waits{{kind=\"{kind}\"}} {open}\n");
             assert!(text.contains(&line), "{line}{text}");
         }
         let failed_text = text_of(&failed);
-        assert!(!failed_text.contains("horsies_workflow_open_waits{"));
-        assert!(failed_text.contains("horsies_fleet_query_failed{query=\"open_waits\"} 1\n"));
+        assert!(!failed_text.contains("perennial_workflow_open_waits{"));
+        assert!(failed_text.contains("perennial_fleet_query_failed{query=\"open_waits\"} 1\n"));
     }
 
     #[test]
@@ -1663,10 +1663,10 @@ mod tests {
         let text = text_of(&reading());
 
         assert!(text.contains(
-            "horsies_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} 0\n"
+            "perennial_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} 0\n"
         ));
         assert!(text.contains(
-            "horsies_fleet_unserved_classes{queue=\"reports\",execution=\"ISOLATED\"} 1\n"
+            "perennial_fleet_unserved_classes{queue=\"reports\",execution=\"ISOLATED\"} 1\n"
         ));
     }
 
@@ -1687,7 +1687,7 @@ mod tests {
 
         assert!(
             text.contains(
-                "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
+                "perennial_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
             ),
             "{text}"
         );
@@ -1701,7 +1701,7 @@ mod tests {
             workers: workers.into_iter().map(WorkerEntry::Reported).collect(),
         });
         let text = text_of(&sample);
-        let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} ";
+        let series = "perennial_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} ";
         [0, 1]
             .into_iter()
             .find(|value| text.contains(&format!("{series}{value}\n")))
@@ -1740,18 +1740,21 @@ mod tests {
         let text = text_of(&sample);
 
         assert!(text.contains(
-            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 7\n"
+            "perennial_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 7\n"
         ));
-        assert!(!text.contains("horsies_fleet_unserved_classes{"), "{text}");
+        assert!(
+            !text.contains("perennial_fleet_unserved_classes{"),
+            "{text}"
+        );
     }
 
     #[test]
     fn the_schedules_that_data_owns_count_under_one_value_and_never_under_a_name() {
         let text = text_of(&reading());
 
-        assert!(text.contains("horsies_schedule_last_run_age_seconds{schedule=\"nightly\"} 60\n"));
+        assert!(text.contains("perennial_schedule_last_run_age_seconds{schedule=\"nightly\"} 60\n"));
         assert!(text
-            .contains("horsies_schedule_last_run_age_seconds{schedule=\"(data_schedule)\"} 5\n"));
+            .contains("perennial_schedule_last_run_age_seconds{schedule=\"(data_schedule)\"} 5\n"));
     }
 
     #[test]
@@ -1768,11 +1771,11 @@ mod tests {
 
         let text = render_fleet(&failed, &errors).expect("the fleet registry builds");
 
-        assert!(text.contains("horsies_fleet_query_failed{query=\"oldest_waiting\"} 1\n"));
-        assert!(text.contains("horsies_fleet_query_failed{query=\"queue_tasks\"} 0\n"));
-        assert!(text.contains("horsies_fleet_query_errors_total{query=\"oldest_waiting\"} 1\n"));
-        assert!(!text.contains("horsies_queue_oldest_waiting_age_seconds{"));
-        assert!(text.contains("horsies_queue_tasks{"));
+        assert!(text.contains("perennial_fleet_query_failed{query=\"oldest_waiting\"} 1\n"));
+        assert!(text.contains("perennial_fleet_query_failed{query=\"queue_tasks\"} 0\n"));
+        assert!(text.contains("perennial_fleet_query_errors_total{query=\"oldest_waiting\"} 1\n"));
+        assert!(!text.contains("perennial_queue_oldest_waiting_age_seconds{"));
+        assert!(text.contains("perennial_queue_tasks{"));
         assert_eq!(failed_queries(&failed).len(), 1);
     }
 
@@ -1786,8 +1789,8 @@ mod tests {
 
         let text = text_of(&failed);
 
-        assert!(text.contains("horsies_fleet_query_failed{query=\"class_coverage\"} 1\n"));
-        assert!(!text.contains("horsies_fleet_unserved_classes{"));
+        assert!(text.contains("perennial_fleet_query_failed{query=\"class_coverage\"} 1\n"));
+        assert!(!text.contains("perennial_fleet_unserved_classes{"));
     }
 
     #[test]
@@ -1804,7 +1807,7 @@ mod tests {
         ] {
             assert!(
                 text.contains(&format!(
-                    "horsies_fleet_query_failed{{query=\"{query}\"}} 1\n"
+                    "perennial_fleet_query_failed{{query=\"{query}\"}} 1\n"
                 )),
                 "{query}"
             );
@@ -1908,24 +1911,24 @@ mod tests {
 
         let text = text_of(&sample);
         assert!(
-            text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"),
+            text.contains("perennial_fleet_workers{state=\"serving\"} 1\n"),
             "{text}"
         );
         assert!(
-            text.contains("horsies_fleet_workers_telemetry_down 1\n"),
+            text.contains("perennial_fleet_workers_telemetry_down 1\n"),
             "{text}"
         );
         assert!(
-            text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 2\n"),
+            text.contains("perennial_fleet_seats{execution=\"ISOLATED\"} 2\n"),
             "{text}"
         );
         assert!(
-            text.contains("horsies_fleet_seats_in_use{execution=\"ISOLATED\"} 0\n"),
+            text.contains("perennial_fleet_seats_in_use{execution=\"ISOLATED\"} 0\n"),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} 0\n"
+                "perennial_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} 0\n"
             ),
             "{text}"
         );
@@ -1944,11 +1947,11 @@ mod tests {
         assert!(
             !text
                 .lines()
-                .any(|line| line.starts_with("horsies_fleet_workers_telemetry_down ")),
+                .any(|line| line.starts_with("perennial_fleet_workers_telemetry_down ")),
             "{text}"
         );
-        assert!(!text.contains("horsies_fleet_seats{"));
-        assert!(!text.contains("horsies_fleet_seats_in_use{"));
+        assert!(!text.contains("perennial_fleet_seats{"));
+        assert!(!text.contains("perennial_fleet_seats_in_use{"));
     }
 
     #[test]
@@ -2006,7 +2009,7 @@ mod tests {
         let text = text_of(&sample);
 
         assert!(
-            text.contains("horsies_fleet_workers_telemetry_down 2\n"),
+            text.contains("perennial_fleet_workers_telemetry_down 2\n"),
             "{text}"
         );
     }
@@ -2053,31 +2056,31 @@ mod tests {
         let text = text_of(&sample);
         assert!(
             text.contains(
-                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"WAITING\"} 11\n"
+                "perennial_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"WAITING\"} 11\n"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"RUNNING\"} 7\n"
+                "perennial_queue_tasks{queue=\"(unknown)\",execution=\"ISOLATED\",status=\"RUNNING\"} 7\n"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_queue_waiting_more_than{queue=\"(unknown)\",execution=\"SHARED_ASYNC\"} 100003\n"
+                "perennial_queue_waiting_more_than{queue=\"(unknown)\",execution=\"SHARED_ASYNC\"} 100003\n"
             ),
             "{text}"
         );
         assert!(
             !text.contains(
-                "horsies_queue_tasks{queue=\"(unknown)\",execution=\"SHARED_ASYNC\",status=\"WAITING\"}"
+                "perennial_queue_tasks{queue=\"(unknown)\",execution=\"SHARED_ASYNC\",status=\"WAITING\"}"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_queue_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 42\n"
+                "perennial_queue_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 42\n"
             ),
             "{text}"
         );
@@ -2121,24 +2124,24 @@ mod tests {
         let text = text_of(&sample);
         assert!(
             text.contains(
-                "horsies_workflow_wake_ups_waiting{queue=\"(unknown)\",execution=\"ISOLATED\"} 8\n"
+                "perennial_workflow_wake_ups_waiting{queue=\"(unknown)\",execution=\"ISOLATED\"} 8\n"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_workflow_wake_ups_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 18\n"
+                "perennial_workflow_wake_ups_oldest_waiting_age_seconds{queue=\"(unknown)\",execution=\"ISOLATED\"} 18\n"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "horsies_fleet_unserved_classes{queue=\"(unknown)\",execution=\"ISOLATED\"} 2\n"
+                "perennial_fleet_unserved_classes{queue=\"(unknown)\",execution=\"ISOLATED\"} 2\n"
             ),
             "{text}"
         );
         assert!(
-            text.contains("horsies_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
+            text.contains("perennial_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
             "{text}"
         );
     }
@@ -2157,13 +2160,13 @@ mod tests {
         let plan = plan_in_a_core_session(&client, READ_HELD_WAKE_UPS.sql()).await;
 
         assert!(
-            reads_index(&plan, "horsies_wake_up_queue_claimed_by_worker"),
+            reads_index(&plan, "perennial_wake_up_queue_claimed_by_worker"),
             "{plan:#?}"
         );
         assert!(
             !plan
                 .iter()
-                .any(|line| line.contains("Seq Scan on horsies_wake_up_queue")),
+                .any(|line| line.contains("Seq Scan on perennial_wake_up_queue")),
             "{plan:#?}"
         );
     }
@@ -2182,15 +2185,15 @@ mod tests {
         let plan = plan_in_a_core_session(&client, READ_OTHER_TASKS.sql()).await;
 
         for index in [
-            "horsies_attempt_queue_lease",
-            "horsies_attempt_queue_parked",
+            "perennial_attempt_queue_lease",
+            "perennial_attempt_queue_parked",
         ] {
             assert!(reads_index(&plan, index), "{index}: {plan:#?}");
         }
         assert!(
             !plan
                 .iter()
-                .any(|line| line.contains("Seq Scan on horsies_attempt_queue")),
+                .any(|line| line.contains("Seq Scan on perennial_attempt_queue")),
             "{plan:#?}"
         );
     }

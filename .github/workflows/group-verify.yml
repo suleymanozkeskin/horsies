@@ -284,9 +284,9 @@ jobs:
         run: |
           group-verify-step.sh clippy bash -euo pipefail -c '
             cargo clippy --workspace --all-targets -- -D warnings
-            cargo clippy --workspace --all-targets --features horsies-core/web -- -D warnings
-            cargo clippy --workspace --all-targets --features horsies-core/web,horsies-core/metrics-endpoint -- -D warnings
-            cargo clippy -p horsies --features tokio-postgres,sqlx --lib --tests -- -D warnings
+            cargo clippy --workspace --all-targets --features perennial-core/web -- -D warnings
+            cargo clippy --workspace --all-targets --features perennial-core/web,perennial-core/metrics-endpoint -- -D warnings
+            cargo clippy -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- -D warnings
           '
 
       - name: Build the Rust code blocks of the docs and the skill files
@@ -297,42 +297,42 @@ jobs:
       - name: Check the core without the web feature
         id: core-no-web
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-no-web cargo check -p horsies-core --all-targets
+        run: group-verify-step.sh core-no-web cargo check -p perennial-core --all-targets
 
       - name: Check the client with each feature
         id: client-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           group-verify-step.sh client-features bash -euo pipefail -c '
-            cargo check -p horsies --all-targets
-            cargo check -p horsies --all-targets --features tokio-postgres
-            cargo check -p horsies --all-targets --features sqlx
-            cargo check -p horsies --all-targets --features tokio-postgres,sqlx
-            cargo check -p horsies --all-targets --no-default-features
+            cargo check -p perennial-engine --all-targets
+            cargo check -p perennial-engine --all-targets --features tokio-postgres
+            cargo check -p perennial-engine --all-targets --features sqlx
+            cargo check -p perennial-engine --all-targets --features tokio-postgres,sqlx
+            cargo check -p perennial-engine --all-targets --no-default-features
           '
 
       - name: Check the generated Python files
         id: python-codegen
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-codegen cargo run -p horsies-codegen -- check clients/python/horsies
+        run: group-verify-step.sh python-codegen cargo run -p perennial-codegen -- check clients/python/perennial
 
       - name: Check the generated TypeScript files
         id: typescript-codegen
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-codegen cargo run -p horsies-typescript-codegen -- check clients/typescript/horsies
+        run: group-verify-step.sh typescript-codegen cargo run -p perennial-typescript-codegen -- check clients/typescript/perennial
 
       - name: Check the contract
         id: contract-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+          PERENNIAL_CONTRACT_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: group-verify-step.sh contract-check .github/scripts/contract-check.sh
 
       - name: Test the contract tool
         id: contract-tool
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/contract
         run: group-verify-step.sh contract-tool cargo test --locked --manifest-path tools/contract-check/Cargo.toml
 
       - name: Disk use
@@ -368,7 +368,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -415,7 +415,7 @@ jobs:
       - name: Create the core test database
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres horsies-core
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres perennial-core
 
       - name: Add swap for the compile of the core tests
         run: .github/scripts/add-swap.sh
@@ -427,34 +427,34 @@ jobs:
       - name: Test the core derives
         id: core-derive
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh core-derive cargo test -p horsies-core-derive
+        run: group-verify-step.sh core-derive cargo test -p perennial-core-derive
 
       - name: Test the core
         id: core
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: group-verify-step.sh core cargo test -p horsies-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial-core
+        run: group-verify-step.sh core cargo test -p perennial-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
 
       - name: Test the extension module crate
         id: python-bridge
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-bridge cargo test -p horsies-python
+        run: group-verify-step.sh python-bridge cargo test -p perennial-python
 
       - name: Test the Python generator
         id: python-generator
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh python-generator cargo test -p horsies-codegen
+        run: group-verify-step.sh python-generator cargo test -p perennial-codegen
 
       - name: Test the TypeScript generator
         id: typescript-generator
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-generator cargo test -p horsies-typescript-codegen
+        run: group-verify-step.sh typescript-generator cargo test -p perennial-typescript-codegen
 
       - name: Test the TypeScript bridge crate
         id: typescript-bridge
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh typescript-bridge cargo test -p horsies-typescript --lib
+        run: group-verify-step.sh typescript-bridge cargo test -p perennial-typescript --lib
 
       - name: Disk use
         if: always()
@@ -489,7 +489,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -529,27 +529,27 @@ jobs:
       - name: Test the derive crate
         id: derive
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh derive cargo test -p horsies-derive
+        run: group-verify-step.sh derive cargo test -p perennial-derive
 
       # The client has no code for "driver off", so its tests run one time, with
       # both drivers. This step proves that it compiles with none.
       - name: Check the client with no driver
         id: client-default
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: group-verify-step.sh client-default cargo check -p horsies --lib --tests
+        run: group-verify-step.sh client-default cargo check -p perennial-engine --lib --tests
 
       - name: Test the client with both database drivers
         id: client-all-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: group-verify-step.sh client-all-features cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+        run: group-verify-step.sh client-all-features cargo test -p perennial-engine --features tokio-postgres,sqlx --lib --tests -- --test-threads 4
 
       - name: Test the standard programs and acme-billing
         id: client-programs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: |
           group-verify-step.sh client-programs bash -euo pipefail -c '
             cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
@@ -584,7 +584,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -622,14 +622,14 @@ jobs:
         id: rust-e2e-worker
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: group-verify-step.sh rust-e2e-worker cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- --skip transaction_pooler
 
       - name: Test the support crate
         id: rust-e2e-support
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
         run: group-verify-step.sh rust-e2e-support cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/support/Cargo.toml
 
       # The tests that the first step skips need the PgBouncer fixture, with the
@@ -644,8 +644,8 @@ jobs:
         id: rust-e2e-pooler
         if: ${{ !cancelled() && steps.pooler-ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/horsies
-          HORSIES_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:15432/perennial
+          PERENNIAL_TEST_DATABASE_URL_TRANSACTION: postgresql://postgres:testpassword@localhost:16432/perennial
         run: group-verify-step.sh rust-e2e-pooler cargo-test.sh --no-fail-fast --manifest-path clients/rust/tests/worker/Cargo.toml -- transaction_pooler
 
       - name: Stop PgBouncer fixture stack
@@ -661,7 +661,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One dev wheel of horsies with horsies._core for Linux x86_64. The python,
+  # One dev wheel of Perennial with perennial._core for Linux x86_64. The python,
   # crossclient, fault-unit and fault jobs install it. ubuntu-24.04: glibc
   # 2.39, the glibc of the fault harness image (faults/tier1/Dockerfile).
   python-wheel:
@@ -707,8 +707,8 @@ jobs:
       - name: Upload the dev wheel
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-dev-wheel
-          path: dist/horsies-*.whl
+          name: perennial-dev-wheel
+          path: dist/perennial_engine-*.whl
           if-no-files-found: error
           retention-days: 7
 
@@ -746,7 +746,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         # The Python tests refuse a server on the default port 5432.
         ports:
           - 55433:5432
@@ -772,7 +772,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       # The project itself comes from the wheel; every later `uv run` has
@@ -780,10 +780,10 @@ jobs:
       - name: Install dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          # pytest puts clients/python/ first on sys.path, so `import horsies`
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          # pytest puts clients/python/ first on sys.path, so `import perennial`
           # loads the source folder; give it the compiled module of the wheel.
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Setup complete
         id: ready
@@ -795,7 +795,7 @@ jobs:
         working-directory: clients/python
         run: >-
           group-verify-step.sh pyright-clean
-          uv run --no-sync pyright -p pyproject.toml horsies tools
+          uv run --no-sync pyright -p pyproject.toml perennial tools
           tests/*.py tests/docs_examples tests/e2e
           tests/extension tests/integration tests/typing tests/unit
 
@@ -808,14 +808,14 @@ jobs:
         id: python-integration
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: group-verify-step.sh python-integration uv run --no-sync pytest clients/python/tests/integration/ -v --tb=short
 
       - name: Run the extension module tests
         id: python-extension
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/perennial
         run: group-verify-step.sh python-extension uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
       - name: Upload the logs
@@ -847,7 +847,7 @@ jobs:
     permissions:
       contents: read
     env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -950,7 +950,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: typescript-dev-addon
-          path: clients/typescript/bridge/horsies.linux-x64-gnu.node
+          path: clients/typescript/bridge/perennial.linux-x64-gnu.node
           if-no-files-found: error
           retention-days: 7
 
@@ -990,14 +990,14 @@ jobs:
     permissions:
       contents: read
     env:
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -1037,7 +1037,7 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE horsies_native_bun'
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE perennial_native_bun'
 
       - name: Setup complete
         id: ready
@@ -1047,7 +1047,7 @@ jobs:
         id: native-bun
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies_native_bun
+          PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial_native_bun
         run: group-verify-step.sh native-bun bun run --cwd clients/typescript/bridge test:native
 
       - name: Upload the logs
@@ -1077,15 +1077,15 @@ jobs:
     permissions:
       contents: read
     env:
-      HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
+      PERENNIAL_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/perennial
+      PERENNIAL_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/perennial.linux-x64-gnu.node
     services:
       postgres:
         image: ghcr.io/suleymanozkeskin/horsies/postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: testpassword
-          POSTGRES_DB: horsies
+          POSTGRES_DB: perennial
         ports:
           - 5432:5432
         options: >-
@@ -1136,7 +1136,7 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       - name: Install the workspace from bun.lock
@@ -1146,8 +1146,8 @@ jobs:
       - name: Install the Python dependencies and the dev wheel
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Setup complete
         id: ready
@@ -1401,13 +1401,13 @@ jobs:
           save-if: false
 
       - name: Build the Rust fault worker binary (debug)
-        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin horsies-fault-rust
+        run: cargo build --manifest-path faults/tier1/clients/rust/Cargo.toml --locked --bin perennial-fault-rust
 
       - name: Upload the Rust fault worker binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: horsies-fault-rust-worker
-          path: faults/tier1/clients/rust/target/debug/horsies-fault-rust
+          name: perennial-fault-rust-worker
+          path: faults/tier1/clients/rust/target/debug/perennial-fault-rust
           if-no-files-found: error
           retention-days: 7
 
@@ -1489,7 +1489,7 @@ jobs:
         if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: dist
 
       # The install of the `python` job, so pytest and `faults/run
@@ -1498,8 +1498,8 @@ jobs:
         if: ${{ steps.fault-folders.outputs.has_faults == 'true' }}
         run: |
           uv sync --dev --no-install-project
-          uv pip install --python clients/python/.venv --no-deps dist/horsies-*.whl
-          unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
+          uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
+          unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
       - name: Setup complete
         id: ready
@@ -1610,14 +1610,14 @@ jobs:
       - name: Download the dev wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-dev-wheel
+          name: perennial-dev-wheel
           path: faults/tier1/dist
 
       - name: Download the Rust fault worker binary
         if: ${{ matrix.needs_rust }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: horsies-fault-rust-worker
+          name: perennial-fault-rust-worker
           path: faults/tier1/dist/rust
 
       - name: Download the TypeScript native dev addon
@@ -1651,7 +1651,7 @@ jobs:
           chmod -R 0777 "faults/${FAULT_TIER}/out"
 
           if [ "${FAULT_TIER}" = "tier2" ]; then
-            docker build -f faults/tier1/Dockerfile -t horsies-fault-tier1:local faults
+            docker build -f faults/tier1/Dockerfile -t perennial-fault-tier1:local faults
             mapfile -t tier2_services < <(docker compose -f "${compose_file}" config --services)
             tier2_build_services=(worker)
             if [[ " ${tier2_services[*]} " == *" pg-standby "* ]]; then
@@ -1679,7 +1679,7 @@ jobs:
           else
             build_services=(worker)
             if [ "${NEEDS_RUST}" = "true" ]; then
-              chmod +x faults/tier1/dist/rust/horsies-fault-rust
+              chmod +x faults/tier1/dist/rust/perennial-fault-rust
               build_services+=(worker-rust)
             fi
             if [ "${NEEDS_TS}" = "true" ]; then

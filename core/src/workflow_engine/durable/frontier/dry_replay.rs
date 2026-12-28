@@ -148,14 +148,14 @@ fn leaves_of(
     let leaf =
         |table: &str| retention_leaf_name(table, run.workflow_run_id, run.retention_class_id, meta);
     Ok(LeafNames {
-        run_leaf: leaf("horsies_workflow_runs")?,
-        steps_leaf: leaf("horsies_workflow_run_steps")?,
-        outcomes_leaf: leaf("horsies_workflow_run_step_outcomes")?,
-        published_leaf: leaf("horsies_workflow_run_published_values")?,
-        events_leaf: leaf("horsies_workflow_run_events")?,
-        wake_ups_leaf: leaf("horsies_workflow_run_wake_ups")?,
-        signals_leaf: leaf("horsies_workflow_run_signals")?,
-        replies_leaf: leaf("horsies_workflow_run_signal_replies")?,
+        run_leaf: leaf("perennial_workflow_runs")?,
+        steps_leaf: leaf("perennial_workflow_run_steps")?,
+        outcomes_leaf: leaf("perennial_workflow_run_step_outcomes")?,
+        published_leaf: leaf("perennial_workflow_run_published_values")?,
+        events_leaf: leaf("perennial_workflow_run_events")?,
+        wake_ups_leaf: leaf("perennial_workflow_run_wake_ups")?,
+        signals_leaf: leaf("perennial_workflow_run_signals")?,
+        replies_leaf: leaf("perennial_workflow_run_signal_replies")?,
     })
 }
 

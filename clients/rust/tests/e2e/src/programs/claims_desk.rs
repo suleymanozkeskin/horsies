@@ -3,8 +3,8 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError,
@@ -69,7 +69,7 @@ macro_rules! gated_claim_task {
     ($struct:ident, $name:literal, $stage:literal, $execution:expr, $cooperative:expr) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -127,7 +127,7 @@ macro_rules! async_program {
 
             pub struct Verify;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Verify {
                 const NAME: &'static str = "ctl05_verify";
                 const VERSION: u16 = 1;
@@ -149,7 +149,7 @@ macro_rules! async_program {
 
             pub struct Claim;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Claim {
                 const NAME: &'static str = "ctl05_claim";
                 const VERSION: u16 = 1;
@@ -211,7 +211,7 @@ macro_rules! async_program {
 
             pub struct InlineAssess;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for InlineAssess {
                 const NAME: &'static str = "ctl05_inline_assess";
                 type Input = Label;
@@ -254,7 +254,7 @@ macro_rules! async_program {
 
             pub struct IdleWait;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for IdleWait {
                 const NAME: &'static str = "ctl05_idle_wait";
                 const VERSION: u16 = 1;
@@ -284,7 +284,7 @@ macro_rules! async_program {
 
             pub struct Watch;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Watch {
                 const NAME: &'static str = "ctl05_watch";
                 const VERSION: u16 = 1;
@@ -303,7 +303,7 @@ macro_rules! async_program {
                         Err(reason) => panic!("{}: send watch_task {reason:?}", value.label),
                     };
                     match ctx
-                        .wait(horsies::ChangeOf::end(&sent.run), EVIDENCE_WINDOW)
+                        .wait(perennial::ChangeOf::end(&sent.run), EVIDENCE_WINDOW)
                         .await
                     {
                         BoundedWaitAnswer::Member(_) => Ok(Done {
@@ -319,7 +319,7 @@ macro_rules! async_program {
 
             pub struct InlineThenSettle;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for InlineThenSettle {
                 const NAME: &'static str = "ctl05_inline_then_settle";
                 const VERSION: u16 = 1;
@@ -388,7 +388,7 @@ pub mod shared_thread {
         ($struct:ident, $name:literal, $stage:literal) => {
             pub struct $struct;
 
-            #[horsies::task]
+            #[perennial::task]
             impl BlockingTask for $struct {
                 const NAME: &'static str = $name;
                 type Input = Label;
@@ -438,7 +438,7 @@ pub mod shared_thread {
 
     pub struct Verify;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Verify {
         const NAME: &'static str = "ctl05_verify";
         const VERSION: u16 = 1;
@@ -460,7 +460,7 @@ pub mod shared_thread {
 
     pub struct Claim;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Claim {
         const NAME: &'static str = "ctl05_claim";
         const VERSION: u16 = 1;
@@ -580,22 +580,22 @@ pub fn inline_then_settle_call(input: Label) -> DurableFunctionCall<Label, Done,
     shared_async::inline_then_settle_call(input)
 }
 
-pub fn claim_ref(id: horsies::WorkflowRunId) -> ClaimRef {
+pub fn claim_ref(id: perennial::WorkflowRunId) -> ClaimRef {
     isolated::Claim::ref_of(id)
 }
 
-pub fn verify_ref(id: horsies::WorkflowRunId) -> VerifyRef {
+pub fn verify_ref(id: perennial::WorkflowRunId) -> VerifyRef {
     isolated::Verify::ref_of(id)
 }
 
-pub fn assess_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn assess_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::Assess::definition()
 }
 
-pub fn verify_step_definition() -> horsies::DefinitionRef<TaskRef> {
+pub fn verify_step_definition() -> perennial::DefinitionRef<TaskRef> {
     isolated::VerifyStep::definition()
 }
 
-pub fn verify_definition() -> horsies::DefinitionRef<VerifyRef> {
+pub fn verify_definition() -> perennial::DefinitionRef<VerifyRef> {
     isolated::Verify::definition()
 }

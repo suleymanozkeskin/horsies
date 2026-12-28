@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncWorkflowContext,
     Completed,
     Err,
@@ -41,7 +41,7 @@ PAYMENT_WINDOW = timedelta(days=3)
 COOL_OFF = timedelta(hours=1)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "process_order",
     version=1,
     execution=Execution.SHARED,

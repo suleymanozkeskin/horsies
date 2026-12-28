@@ -1,7 +1,7 @@
 //! The outbox table of one separate app database, in the schema that the app
 //! declares for it, and every statement that names the table.
 //!
-//! - Each statement names the table as `<schema>.horsies_app_outbox`, the
+//! - Each statement names the table as `<schema>.perennial_app_outbox`, the
 //!   schema quoted as an identifier ([`OutboxSchema::quoted`]); no value is
 //!   ever pasted into a text (values are parameters).
 //! - The statements of one database are built once, with its declaration
@@ -10,8 +10,8 @@
 //!   NOTIFY on [`APP_OUTBOX_NOTICE_CHANNEL`] with the database name as the
 //!   payload, in the caller's transaction, so it arrives at the commit only.
 //!   A database whose relay polls sends none.
-//! - Beside the outbox table stands `horsies_app_outbox_owner`, whose one row
-//!   names the horsies installation that relays the calls (`super::owner`).
+//! - Beside the outbox table stands `perennial_app_outbox_owner`, whose one row
+//!   names the Perennial installation that relays the calls (`super::owner`).
 
 #![deny(
     clippy::too_many_lines,
@@ -35,7 +35,7 @@ use crate::db::{ParameterType, TypedStatement};
 /// relays of two app databases in one PostgreSQL database tell their calls
 /// apart. A channel is at most 63 bytes, and a name is up to 63 bytes, so
 /// the name is the payload rather than a part of the channel.
-pub const APP_OUTBOX_NOTICE_CHANNEL: &str = "horsies_app_outbox";
+pub const APP_OUTBOX_NOTICE_CHANNEL: &str = "perennial_app_outbox";
 
 /// Whether a call written to the outbox of an app database wakes the relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,12 +188,12 @@ impl AppOutbox {
 
 /// The table name in `schema`, the schema quoted. Pure.
 fn table_in(schema: &OutboxSchema) -> String {
-    format!("{}.horsies_app_outbox", schema.quoted())
+    format!("{}.perennial_app_outbox", schema.quoted())
 }
 
 /// The name of the owner table in `schema`, the schema quoted. Pure.
 fn owner_table_in(schema: &OutboxSchema) -> String {
-    format!("{}.horsies_app_outbox_owner", schema.quoted())
+    format!("{}.perennial_app_outbox_owner", schema.quoted())
 }
 
 /// The statement that creates the owner table `owner`: at most one row. Pure.
@@ -204,8 +204,8 @@ fn create_owner_table_statement(owner: &str) -> TypedStatement {
             "CREATE TABLE IF NOT EXISTS {owner} (\n    \
              only_row boolean NOT NULL DEFAULT true,\n    \
              installation_id uuid NOT NULL,\n    \
-             CONSTRAINT horsies_app_outbox_owner_pkey PRIMARY KEY (only_row),\n    \
-             CONSTRAINT horsies_app_outbox_owner_one_row CHECK (only_row)\n)"
+             CONSTRAINT perennial_app_outbox_owner_pkey PRIMARY KEY (only_row),\n    \
+             CONSTRAINT perennial_app_outbox_owner_one_row CHECK (only_row)\n)"
         ),
         &[],
     )
@@ -224,9 +224,9 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
                  queued_at timestamptz NOT NULL DEFAULT now(),\n    \
                  kind smallint NOT NULL,\n    \
                  payload bytea NOT NULL,\n    \
-                 CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),\n    \
-                 CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),\n    \
-                 CONSTRAINT horsies_app_outbox_payload_length \
+                 CONSTRAINT perennial_app_outbox_pkey PRIMARY KEY (command_id),\n    \
+                 CONSTRAINT perennial_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),\n    \
+                 CONSTRAINT perennial_app_outbox_payload_length \
                  CHECK (octet_length(payload) BETWEEN 1 AND 269484032)\n) \
                  WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, \
                  autovacuum_vacuum_threshold = 1000)"
@@ -236,7 +236,7 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
         create_queued_index: TypedStatement::with_text(
             "ensure_app_outbox_queued_index",
             format!(
-                "CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued \
+                "CREATE INDEX IF NOT EXISTS perennial_app_outbox_queued \
                  ON {table} (queued_at, command_id)"
             ),
             &[],
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn every_statement_names_the_table_in_the_quoted_schema() {
         let outbox = outbox("App \"Box\"", OutboxNotice::NoNotice);
-        let table = "\"App \"\"Box\"\"\".horsies_app_outbox";
+        let table = "\"App \"\"Box\"\"\".perennial_app_outbox";
         let statements = outbox.statements();
         for statement in [
             &statements.create_table,

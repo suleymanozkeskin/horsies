@@ -38,10 +38,10 @@ const ALONE_PAUSE: Duration = Duration::from_millis(25);
 
 /// The update counters that a window reads, by table and its leaves.
 const UPDATED_TABLES: [&str; 4] = [
-    "horsies_workflow_runs",
-    "horsies_workflow_run_steps",
-    "horsies_wake_up_queue",
-    "horsies_attempt_queue",
+    "perennial_workflow_runs",
+    "perennial_workflow_run_steps",
+    "perennial_wake_up_queue",
+    "perennial_attempt_queue",
 ];
 
 /// Installs `bench_wal_work` (and `pg_walinspect`) in the observer's
@@ -239,7 +239,7 @@ pub(super) async fn install_lock_census(observer: &Client, tables: &[&str]) {
         observer
             .batch_execute(&format!(
                 "CREATE CONSTRAINT TRIGGER bench_note_locks \
-                 AFTER INSERT OR UPDATE OR DELETE ON horsies.{table} \
+                 AFTER INSERT OR UPDATE OR DELETE ON perennial.{table} \
                  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION bench_note_locks()"
             ))
             .await
@@ -318,12 +318,12 @@ pub(super) fn print_census_by_phase(measure: &str, phases: &[Phase], noted: &[No
     }
 }
 
-/// The `horsies.sql` events of `capture` counted by statement name, and
+/// The `perennial.sql` events of `capture` counted by statement name, and
 /// their total.
 pub(super) fn statement_counts(capture: &LogCapture) -> Value {
     let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     for event in capture.events() {
-        if event.target == "horsies.sql" {
+        if event.target == "perennial.sql" {
             let name = event.field("statement").unwrap_or_default().to_owned();
             *counts.entry(name).or_insert(0) += 1;
         }

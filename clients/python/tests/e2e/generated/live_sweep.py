@@ -2,8 +2,8 @@
 """Runs seeds on live workers and prints the findings of the checker and the time of each case.
 
 `python -m tests.e2e.generated.live_sweep SEED [SEED ...]` runs each seed that passes the live filter (`live_filter.plan_live`)
-as a live case; a seed that does not pass prints its reason. It needs `HORSIES_TEST_DATABASE_URL` and
-`HORSIES_TEST_DATABASE_PREFIX`; run one process at a time (each case starts real workers).
+as a live case; a seed that does not pass prints its reason. It needs `PERENNIAL_TEST_DATABASE_URL` and
+`PERENNIAL_TEST_DATABASE_PREFIX`; run one process at a time (each case starts real workers).
 """
 
 from __future__ import annotations

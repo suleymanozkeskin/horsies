@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, BatchSendOutcome, BatchStartOutcome, Client, FeedEvent, KeyedSendOutcome, LimitKey,
     LimitRole, Once, PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary,
     SendOutcome, SignalOutcome, StartOutcome, StepError, StepFacts, StepKind, StepRun, StepState,
@@ -14,26 +14,26 @@ use horsies::{
         StartReason,
     },
 };
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::invariants::{self, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix;
-use horsies_e2e::mix_helpers::wake_up_ends;
-use horsies_e2e::mod_helpers::ended_attempt;
-use horsies_e2e::obs_ver_helpers::{feed_since, watch_feed};
-use horsies_e2e::programs::limits::{
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::invariants::{self, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix;
+use perennial_e2e::mix_helpers::wake_up_ends;
+use perennial_e2e::mod_helpers::ended_attempt;
+use perennial_e2e::obs_ver_helpers::{feed_since, watch_feed};
+use perennial_e2e::programs::limits::{
     self as program, CallIn, CallRef, LIMIT_MAX_OPEN, LIMIT_NAME, OrchestrateIn, OrchestrateRef,
     RESUME, Refusals, Resume, SessionIn, SessionRef, VENDOR_GATE, VendorGraphRef,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DELAY: Duration = Duration::from_secs(3);
 const RECOVERY_BOUND: Duration =
-    Duration::from_secs(horsies_e2e::liveness::DEATH_SPAN.as_secs() + 60);
+    Duration::from_secs(perennial_e2e::liveness::DEATH_SPAN.as_secs() + 60);
 
 fn is_run_limit_full_send(outcome: &SendOutcome<CallRef>) -> bool {
     match outcome {
@@ -469,7 +469,7 @@ async fn scenario(mode: Mode) {
     let not_completed = app
         .ops()
         .list_runs(
-            RunFilter::ended_task_runs().ends(horsies::NOT_COMPLETED_ENDS),
+            RunFilter::ended_task_runs().ends(perennial::NOT_COMPLETED_ENDS),
             PageRequest::first(invariants::PAGE_SIZE),
         )
         .await
@@ -517,7 +517,7 @@ async fn scenario(mode: Mode) {
         .ops()
         .list_runs(
             RunFilter::ended_task_runs()
-                .ends(horsies::NOT_COMPLETED_ENDS)
+                .ends(perennial::NOT_COMPLETED_ENDS)
                 .definition(program::call_definition()),
             PageRequest::first(invariants::PAGE_SIZE),
         )

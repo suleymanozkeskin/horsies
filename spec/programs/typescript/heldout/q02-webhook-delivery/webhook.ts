@@ -2,7 +2,7 @@ import {
   EveryAttempt,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   PROCESS_LOSS_CODES,
   Queue,
   Retention,
@@ -16,8 +16,8 @@ import {
   implement,
   Instant,
   ok,
-} from "horsies";
-import type { AttemptFacts, EncodedError, Reason, TaskResult, TaskRunState, WorkflowRunState } from "horsies";
+} from "perennial-engine";
+import type { AttemptFacts, EncodedError, Reason, TaskResult, TaskRunState, WorkflowRunState } from "perennial-engine";
 import type { WebhookHttpClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -135,7 +135,7 @@ export function buildWebhookDefinitions(httpClient: WebhookHttpClient): Definiti
   return Definitions({ tasks: [impl] });
 }
 
-export function createWebhookApp(databaseUrl: string, httpClient: WebhookHttpClient): Horsies {
+export function createWebhookApp(databaseUrl: string, httpClient: WebhookHttpClient): Perennial {
   const defs = buildWebhookDefinitions(httpClient);
   const checked = check(defs);
   switch (checked.kind) {
@@ -149,7 +149,7 @@ export function createWebhookApp(databaseUrl: string, httpClient: WebhookHttpCli
       return assertNever(checked);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "webhook-worker",
@@ -175,7 +175,7 @@ function formatReason(reason: Reason): string {
 }
 
 export async function dispatchAndWaitWebhook(
-  app: Horsies,
+  app: Perennial,
   request: WebhookDeliveryRequest,
 ): Promise<DispatchOutcome> {
   const startBy = EveryAttempt(Duration.minutes(15));
@@ -309,13 +309,13 @@ function toAuditRow(facts: AttemptFacts): AttemptAuditRow {
         detail: `${end.error.code}: ${errorDataText(end.error.data)}`,
         endedAt: end.endedAt,
       };
-    case "ATTEMPT_ENDED_BY_HORSIES":
+    case "ATTEMPT_ENDED_BY_ENGINE":
       return {
         attemptNumber: facts.number,
         workerId: facts.worker.toText(),
         claimedAt: facts.claimedAt,
         beganAt: facts.beganAt,
-        status: "FAILED_HORSIES",
+        status: "FAILED_PERENNIAL",
         detail: `${end.code} (by ${end.endedBy})`,
         endedAt: end.endedAt,
       };
@@ -325,7 +325,7 @@ function toAuditRow(facts: AttemptFacts): AttemptAuditRow {
         workerId: facts.worker.toText(),
         claimedAt: facts.claimedAt,
         beganAt: facts.beganAt,
-        status: "FAILED_HORSIES",
+        status: "FAILED_PERENNIAL",
         detail: `CANCELLED:${end.cause}`,
         endedAt: end.endedAt,
       };
@@ -335,7 +335,7 @@ function toAuditRow(facts: AttemptFacts): AttemptAuditRow {
 }
 
 export async function inspectWebhookAttempts(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
 ): Promise<SupportLookupResult> {
   const parsed = TaskRunId.parse(rawRunId);

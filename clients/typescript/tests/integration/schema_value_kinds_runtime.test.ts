@@ -1,11 +1,11 @@
 // The value kinds of `h` through the test runtime (real addon, real Postgres, no worker process): a task on each
 // execution kind, a durable function and a graph send the object of every kind and return it changed. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Duration, Instant, TestRuntime } from "../../horsies/src/index.ts";
+import { Duration, Instant, TestRuntime } from "../../perennial/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertOk } from "../support/outcomes.ts";
 import {
@@ -122,7 +122,7 @@ describe("every value kind through the test runtime", () => {
         { ...SEED, tally: { b: 1n } },
         { ...SEED, level: 2 },
         { ...SEED, doc: { a: { __h_task_result__: true } } },
-        { ...SEED, tally: new Map([["__horsies_key", 1n]]) },
+        { ...SEED, tally: new Map([["__perennial_key", 1n]]) },
       ];
 
       for (const value of refusals) {

@@ -1,6 +1,6 @@
 """A run failed with an error code that the definition of the reader does not declare: a newer worker added the error, or a
 newer reader removed it. The value is in the database and is right; the reader needs another deployment to read it. So the
-answer is `NotRead(DeployError(RUN_ERROR_CODE_UNKNOWN))` with the code, never a defect of horsies."""
+answer is `NotRead(DeployError(RUN_ERROR_CODE_UNKNOWN))` with the code, never a defect of Perennial."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
-from horsies.core.codec import decode_error_outcome
-from horsies.core.codec_failures import ErrorCodeNotDeclared
+import perennial
+from perennial.core.codec import decode_error_outcome
+from perennial.core.codec_failures import ErrorCodeNotDeclared
 from tests.json_values import JsonObject
 from tests.wire_answer_calls import CALLS, CoreStandIn, SampleError, outcome_of, surface_over
 from tests.wire_answer_samples import WireReplyBytes
@@ -39,10 +39,10 @@ def _failed_task_run() -> JsonObject:
 def test_a_wait_for_a_run_that_failed_with_an_undeclared_error_names_the_code() -> None:
     reply = WireReplyBytes(json.dumps({'answer': _failed_task_run()}).encode('utf-8'), b'{"why":"x"}')
     outcome = outcome_of(CALLS['wait_task_run']['app.wait.task'](surface_over(CoreStandIn(True, reply))))
-    assert isinstance(outcome, horsies.NotRead), outcome
+    assert isinstance(outcome, perennial.NotRead), outcome
     # SAFETY: every `NotRead` has a reason; the test reads the members of a deploy error
     reason = cast('Any', outcome).reason
-    assert reason.code is horsies.DeployCode.RUN_ERROR_CODE_UNKNOWN, outcome
+    assert reason.code is perennial.DeployCode.RUN_ERROR_CODE_UNKNOWN, outcome
     assert _NEW_CODE in str(reason.detail)
 
 
@@ -51,4 +51,4 @@ def test_the_decode_of_an_undeclared_error_is_a_failure_that_names_the_code(data
     decoded = decode_error_outcome(
         _NEW_CODE, 'text', data, {'SAMPLE_ERROR': SampleError}, ended_at=datetime(2026, 12, 1, tzinfo=timezone.utc)
     )
-    assert decoded == horsies.Err(ErrorCodeNotDeclared(_NEW_CODE))
+    assert decoded == perennial.Err(ErrorCodeNotDeclared(_NEW_CODE))

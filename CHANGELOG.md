@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **horsies** are documented in this file.
+All notable changes to **Perennial** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 The project is pre-1.0: breaking changes may land in minor or patch releases,
@@ -16,7 +16,7 @@ the Python, TypeScript and Rust clients. A task runs in one of three
 execution modes. Every call gives its outcome as a value. The release is
 breaking in all three clients and starts on a new schema. The wheel, the
 crates and the npm packages carry one version. The page
-[Migrating to 0.9.0](https://suleymanozkeskin.github.io/horsies/migrations/migration-to-0-9-0/)
+[Migrating to 0.9.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-9-0/)
 lists the old and the new names of each client and the upgrade order. Read it
 before you upgrade a 0.8 deployment.
 
@@ -53,8 +53,8 @@ before you upgrade a 0.8 deployment.
   call can still arrive (`final_from` is the time from which a repeat gives
   the final answer) or still runs.
 - **Declared errors.** A task declares its expected failures as error types
-  with a code (Python `horsies.Error` with `code=`, TypeScript
-  `defineError`, Rust `#[derive(HorsiesError)]`). A task body returns
+  with a code (Python `perennial.Error` with `code=`, TypeScript
+  `defineError`, Rust `#[derive(PerennialError)]`). A task body returns
   `Ok(value)` or `Err(declared_error)`.
 - **The end of a run.** A run, a node or a step ends `COMPLETED`, with a
   declared error, or `NOT_COMPLETED` with a reason.
@@ -71,7 +71,7 @@ before you upgrade a 0.8 deployment.
   dropped outcome, and `let _ = ...` is the discard.
 - **One registry.** `Definitions` lists every task, workflow and code
   schedule. The same `Definitions` value builds the sender and the worker.
-  `horsies check` validates it with no database; `horsies check --live`
+  `perennial check` validates it with no database; `perennial check --live`
   adds the checks against the database (for example
   `SYNCHRONOUS_REPLICATION_OFF`).
 - **The test runtime.** `TestRuntime` runs tasks, graphs and durable
@@ -79,10 +79,40 @@ before you upgrade a 0.8 deployment.
   clock that the test moves. It runs retries, timers, signals, child runs,
   lost workers and lost replies without a worker process.
 
+### The project has a new name
+
+The project is Perennial. Up to 0.8.2 its name was horsies. No old name stays as
+an alias. The entries of the earlier releases below keep the old name.
+
+| | 0.8.2 | 0.9.0 |
+|---|---|---|
+| Python package | `horsies` | `perennial-engine` |
+| Python import | `import horsies` | `import perennial` |
+| Rust crate | `horsies` | `perennial-engine`, used as `perennial::` |
+| Rust crates of the core and the macros | `horsies-core`, `horsies-core-derive`, `horsies-derive` | `perennial-core`, `perennial-core-derive`, `perennial-derive` |
+| npm package | `horsies` | `perennial-engine` |
+| npm platform packages | `@horsies/native-<platform>` | `perennial-engine-<platform>` |
+| ESLint plugin | `@horsies/eslint-plugin`, rules `horsies/<rule>` | `eslint-plugin-perennial`, rules `perennial/<rule>` |
+| Command | `horsies` | `perennial` |
+| App class (Python, TypeScript) | `Horsies` | `Perennial`, `AsyncPerennial` |
+| Rust derive of an error | `#[derive(HorsiesError)]`, `#[horsies(...)]` | `#[derive(PerennialError)]`, `#[perennial(...)]` |
+| Environment variables | `HORSIES_*` | `PERENNIAL_*` |
+| PostgreSQL schema and objects | `horsies`, `horsies_*` | `perennial`, `perennial_*` |
+| NOTIFY channels | `horsies_*` | `perennial_*` |
+| Metrics and span attributes | `horsies.*`, `horsies_*` | `perennial.*`, `perennial_*` |
+| Log names | `horsies`, `horsies.*` | `perennial`, `perennial.*` |
+| Header of a web UI command | `X-Horsies-Intent` | `X-Perennial-Intent` |
+| Agent skill folder | `horsies` | `perennial` |
+
+0.9.0 does not read or change the `horsies_*` tables of 0.8.2. The startup codes
+have no numbers (`HRS-nnn`) any more: a code is its name. The page
+[Migrating to 0.9.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-9-0/#startup-codes-with-a-number)
+lists each number.
+
 ### Breaking changes and their migration
 - **A new schema; no upgrade from 0.8.** Every 0.9.0 object lives in the
-  PostgreSQL schema `horsies`. The first worker installs it when the database
-  has no schema `horsies`, or an empty one. It does not read or change the
+  PostgreSQL schema `perennial`. The first worker installs it when the database
+  has no schema `perennial`, or an empty one. It does not read or change the
   tables of 0.8, and there is no migration of 0.8 data. A producer installs no
   schema; in 0.8.2 each app did at its first operation, unless `SchemaMode`
   said another thing. The first start of a worker on a new database makes the
@@ -92,9 +122,9 @@ before you upgrade a 0.8 deployment.
   are about 45 seconds (calculated, not measured). Migration: let the 0.8 runs end or cancel them, stop the
   0.8 processes, then start the 0.9.0 workers before the producers. Use a new
   database when you want to drop the old tables at once.
-- **The search path of horsies connections.** A connection that horsies keeps
-  open has the `search_path` `horsies, pg_temp`, so PostgreSQL keeps the plans
-  of the horsies functions. The body of a database step runs with the search
+- **The search path of Perennial connections.** A connection that Perennial keeps
+  open has the `search_path` `perennial, pg_temp`, so PostgreSQL keeps the plans
+  of the Perennial functions. The body of a database step runs with the search
   path of your server: a table name without a schema is your table there. Your
   own connections in caller transactions, and connections through PgBouncer in
   transaction mode, keep their search path.
@@ -109,8 +139,8 @@ before you upgrade a 0.8 deployment.
   upper bound. Migration: upgrade a PostgreSQL 14 or 15 server before you
   start a 0.9.0 app on it.
 - **One registry and `create`.** `Definitions` and `create` replace
-  `AppConfig` and the decorated app: `AsyncHorsies.create` and
-  `Horsies.create` (Python), `Horsies.create` (TypeScript), `Client::create`
+  `AppConfig` and the decorated app: `AsyncPerennial.create` and
+  `Perennial.create` (Python), `Perennial.create` (TypeScript), `Client::create`
   (Rust). `create` opens no connection. It gives `Ok(app)`, or
   `Err(InvalidConfig)` with every problem at once. A problem has a code name in place of an
   `HRS-nnn` number. Migration: list every task, workflow and schedule in
@@ -120,9 +150,9 @@ before you upgrade a 0.8 deployment.
   a command give outcomes with names (`Sent`, `NotSent`, `MaybeSent`,
   `Completed`, `StillOpen`, ...). In Rust a read and a wait still give a
   `Result`, with a closed reason. `app.wait(run)` replaces `handle.get()`. A
-  defect of the program raises `HorsiesDefect`, with subject and cause, in
+  defect of the program raises `PerennialDefect`, with subject and cause, in
   place of the exception classes of the core. Migration: match the outcomes.
-  The TypeScript lint rule `horsies/no-dropped-result` flags a dropped
+  The TypeScript lint rule `perennial/no-dropped-result` flags a dropped
   outcome. In Python, set pyright `reportUnusedCallResult = "error"`.
 - **A keyed send is a call of its own.** `app.send_keyed(task, input,
   key=Once(key, keep=))` replaces `with_options(idempotency_key=)`. `keep`
@@ -137,8 +167,8 @@ before you upgrade a 0.8 deployment.
   `StillOpen` with the state `PAUSED` only when `max_wait` has passed. In
   0.8.2 `handle.get()` on a paused workflow answered at once, with
   `WORKFLOW_PAUSED`. Migration: read a pause with `app.state(run)`.
-- **New definitions of tasks and workflows.** Python has `@horsies.task`,
-  `@horsies.graph` and `@horsies.durable_function`. TypeScript has
+- **New definitions of tasks and workflows.** Python has `@perennial.task`,
+  `@perennial.graph` and `@perennial.durable_function`. TypeScript has
   `defineTask`, `defineGraph`, `defineDurableFunction` and `implement`. Rust
   has the traits `Task`, `BlockingTask`, `Graph` and `DurableFunction`. A
   body takes the attempt and one input value. `execution` and `timeout` are
@@ -149,12 +179,12 @@ before you upgrade a 0.8 deployment.
   use the tables of the migration page.
 - **A graph run ends when its end rule can no longer hold.** `g.end(output=,
   completes_when=)` replaces `SuccessPolicy`. When `completes_when` can no
-  longer hold, horsies skips the nodes that did not start, the running
+  longer hold, Perennial skips the nodes that did not start, the running
   attempts finish, and then the run ends `END_JOIN_NOT_MET`. In 0.8.2 the other
   branches and the recovery tasks (`allow_failed_dependencies=True`) ran to
   their end, and then the workflow failed. Migration: name each node that may
   fail with `node.ended()` in `completes_when`, or write a durable function.
-- **Rust: `#[horsies::task]` and `#[horsies::workflow]` are required.** They
+- **Rust: `#[perennial::task]` and `#[perennial::workflow]` are required.** They
   put `#[deny(unused_must_use)]` on the body, so a body that drops an outcome
   does not compile. An impl without the attribute does not compile either.
   Migration: match every outcome, or write `let _ = ...`.
@@ -212,7 +242,7 @@ before you upgrade a 0.8 deployment.
   Migration: write `start_by=EveryAttempt(t)` for `good_until=t`.
 - **A stop comes as a request first.** At a cancel, at a drain, and at its
   timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
-  by default) has passed after a cancel or the timeout, horsies cancels a
+  by default) has passed after a cancel or the timeout, Perennial cancels a
   shared async body, and kills the child process of an `ISOLATED` task.
   JavaScript cannot stop a running function: a shared async body in
   TypeScript that goes on keeps its seat until it settles, or until the
@@ -271,11 +301,11 @@ before you upgrade a 0.8 deployment.
   thresholds and the liveness lock. With the defaults, a lost worker is
   declared dead 185 s after its last beat, and its running work is recovered
   within 310 s of that beat. A worker that freezes inside a transaction holds
-  its locks for 40 s at most with the defaults: horsies gives each of its
+  its locks for 40 s at most with the defaults: Perennial gives each of its
   transactions that bound, and a shorter `idle_in_transaction_session_timeout`
   of the server holds in its place. Your own connections have only the setting
   of the server, so set it above 0 and below the wake-up time limit (60 s by
-  default). `horsies check --live` reports
+  default). `perennial check --live` reports
   `IDLE_TRANSACTION_TIMEOUT_OFF` and
   `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`. Migration: replace
   `RecoveryConfig` with the settings of `Worker`.
@@ -341,8 +371,8 @@ before you upgrade a 0.8 deployment.
 - **Removed commands and flags.** `horsies scheduler`, `horsies web`,
   `horsies metrics`, `--profile`, `--log-level` and `--metrics-listen` are
   removed in the three clients. A TypeScript worker starts with
-  `horsies worker ./app.ts` in place of `cli.run(app)`. The Rust crate has no
-  binary `horsies`; `horsies::cli::run(client)` has the commands `worker` and
+  `perennial worker ./app.ts` in place of `cli.run(app)`. The Rust crate has no
+  binary `perennial`; `perennial::cli::run(client)` has the commands `worker` and
   `check [--live]`. Migration: run the scheduler in the worker, mount the web
   UI in your app, and set the metrics endpoint in `Telemetry`. The web UI serves the
   fleet metrics of `horsies metrics` at `GET /metrics` of its mount.
@@ -354,7 +384,7 @@ before you upgrade a 0.8 deployment.
   host is `localhost` when none is given: a Prometheus on another host and a
   Kubernetes `httpGet` probe then do not reach the endpoint. Migration: give
   the host that `--metrics-listen` had.
-- **Exit codes of `horsies worker`.** The exit code names the cause, from the
+- **Exit codes of `perennial worker`.** The exit code names the cause, from the
   closed list `WorkerExitCode`: 0 stopped after a signal or a drain request,
   1 configuration or definition check failed, 2 the app has no worker
   configuration, 3 incompatible schema, registration or permissions, or
@@ -367,7 +397,7 @@ before you upgrade a 0.8 deployment.
   configuration, the code, the schema or the build changes. A restart can
   help after 4, 5 and 70, and after 3 when the output names a cause of the child
   processes, such as `CHILD_START_HOOK_FAILED`.
-- **Exit codes of `horsies check`.** 0 nothing found, 7 findings only, 8 at
+- **Exit codes of `perennial check`.** 0 nothing found, 7 findings only, 8 at
   least one problem, 3 a live check that the deployment refused, 4 a
   transient failure, 6 the import of the app raised, 64 a wrong command line,
   and 70 a defect of the check. It never ends with 1, the code of an error
@@ -380,7 +410,7 @@ before you upgrade a 0.8 deployment.
   (`WORKER_ENTRY_NOT_RERUNNABLE`): `python -c`, a script from standard input
   or an interactive interpreter. TypeScript has the same rule. Migration:
   start the worker from a script file, a module or the command
-  `horsies worker`, and put no side effect before `serve()`.
+  `perennial worker`, and put no side effect before `serve()`.
 - **Python: `preload` of a worker profile is `Worker(child_preload=)`.** It
   takes `ChildPreload.LIBRARY` (the default), `ChildPreload.APP` or
   `ChildPreload.NO_PRELOAD`. `serve()` refuses an app that the child
@@ -447,25 +477,25 @@ before you upgrade a 0.8 deployment.
   workflow run is one trace with spans for its wake-ups, steps and waits. A
   span that a task body starts is not a child of the attempt span.
   Migration: set the endpoint, and change the queries that read span names.
-  The id attributes of a span (`horsies.workflow.id`,
-  `horsies.workflow.root_id`, `horsies.task.id`, `horsies.worker.id`) hold the
-  text form of the id (`wr_...`, `tr_...`, `wk_...`). `horsies.step.seq`
+  The id attributes of a span (`perennial.workflow.id`,
+  `perennial.workflow.root_id`, `perennial.task.id`, `perennial.worker.id`) hold the
+  text form of the id (`wr_...`, `tr_...`, `wk_...`). `perennial.step.seq`
   replaces `horsies.workflow.node` and counts from 1.
 - **Metric names and labels.** `horsies.finalize.retries` is
-  `horsies.end_path.retries`, `horsies.recovery.tasks` is
-  `horsies.recovery.rows`, `horsies.queue.pending.more_than` is
-  `horsies.queue.waiting.more_than`, `horsies.queue.oldest_pending.age` is
-  `horsies.queue.oldest_waiting.age`, and `horsies.exporter.collect.*` is
-  `horsies.fleet.query.*`. `horsies.task.starts.refused`,
+  `perennial.end_path.retries`, `horsies.recovery.tasks` is
+  `perennial.recovery.rows`, `horsies.queue.pending.more_than` is
+  `perennial.queue.waiting.more_than`, `horsies.queue.oldest_pending.age` is
+  `perennial.queue.oldest_waiting.age`, and `horsies.exporter.collect.*` is
+  `perennial.fleet.query.*`. `horsies.task.starts.refused`,
   `horsies.spans.worker_ended.read_failures` and `horsies.schema.version` are
   removed. The state labels use the 0.9.0 states (`WAITING` in place of
-  `PENDING`). `horsies.task.attempts` and `horsies.task.run.duration` have no
-  queue label. `horsies.end_path.retries` has the label `cause` in place of
+  `PENDING`). `perennial.task.attempts` and `perennial.task.run.duration` have no
+  queue label. `perennial.end_path.retries` has the label `cause` in place of
   `stage`: `send_failed`, `queue_full`, or `lock_held` for an end that waits
   for a lock of another transaction. The reasons `held_for_queue_cap`,
   `workflow_not_runnable` and `returned_as_isolated` of
-  `horsies.task.claims.released` are gone, and it has new ones, such as
-  `no_body` for a task that this worker does not serve. `horsies.result` of a send is `ok`, `KEY_CONFLICT`,
+  `perennial.task.claims.released` are gone, and it has new ones, such as
+  `no_body` for a task that this worker does not serve. `perennial.result` of a send is `ok`, `KEY_CONFLICT`,
   `RUN_LIMIT_FULL`, `LOST_REPLY`, `INVALID_CALL`, `DEPLOY_ERROR`,
   `TRANSIENT_ERROR` or `ATTEMPT_LOST_CLAIM`. Migration: take the dashboard
   and the alert rules of this release from `deploy/`.
@@ -494,14 +524,14 @@ before you upgrade a 0.8 deployment.
 ### Added
 - **A module for the exact sets.** The types that name every outcome, reason
   or answer of one call, and the codes of one reason, are in a module of
-  their own: `horsies.sets` (Python), `horsies/sets` (TypeScript) and
-  `horsies::sets` (Rust). `SendOutcome`, `SendReason` and `SendDeploy` are
+  their own: `perennial.sets` (Python), `perennial-engine/sets` (TypeScript) and
+  `perennial::sets` (Rust). `SendOutcome`, `SendReason` and `SendDeploy` are
   examples. A program needs one only to give a type to a value that it passes
   on. The outcomes that a program matches, such as `Sent` and `NotSent`, are
   in the root. In Rust, the outcome and answer enums are in the root as well.
 - **TypeScript senders.** `Definitions` takes definitions too. A process that
   runs no body (an app with no `worker`) imports no code of the worker.
-- **ESLint rule `horsies/implement-return-type`.** It asks for the return type
+- **ESLint rule `perennial/implement-return-type`.** It asks for the return type
   of each `implement` body.
 - **Child priority.** `ctx.run_child` and `ctx.start_child` take `priority` in
   Python, as in TypeScript and Rust.
@@ -577,10 +607,10 @@ before you upgrade a 0.8 deployment.
   transaction: the run exists if and only if you commit (`SentOnCommit`).
   `tx.after_commit` (TypeScript `tx.afterCommit`) holds every other call and
   applies it after the commit (`...Held`), and `app.held_answer` reads its
-  answer. A held call that horsies refuses after the commit is counted by
-  call and code: in the metric `horsies.held_calls.refused` with an alert
+  answer. A held call that Perennial refuses after the commit is counted by
+  call and code: in the metric `perennial.held_calls.refused` with an alert
   rule, in `app.ops.health()`, on the Health page of the web UI and in
-  `horsies check --live`. A failed call
+  `perennial check --live`. A failed call
   answers
   `CallerTransactionFailed`, and a call after the end of the transaction
   `CALLER_TRANSACTION_NOT_OPEN` (Python, TypeScript).
@@ -589,11 +619,11 @@ before you upgrade a 0.8 deployment.
   `tx.after_commit`: it writes outbox rows, and a worker relays them in order
   after the commit.
   `app.ops.install_outbox(name)` installs the table. A worker refuses to
-  start when the application database is the horsies database
-  (`APP_DATABASE_IS_HORSIES_DATABASE`), or when a LISTEN goes through a
+  start when the application database is the Perennial database
+  (`APP_DATABASE_IS_ENGINE_DATABASE`), or when a LISTEN goes through a
   transaction pooler. An application database that does not answer stops no
   worker: the start goes on, and the relay polls until its `LISTEN` works.
-  `app.ops.health()` (`APP_DATABASE_RELAYS`) and `horsies check --live`
+  `app.ops.health()` (`APP_DATABASE_RELAYS`) and `perennial check --live`
   (`APP_DATABASE_RELAY_WITHOUT_LISTEN`) name such a database, and since when.
 - **Run refs from an id.** `TaskRunRef.of_id`, `DurableRunRef.of_id` and
   `GraphRunRef.of_id` make a ref from an id alone. Its name and version read
@@ -612,7 +642,7 @@ before you upgrade a 0.8 deployment.
   compresses stored values. A value whose key was destroyed reads as
   `ValueErased`.
 - **lz4 for long stored values.** PostgreSQL compresses them with lz4 in place
-  of its default, pglz, when the server is built with lz4. `horsies check
+  of its default, pglz, when the server is built with lz4. `perennial check
   --live` gives the advice `VALUE_COMPRESSION_WITHOUT_LZ4` when it is not, or
   when a column lacks the setting, for example after a restore from another
   server. The advice does not make the check fail.
@@ -622,21 +652,21 @@ before you upgrade a 0.8 deployment.
   `app.withGiveUpAfter(bound)`) gives the same app with another bound for its
   calls. The bound ends the repeats. A try that has started goes on, so a call
   can take longer than the bound.
-- **The report of `horsies check`.** Each problem is three lines: the code
+- **The report of `perennial check`.** Each problem is three lines: the code
   with its subject and detail, the place in the code (`--> file:line:column`,
   or `--> no source:` with the cause), and a suggested fix. `ConfigProblem`
   has the place in `location`. The check prints one line
   `[DEFAULT] <option> (<subject>): <value>` for each option that a definition
   leaves unset.
-- **`horsies check --live` checks the deployment.** Beside the connection, it
+- **`perennial check --live` checks the deployment.** Beside the connection, it
   reads the settings of the server, the workers that disagree, waiting work
   that no worker serves, the outbox schemas, and the newest stored results
   against the types of this build (`STORED_OUTCOME_TYPE_CHANGED`). It prints
   the oldest open transaction of the server: an old one makes the claims
   slower until it ends.
 - **The installation id.** The database records one installation id, and
-  `horsies check --live` prints it. After a restore from a dump of another
-  horsies database, run `horsies installation reset <app> --current <id>`
+  `perennial check --live` prints it. After a restore from a dump of another
+  Perennial database, run `perennial installation reset <app> --current <id>`
   (Python) before any process of the copy starts.
 - **Readiness for sends.** The health check `FUTURE_ID_RANGES` passes when
   the id ranges of every retention class are ready. Before that, a send is
@@ -651,9 +681,9 @@ before you upgrade a 0.8 deployment.
   example `DATABASE_SCHEMA_NEWER_THAN_CLIENT`,
   `DATABASE_SCHEMA_NOT_OWN_CHAIN` or
   `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`.
-- **Producer metrics of workflow starts.** `horsies.workflow.started` and
-  `horsies.workflow.start.duration` count the starts, as
-  `horsies.task.sent` and `horsies.task.send.duration` count the sends.
+- **Producer metrics of workflow starts.** `perennial.workflow.started` and
+  `perennial.workflow.start.duration` count the starts, as
+  `perennial.task.sent` and `perennial.task.send.duration` count the sends.
 - **Web UI: the detail of a workflow run.** The page shows the steps or the
   graph, what the run waits for, its signals, its published values, its end
   hooks and its wake-ups. `GET /api/workflows/{id}` has them in `open_waits`,
@@ -669,9 +699,9 @@ before you upgrade a 0.8 deployment.
   relay has no LISTEN for an app database, with the name of the database and
   for how long.
 - **Metrics of open waits, signals and end hooks.** The web route has
-  `horsies.workflow.open_waits` by `kind`. A worker has
-  `horsies.workflow.signals` by `outcome` and
-  `horsies.workflow.hooks.started` by `family`.
+  `perennial.workflow.open_waits` by `kind`. A worker has
+  `perennial.workflow.signals` by `outcome` and
+  `perennial.workflow.hooks.started` by `family`.
 - **Log fields of steps and wake-ups.** Each record about an attempt has
   `workflow_run_id` and `step_seq`; both are empty for a task run that is no
   step. Each record about a wake-up has `workflow_run_id` and
@@ -692,8 +722,8 @@ before you upgrade a 0.8 deployment.
   unwinds, so a check in a `#[test]` does not report it. Build the program
   with `panic = "unwind"`.
 - **A defect that ends a process prints its subject and cause**, as
-  `horsies defect at <subject>: <cause>` on stderr.
-- **`horsies --version`** in the Python command.
+  `perennial defect at <subject>: <cause>` on stderr.
+- **`perennial --version`** in the Python command.
 - **Agent skill files for the 0.9.0 API** in the three clients. The examples
   of the Python and TypeScript files run in the tests.
 - **`RETURN_VALUE_NOT_STORABLE`.** A returned value of the declared type that
@@ -728,7 +758,7 @@ before you upgrade a 0.8 deployment.
   `Instant` (it was a `Temporal.Instant`).
 - **One rule for the output of every body.** The output of a task, a step and
   a workflow follows the rules of a stored user value in every client: at most
-  200 levels, and no object key that horsies keeps for itself.
+  200 levels, and no object key that Perennial keeps for itself.
 - **The first fault names the refusal.** A value with two faults gets the
   refusal of the fault that comes first in its text, in all three clients.
 
@@ -2450,7 +2480,7 @@ horsies from the source distribution.
   change and no change of the child protocol. Task code writes the token
   with each write to another system, and the system refuses a write whose
   token is lower than the token that it holds for the task id. The page
-  [Fencing Token](https://suleymanozkeskin.github.io/horsies/concepts/fencing-token/)
+  [Fencing Token](https://suleymanozkeskin.github.io/perennial/concepts/fencing-token/)
   gives the pattern and the limits: a rerun, and a workflow node that a
   resume starts again, get a new task id, and their value starts again
   at 1; a stale attempt with no later attempt (the task failed, was
@@ -2966,10 +2996,10 @@ dashboard and Prometheus alert rules. The `HRS-nnn` error codes of both
 clients come from one list in the core. 0.8.0 starts on a new database with
 a new baseline schema: the core does not upgrade a 0.7 database. The
 release is breaking: read the
-[migration guide to 0.8.0](https://suleymanozkeskin.github.io/horsies/migrations/migration-to-0-8-0/)
+[migration guide to 0.8.0](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-8-0/)
 before you upgrade a 0.7 deployment. For a `horsies-rust` 0.1.0-alpha app,
 read
-[Switching to 0.8.0](https://suleymanozkeskin.github.io/horsies/rust/migrations/switching-to-0-8-0/).
+[Switching to 0.8.0](https://suleymanozkeskin.github.io/perennial/rust/migrations/switching-to-0-8-0/).
 
 ### Added
 
@@ -5974,7 +6004,7 @@ monitoring reads take a bounded window type. The schema does not change.
 
 0.6.0 moves task execution to child processes that the worker owns, closes the
 error types of the public API, and makes the JSON boundary strict. Read the
-[0.6.0 migration page](https://suleymanozkeskin.github.io/horsies/migrations/migration-to-0-6-0/)
+[0.6.0 migration page](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-6-0/)
 before you upgrade.
 
 - **Stop rule:** stop every process, upgrade all of them, then start. There is
@@ -9291,7 +9321,7 @@ workflow, worker, scheduler, and broker correctness bugs found in the
 2026-05-24 audit.
 
 For mechanical, copy-paste upgrade steps, see the
-[Migrating to 0.1.2](https://suleymanozkeskin.github.io/horsies/migrations/migration-to-0-1-2/)
+[Migrating to 0.1.2](https://suleymanozkeskin.github.io/perennial/migrations/migration-to-0-1-2/)
 guide.
 
 ### Breaking Changes

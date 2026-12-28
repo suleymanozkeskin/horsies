@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     Client, CommandOutcome, CrashPoint, KeyedSendOutcome, KeyedSignalOutcome, KeyedStartOutcome,
     NextItem, Once, Reason, RunRef, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
     TestRuntime, VersionMoveOutcome, WorkerEntry, WorkerStateCode,
@@ -467,7 +467,7 @@ async fn start_root(
         lose_first_reply: true,
     } = case.root_start
     {
-        runtime.lose_next_reply(horsies::CallName::Start);
+        runtime.lose_next_reply(perennial::CallName::Start);
     }
     let call = root_call(ops, case)?;
     let keyed = matches!(case.root_start, RootStart::KeyedStart { .. });
@@ -539,7 +539,7 @@ async fn start_root_send(
         return Ok(None);
     };
     if root.lose_first_reply {
-        runtime.lose_next_reply(horsies::CallName::Send);
+        runtime.lose_next_reply(perennial::CallName::Send);
     }
     let step_in = crate::generated::interpreter::work_input(&root.work, "queued");
     let call = (ops.task_call)(&root.work.palette_task, step_in)
@@ -578,7 +578,7 @@ fn delivery_word(delivery: SignalDelivery) -> &'static str {
     }
 }
 
-async fn signal_word<W: horsies::WorkflowRef>(
+async fn signal_word<W: perennial::WorkflowRef>(
     app: &Client,
     run: &W,
     signal: &str,
@@ -628,7 +628,7 @@ async fn signal_word<W: horsies::WorkflowRef>(
 
 /// The word of the model for a signal that was written, or was not, and the name of its outcome.
 fn signal_answer(
-    answer: Result<SignalDelivery, horsies::sets::SignalReason>,
+    answer: Result<SignalDelivery, perennial::sets::SignalReason>,
 ) -> Result<(String, String), DriveFailure> {
     match answer {
         Ok(delivery) => Ok((delivery_word(delivery).to_owned(), "Signaled".to_owned())),

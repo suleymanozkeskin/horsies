@@ -1,4 +1,4 @@
-//! Render `_core.pyi`, the type stubs of the extension module `horsies._core`.
+//! Render `_core.pyi`, the type stubs of the extension module `perennial._core`.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,7 +14,7 @@ use crate::python_text::GENERATED_HEADER;
 /// The file name of the stubs inside the package folder.
 pub const CORE_STUB_FILE: &str = "_core.pyi";
 
-const CORE_STUB_BODY: &str = r#""""Type stubs of the extension module horsies._core."""
+const CORE_STUB_BODY: &str = r#""""Type stubs of the extension module perennial._core."""
 
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Literal, TypedDict, final
 
-from horsies.core.worker.child_loop import LoopOfTheChild
+from perennial.core.worker.child_loop import LoopOfTheChild
 
 
 class CoreError(Exception):
-    """Base error raised by the horsies Rust bridge."""
+    """Base error raised by the Perennial Rust bridge."""
 
 
 class CoreDefect(CoreError):
-    """Unrecoverable defect raised by horsies-core across the PyO3 boundary."""
+    """Unrecoverable defect raised by perennial-core across the PyO3 boundary."""
 
     def __init__(self, subject: str, cause: str) -> None: ...
     @property

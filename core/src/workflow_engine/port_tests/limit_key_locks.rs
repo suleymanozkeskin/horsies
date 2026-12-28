@@ -35,7 +35,7 @@ const LIMIT: &str = "lim.tenant";
 pub(super) const KEY_FIELD: &str = "tenant";
 /// The nodes of the graph, each with a key of its own.
 const NODES: i32 = 100;
-/// The locks that `horsies check --live` counts for one seat that runs a wake-up.
+/// The locks that `perennial check --live` counts for one seat that runs a wake-up.
 pub(super) const LOCKS_OF_A_WAKE_UP: usize = FRONTIER_TARGETS_MAXIMUM + 8;
 
 fn keyed_node(step_seq: i32) -> GraphNodeSpec {
@@ -102,7 +102,7 @@ async fn most_locks_of_the_due_wake_ups(h: &GraphTestHarness, observer: &Client)
 async fn task_runs_of(observer: &Client, run: Uuid) -> i64 {
     observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

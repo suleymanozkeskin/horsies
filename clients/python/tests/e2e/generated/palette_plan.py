@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.generated.case import Mode
 from tests.e2e.generated.palette_spec import ALL_PALETTE_TASKS, QUEUED_TASKS
 
@@ -20,14 +20,14 @@ class Placement:
     """The execution word of a definition and the form of its body: `blocking` is a `def` body (a thread seat when the
     execution is `SHARED`); otherwise an `async def` body."""
 
-    execution: horsies.Execution
+    execution: perennial.Execution
     blocking: bool
 
 
-ISOLATED_ASYNC: Final = Placement(horsies.Execution.ISOLATED, False)
-ISOLATED_BLOCKING: Final = Placement(horsies.Execution.ISOLATED, True)
-SHARED_ASYNC: Final = Placement(horsies.Execution.SHARED, False)
-SHARED_THREAD: Final = Placement(horsies.Execution.SHARED, True)
+ISOLATED_ASYNC: Final = Placement(perennial.Execution.ISOLATED, False)
+ISOLATED_BLOCKING: Final = Placement(perennial.Execution.ISOLATED, True)
+SHARED_ASYNC: Final = Placement(perennial.Execution.SHARED, False)
+SHARED_THREAD: Final = Placement(perennial.Execution.SHARED, True)
 
 MIXED_TASK_PLACEMENTS: Final[dict[str, Placement]] = {
     'gen_task_none': ISOLATED_ASYNC,
@@ -74,6 +74,6 @@ def _all(placement: Placement) -> dict[str, Placement]:
 def inline_allowed(plan: ModePlan) -> bool:
     """True when every task that a step may call inline runs in the seat kind of the durable wake-up (the check refuses
     an inline step of any other kind). `gen_task_fanout` names a run limit and is never inline."""
-    if plan.durable.execution is not horsies.Execution.SHARED:
+    if plan.durable.execution is not perennial.Execution.SHARED:
         return False  # an isolated wake-up runs no inline step at all
     return all(plan.tasks[name] == plan.durable for name in QUEUED_TASKS)

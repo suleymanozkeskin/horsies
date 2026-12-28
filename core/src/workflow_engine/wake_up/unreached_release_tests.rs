@@ -68,12 +68,12 @@ async fn wake_ups_of(h: &GraphTestHarness, run: Uuid) -> WakeUpsRead {
         h.db.client()
             .query_one(
                 "SELECT ARRAY(SELECT w.wake_up_generation \
-                          FROM horsies.horsies_workflow_run_wake_ups w \
+                          FROM perennial.perennial_workflow_run_wake_ups w \
                           WHERE w.workflow_run_id = r.id ORDER BY 1), \
                     r.wake_up_state, r.wake_up_generation, q.state, \
-                    q.due_at <= horsies.horsies_now() \
-             FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+                    q.due_at <= perennial.perennial_now() \
+             FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
              WHERE r.id = $1",
                 &[&run],
             )
@@ -153,7 +153,7 @@ async fn the_release_of_an_unreached_wake_up_names_the_claim_the_entry_or_the_ru
     let deleted =
         h.db.client()
             .execute(
-                "DELETE FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                "DELETE FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await

@@ -1,8 +1,8 @@
-from horsies import (
+from perennial import (
     AlreadyInTargetState,
     AnyWorkflowRunRef,
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     DurableRunRef,
     Found,
     GraphRunRef,
@@ -66,7 +66,7 @@ def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
 SAME_CALL_TRIES = 3
 
 
-async def _read_state(app: AsyncHorsies, run_id: WorkflowRunId) -> Found[WorkflowRunFacts] | NotRead:
+async def _read_state(app: AsyncPerennial, run_id: WorkflowRunId) -> Found[WorkflowRunFacts] | NotRead:
     """The state of a run named by its id alone. The feed event does not say whether the run is a durable-function
     run or a graph run, so `app.workflow_run` finds the ref of its form first."""
     match await app.workflow_run(run_id):
@@ -85,7 +85,7 @@ def _ref_of_form(run_id: WorkflowRunId, state: WorkflowRunFacts) -> AnyWorkflowR
 
 
 async def _unblock_known_fix(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     ref: AnyWorkflowRunRef,
     quarantine_id: QuarantineId,
     *,
@@ -123,7 +123,7 @@ async def _unblock_known_fix(
 
 
 async def handle_quarantined_run(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     tickets: TicketingClient,
     *,
     event: WorkflowRunQuarantinedEvent,

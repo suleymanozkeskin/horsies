@@ -10,7 +10,7 @@ refund. A dedup key per run makes a second call of this scenario write nothing.
 
 from __future__ import annotations
 
-from horsies import (
+from perennial import (
     DurableFunction,
     Error,
     Found,

@@ -6,8 +6,8 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -82,7 +82,7 @@ interface WaitRead {
 }
 
 async function readFeed(
-  app: H.Horsies,
+  app: H.Perennial,
   name: string,
   after: H.FeedPosition,
 ): Promise<H.EventAtPosition<H.FeedEvent>[]> {
@@ -108,7 +108,7 @@ async function readFeed(
   }
 }
 
-async function waitRun(app: H.Horsies, run: AnyRun, maxWait: H.Duration): Promise<WaitRead> {
+async function waitRun(app: H.Perennial, run: AnyRun, maxWait: H.Duration): Promise<WaitRead> {
   const call = app.wait as unknown as (
     run: AnyRun,
     options: { readonly maxWait: H.Duration },
@@ -117,14 +117,14 @@ async function waitRun(app: H.Horsies, run: AnyRun, maxWait: H.Duration): Promis
   return await call.call(app, run, { maxWait });
 }
 
-async function readState(app: H.Horsies, run: AnyRun): Promise<StateRead> {
+async function readState(app: H.Perennial, run: AnyRun): Promise<StateRead> {
   const call = app.state as unknown as (run: AnyRun) => Promise<StateRead>;
 
   return await call.call(app, run);
 }
 
 async function runForKey(
-  app: H.Horsies,
+  app: H.Perennial,
   definition: Form["definition"],
   key: string,
 ): Promise<RunForKeyOutcome> {
@@ -216,7 +216,7 @@ async function keepEnd(url: string, run: AnyRun): Promise<Date> {
 
   try {
     const found = await client.query(
-      "SELECT expires_at FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+      "SELECT expires_at FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
       ["form" in run ? workflowRunIdToUuid(run.id as H.WorkflowRunId) : taskRunIdToUuid(run.id as H.TaskRunId)],
     );
 
@@ -231,7 +231,7 @@ async function keepEnd(url: string, run: AnyRun): Promise<Date> {
 }
 
 async function exercise(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   form: Form,
 ): Promise<{ readonly keys: Set<string>; readonly runs: readonly (readonly [string, AnyRun])[] }> {
@@ -383,7 +383,7 @@ async function exercise(
   return { keys, runs };
 }
 
-async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<void> {
+async function runKeyScenario(app: H.Perennial, url: string, mode: Mode): Promise<void> {
   const prog = program(mode);
 
   const callTask: Form["call"] = async (value, key) =>

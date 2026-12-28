@@ -1,6 +1,6 @@
 // The closed code lists of the web JSON. The core test
 // `web::page_contract_tests` writes this file; do not edit it. Run that test
-// with HORSIES_UPDATE_PAGE_CONTRACT=1 to write it again.
+// with PERENNIAL_UPDATE_PAGE_CONTRACT=1 to write it again.
 
 export const TASK_RUN_STATES = [
   'WAITING',

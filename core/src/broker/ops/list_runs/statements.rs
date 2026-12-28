@@ -19,7 +19,7 @@ use crate::db::{ParameterType, TypedStatement};
 macro_rules! position {
     () => {
         "WITH pos AS (SELECT next_position - 1 AS feed_position \
-                      FROM horsies.horsies_feed_counter), "
+                      FROM perennial.perennial_feed_counter), "
     };
 }
 
@@ -34,11 +34,11 @@ macro_rules! task_tail {
                     NULL::smallint AS q_reason, NULL::bigint AS q_event_seq, \
                     NULL::timestamptz AS q_at, NULL::bytea AS q_detail \
              FROM d \
-             JOIN horsies.horsies_task_runs t \
+             JOIN perennial.perennial_task_runs t \
                ON t.id = d.run_id AND t.retention_class_id = d.class \
-             JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-             LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-             LEFT JOIN horsies.horsies_task_run_ends e \
+             JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+             LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+             LEFT JOIN perennial.perennial_task_run_ends e \
                ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
          )"
     };
@@ -55,11 +55,11 @@ macro_rules! workflow_tail {
                     w.quarantine_reason AS q_reason, w.quarantine_event_seq AS q_event_seq, \
                     w.quarantined_at AS q_at, w.quarantine_detail AS q_detail \
              FROM d \
-             JOIN horsies.horsies_workflow_runs w \
+             JOIN perennial.perennial_workflow_runs w \
                ON w.id = d.run_id AND w.retention_class_id = d.class \
-             JOIN horsies.horsies_workflow_versions v \
+             JOIN perennial.perennial_workflow_versions v \
                ON v.workflow_version_id = w.workflow_version_id \
-             JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+             JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
          )"
     };
 }
@@ -80,7 +80,7 @@ macro_rules! open_entries {
     ($predicate:literal, $states:literal) => {
         concat!(
             "(SELECT q.task_run_id AS run_id, q.retention_class_id AS class \
-              FROM horsies.horsies_attempt_queue q \
+              FROM perennial.perennial_attempt_queue q \
               WHERE cardinality(",
             $states,
             "::smallint[]) > 0 AND ",
@@ -88,7 +88,7 @@ macro_rules! open_entries {
             " AND q.state = ANY (",
             $states,
             ") AND ($1::text IS NULL OR q.task_name_id = \
-                     (SELECT n.task_name_id FROM horsies.horsies_task_names n WHERE n.name = $1)) \
+                     (SELECT n.task_name_id FROM perennial.perennial_task_names n WHERE n.name = $1)) \
                 AND (q.task_run_id, q.retention_class_id) < ($5::uuid, $6::smallint) \
               ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
               LIMIT $7::bigint)"
@@ -98,8 +98,8 @@ macro_rules! open_entries {
 
 /// The open task runs, newest first. Each part reads the index of its states:
 /// the waiting entries by run id, the parked ones by
-/// `horsies_attempt_queue_parked`, the held ones by
-/// `horsies_attempt_queue_lease`. `$1` name, `$2` waiting states, `$3` parked
+/// `perennial_attempt_queue_parked`, the held ones by
+/// `perennial_attempt_queue_lease`. `$1` name, `$2` waiting states, `$3` parked
 /// states, `$4` held states (stored codes; empty: not wanted), `$5` and `$6` the
 /// run and the class below which the page starts, `$7` rows. No index holds the
 /// entries of one task, so the list of a rare task reads the entries of the
@@ -139,7 +139,7 @@ pub(super) static OPEN_TASK_RUNS: TypedStatement = TypedStatement::new(
 /// end first; the end position and the run part equal times. `$1` name, `$2`
 /// outcomes (stored codes), `$3` to `$6` the end time, the end position, the run
 /// and the class below which the page starts, `$7` rows. Each outcome of each
-/// task is one range of `horsies_task_run_ends_by_end_time`. The start is always
+/// task is one range of `perennial_task_run_ends_by_end_time`. The start is always
 /// given, because the planner takes no index range from a parameter that can be
 /// NULL; a time bound of the caller is a start too.
 pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
@@ -150,11 +150,11 @@ pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
            SELECT ended.ended_at AS key_time, ended.task_run_id AS run_id, \
                   ended.retention_class_id AS class, ended.xact_id AS key_xact, \
                   NULL::integer AS key_seq \
-           FROM horsies.horsies_task_names n \
+           FROM perennial.perennial_task_names n \
            CROSS JOIN unnest($2::smallint[]) AS o(outcome) \
            CROSS JOIN LATERAL ( \
              SELECT e.task_run_id, e.retention_class_id, e.xact_id, e.ended_at \
-             FROM horsies.horsies_task_run_ends e \
+             FROM perennial.perennial_task_run_ends e \
              WHERE e.task_name_id = n.task_name_id AND e.outcome = o.outcome \
                AND e.origin <> 4 \
                AND (e.ended_at, e.xact_id, e.task_run_id, e.retention_class_id) \
@@ -186,7 +186,7 @@ pub(super) static ENDED_TASK_RUNS: TypedStatement = TypedStatement::new(
 /// version, `$3` ended states (stored codes), `$4` whether the child runs are in
 /// the list, `$5` to `$8` the end time, the end position, the run and the class
 /// below which the page starts, `$9` rows. The child runs and the other runs of a
-/// state are one range each of `horsies_workflow_runs_ended`.
+/// state are one range each of `perennial_workflow_runs_ended`.
 pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_ended_workflow_runs",
     concat!(
@@ -195,13 +195,13 @@ pub(super) static ENDED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
            SELECT ended.ended_at AS key_time, ended.id AS run_id, \
                   ended.retention_class_id AS class, ended.ended_xact_id AS key_xact, \
                   NULL::integer AS key_seq \
-           FROM horsies.horsies_workflow_versions v \
-           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+           FROM perennial.perennial_workflow_versions v \
+           JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
            CROSS JOIN unnest($3::smallint[]) AS o(state) \
            CROSS JOIN (VALUES (false), (true)) AS c(is_child) \
            CROSS JOIN LATERAL ( \
              SELECT w.id, w.retention_class_id, w.ended_xact_id, w.ended_at \
-             FROM horsies.horsies_workflow_runs w \
+             FROM perennial.perennial_workflow_runs w \
              WHERE w.workflow_version_id = v.workflow_version_id AND w.state = o.state \
                AND w.ended_xact_id IS NOT NULL AND (w.origin = 3) = c.is_child \
                AND (w.ended_at, w.ended_xact_id, w.id, w.retention_class_id) \
@@ -249,7 +249,7 @@ pub(super) static STEPS_OF: TypedStatement = TypedStatement::new(
            SELECT NULL::timestamptz AS key_time, s.task_run_id AS run_id, \
                   s.retention_class_id AS class, NULL::bigint AS key_xact, \
                   s.step_seq AS key_seq \
-           FROM horsies.horsies_workflow_run_steps s \
+           FROM perennial.perennial_workflow_run_steps s \
            WHERE s.workflow_run_id = $1 AND s.kind IN (1, 2, 3) AND s.task_run_id IS NOT NULL \
              AND ($2::integer IS NULL OR s.step_seq > $2) \
            ORDER BY s.step_seq \
@@ -277,7 +277,7 @@ pub(super) static CHILDREN_OF: TypedStatement = TypedStatement::new(
            SELECT NULL::timestamptz AS key_time, s.child_workflow_run_id AS run_id, \
                   s.retention_class_id AS class, NULL::bigint AS key_xact, \
                   s.step_seq AS key_seq \
-           FROM horsies.horsies_workflow_run_steps s \
+           FROM perennial.perennial_workflow_run_steps s \
            WHERE s.workflow_run_id = $1 AND s.child_workflow_run_id IS NOT NULL \
              AND ($2::integer IS NULL OR s.step_seq > $2) \
            ORDER BY s.step_seq \
@@ -302,7 +302,7 @@ pub(super) static TASK_RERUNS: TypedStatement = TypedStatement::new(
         "d AS ( \
            SELECT NULL::timestamptz AS key_time, t.id AS run_id, t.retention_class_id AS class, \
                   NULL::bigint AS key_xact, NULL::integer AS key_seq \
-           FROM horsies.horsies_task_runs t \
+           FROM perennial.perennial_task_runs t \
            WHERE t.rerun_of_task_run_id = $1 \
              AND ($2::uuid IS NULL OR (t.id, t.retention_class_id) < ($2, $3::smallint)) \
            ORDER BY t.id DESC, t.retention_class_id DESC \
@@ -328,7 +328,7 @@ pub(super) static WORKFLOW_RERUNS: TypedStatement = TypedStatement::new(
         "d AS ( \
            SELECT NULL::timestamptz AS key_time, w.id AS run_id, w.retention_class_id AS class, \
                   NULL::bigint AS key_xact, NULL::integer AS key_seq \
-           FROM horsies.horsies_workflow_runs w \
+           FROM perennial.perennial_workflow_runs w \
            WHERE w.rerun_of_workflow_run_id = $1 \
              AND ($2::uuid IS NULL OR (w.id, w.retention_class_id) < ($2, $3::smallint)) \
            ORDER BY w.id DESC, w.retention_class_id DESC \
@@ -351,7 +351,7 @@ macro_rules! open_runs_of_version {
     ($predicate:literal, $states:literal) => {
         concat!(
             "(SELECT w.id, w.retention_class_id \
-              FROM horsies.horsies_workflow_runs w \
+              FROM perennial.perennial_workflow_runs w \
               WHERE cardinality(",
             $states,
             "::smallint[]) > 0 AND w.workflow_version_id = v.workflow_version_id AND (",
@@ -380,8 +380,8 @@ pub(super) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
            SELECT NULL::timestamptz AS key_time, newest.id AS run_id, \
                   newest.retention_class_id AS class, NULL::bigint AS key_xact, \
                   NULL::integer AS key_seq \
-           FROM horsies.horsies_workflow_versions v \
-           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+           FROM perennial.perennial_workflow_versions v \
+           JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
            CROSS JOIN LATERAL (",
         open_runs_of_version!("w.ended_at IS NULL", "$3"),
         " UNION ALL ",

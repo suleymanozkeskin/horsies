@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use tokio_postgres::SimpleQueryMessage;
 
 use super::harness::{describe, Session};
-use crate::db::HORSIES_SCHEMA;
+use crate::db::PERENNIAL_SCHEMA;
 use crate::test_support::TestDatabase;
 
 mod feed;
@@ -65,7 +65,7 @@ const EXPECTED_ALTERNATIVES_CHECKS: usize = 52;
 /// (`0002_row_rules.sql`).
 const EXPECTED_TOTAL_CHECKS: usize = 294;
 const EXPECTED_ROW_RULE_TABLES: usize = 58;
-/// Objects of the schema `horsies` after the baseline files `0001` and `0002`,
+/// Objects of the schema `perennial` after the baseline files `0001` and `0002`,
 /// counted from the catalog by `v57_baseline_object_counts`: the foreign keys,
 /// the tables with the partitioned parents, the indexes with the partitioned
 /// ones, and every relation (the tables, the indexes and the sequences).
@@ -674,8 +674,8 @@ async fn prepare_v57_database_on(
 
     session
         .run_script(
-            "the schema horsies",
-            &format!("CREATE SCHEMA {HORSIES_SCHEMA};"),
+            "the schema perennial",
+            &format!("CREATE SCHEMA {PERENNIAL_SCHEMA};"),
         )
         .await;
     session
@@ -799,7 +799,7 @@ async fn prepare_row_rules_proof_database() -> (TestDatabase, Session) {
     session
         .run_script("set statement_timeout", "SET statement_timeout = '180s';")
         .await;
-    // The functions bind their search path to the schema horsies, which
+    // The functions bind their search path to the schema perennial, which
     // these two schemas are not: their bodies are not checked at creation.
     session
         .run_script(
@@ -887,7 +887,7 @@ async fn v57_row_rules_equivalence_proof() {
     );
 }
 
-/// The counts of the catalog objects of the schema `horsies` that the
+/// The counts of the catalog objects of the schema `perennial` that the
 /// baseline files create (the foreign keys are the constraints of the schema
 /// itself, not the copies that a partition attach makes).
 #[derive(Debug, PartialEq, Eq)]
@@ -915,7 +915,7 @@ async fn count_baseline_objects(session: &Session) -> ObjectCounts {
                  (SELECT count(*) FROM pg_class c \
                     JOIN pg_namespace n ON n.oid = c.relnamespace \
                     WHERE n.nspname = $1)",
-            &[&HORSIES_SCHEMA],
+            &[&PERENNIAL_SCHEMA],
         )
         .await
         .unwrap_or_else(|err| panic!("count the objects of the baseline: {}", describe(&err)));

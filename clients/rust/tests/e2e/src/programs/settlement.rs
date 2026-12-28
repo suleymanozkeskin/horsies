@@ -10,12 +10,12 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     AllOf, Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec,
     BlockingTask, BlockingTaskSpec, BoundedWaitAnswer, BuiltInCode, ChildAtParentEnd, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph,
-    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, RunDeadline, RunStop,
+    GraphBuilder, GraphEnd, GraphRunRef, GraphSpec, NoError, PerennialError, RunDeadline, RunStop,
     Signal, StepError, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
     sets::GraphChildEndReason,
 };
@@ -81,9 +81,9 @@ pub struct Done {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum AccountFrozen {
-    #[horsies(code = "ACCOUNT_FROZEN")]
+    #[perennial(code = "ACCOUNT_FROZEN")]
     AccountFrozen { name: String, reason: String },
 }
 
@@ -92,7 +92,7 @@ pub fn gate_name(stage: &str, label: &str) -> String {
 }
 
 pub fn describe_durable_child(
-    outcome: Result<Settled, StepError<AccountFrozen, horsies::sets::DurableChildEndReason>>,
+    outcome: Result<Settled, StepError<AccountFrozen, perennial::sets::DurableChildEndReason>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
@@ -100,16 +100,16 @@ pub fn describe_durable_child(
             format!("DECLARED ACCOUNT_FROZEN {reason}")
         }
         Err(StepError::NotCompleted(not_completed)) => match not_completed.reason {
-            horsies::sets::DurableChildEndReason::BuiltInFailure(reason) => {
+            perennial::sets::DurableChildEndReason::BuiltInFailure(reason) => {
                 format!("FAILED {}", reason.code.text())
             }
-            horsies::sets::DurableChildEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(&reason).text())
+            perennial::sets::DurableChildEndReason::FailedOutcomeReturned(reason) => {
+                format!("FAILED {}", perennial::Reason::code(&reason).text())
             }
-            horsies::sets::DurableChildEndReason::Cancelled(reason) => {
+            perennial::sets::DurableChildEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
             }
-            horsies::sets::DurableChildEndReason::DeadlinePassed(reason) => {
+            perennial::sets::DurableChildEndReason::DeadlinePassed(reason) => {
                 format!("DEADLINE_PASSED {}", reason.code.text())
             }
         },
@@ -127,7 +127,7 @@ pub fn describe_graph_child(
                 format!("FAILED {}", reason.code.text())
             }
             GraphChildEndReason::FailedOutcomeReturned(reason) => {
-                format!("FAILED {}", horsies::Reason::code(&reason).text())
+                format!("FAILED {}", perennial::Reason::code(&reason).text())
             }
             GraphChildEndReason::Cancelled(reason) => {
                 format!("CANCELLED {}", reason.code.text())
@@ -140,12 +140,12 @@ pub fn describe_graph_child(
     }
 }
 
-fn loss_retry() -> horsies::Retry<NoError> {
-    horsies::Retry::fixed(3, RETRY_DELAY).on_built_in(&LOSS_CODES)
+fn loss_retry() -> perennial::Retry<NoError> {
+    perennial::Retry::fixed(3, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
-fn exception_retry() -> horsies::Retry<NoError> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on_built_in(&[BuiltInCode::UnhandledException])
+fn exception_retry() -> perennial::Retry<NoError> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on_built_in(&[BuiltInCode::UnhandledException])
 }
 
 fn stopped(attempt: &Attempt) -> bool {
@@ -167,7 +167,7 @@ macro_rules! async_program {
 
             pub struct SettleStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for SettleStep {
                 const NAME: &'static str = "cmp04_settle";
                 type Input = Label;
@@ -205,7 +205,7 @@ macro_rules! async_program {
 
             pub struct LedgerStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for LedgerStep {
                 const NAME: &'static str = "cmp04_ledger";
                 type Input = Label;
@@ -243,7 +243,7 @@ macro_rules! async_program {
 
             pub struct FlakyStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for FlakyStep {
                 const NAME: &'static str = "cmp04_flaky";
                 type Input = Label;
@@ -276,7 +276,7 @@ macro_rules! async_program {
 
             pub struct LedgerCheck;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for LedgerCheck {
                 const NAME: &'static str = "cmp04_ledger_check";
                 const VERSION: u16 = 1;
@@ -301,7 +301,7 @@ macro_rules! async_program {
 
             pub struct SettleAccount;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SettleAccount {
                 const NAME: &'static str = "cmp04_settle_account";
                 const VERSION: u16 = 1;
@@ -346,7 +346,7 @@ macro_rules! async_program {
 
             pub struct SettleAccounts;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for SettleAccounts {
                 const NAME: &'static str = "cmp04_settle_accounts";
                 const VERSION: u16 = 1;
@@ -476,7 +476,7 @@ pub mod shared_thread {
 
     pub struct SettleStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for SettleStep {
         const NAME: &'static str = "cmp04_settle";
         type Input = Label;
@@ -514,7 +514,7 @@ pub mod shared_thread {
 
     pub struct LedgerStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for LedgerStep {
         const NAME: &'static str = "cmp04_ledger";
         type Input = Label;
@@ -552,7 +552,7 @@ pub mod shared_thread {
 
     pub struct FlakyStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for FlakyStep {
         const NAME: &'static str = "cmp04_flaky";
         type Input = Label;
@@ -585,7 +585,7 @@ pub mod shared_thread {
 
     pub struct LedgerCheck;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl Graph for LedgerCheck {
         const NAME: &'static str = "cmp04_ledger_check";
         const VERSION: u16 = 1;
@@ -610,7 +610,7 @@ pub mod shared_thread {
 
     pub struct SettleAccount;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for SettleAccount {
         const NAME: &'static str = "cmp04_settle_account";
         const VERSION: u16 = 1;
@@ -655,7 +655,7 @@ pub mod shared_thread {
 
     pub struct SettleAccounts;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for SettleAccounts {
         const NAME: &'static str = "cmp04_settle_accounts";
         const VERSION: u16 = 1;
@@ -785,34 +785,34 @@ pub type SettleTaskRef = TaskRunRef<Label, Done, NoError>;
 pub type FlakyTaskRef = TaskRunRef<Label, Done, NoError>;
 pub type LedgerTaskRef = TaskRunRef<Label, Done, NoError>;
 
-pub fn accounts_ref(id: horsies::WorkflowRunId) -> AccountsRef {
+pub fn accounts_ref(id: perennial::WorkflowRunId) -> AccountsRef {
     isolated::SettleAccounts::ref_of(id)
 }
 
-pub fn settle_account_ref(id: horsies::WorkflowRunId) -> SettleAccountRef {
+pub fn settle_account_ref(id: perennial::WorkflowRunId) -> SettleAccountRef {
     isolated::SettleAccount::ref_of(id)
 }
 
-pub fn ledger_check_ref(id: horsies::WorkflowRunId) -> LedgerCheckRef {
+pub fn ledger_check_ref(id: perennial::WorkflowRunId) -> LedgerCheckRef {
     isolated::LedgerCheck::ref_of(id)
 }
 
-pub fn settle_task_ref(id: horsies::TaskRunId) -> SettleTaskRef {
+pub fn settle_task_ref(id: perennial::TaskRunId) -> SettleTaskRef {
     isolated::SettleStep::ref_of(id)
 }
 
-pub fn flaky_task_ref(id: horsies::TaskRunId) -> FlakyTaskRef {
+pub fn flaky_task_ref(id: perennial::TaskRunId) -> FlakyTaskRef {
     isolated::FlakyStep::ref_of(id)
 }
 
-pub fn ledger_task_ref(id: horsies::TaskRunId) -> LedgerTaskRef {
+pub fn ledger_task_ref(id: perennial::TaskRunId) -> LedgerTaskRef {
     isolated::LedgerStep::ref_of(id)
 }
 
-pub fn settle_account_definition() -> horsies::DefinitionRef<SettleAccountRef> {
+pub fn settle_account_definition() -> perennial::DefinitionRef<SettleAccountRef> {
     isolated::SettleAccount::definition()
 }
 
-pub fn ledger_check_definition() -> horsies::DefinitionRef<LedgerCheckRef> {
+pub fn ledger_check_definition() -> perennial::DefinitionRef<LedgerCheckRef> {
     isolated::LedgerCheck::definition()
 }

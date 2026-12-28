@@ -1,6 +1,6 @@
 ---
 title: CLI Reference
-summary: Run the worker and the static or live check from a Rust binary with horsies::cli::create_and_run(definitions, config), and read the commands, output and exit codes.
+summary: Run the worker and the static or live check from a Rust binary with perennial::cli::create_and_run(definitions, config), and read the commands, output and exit codes.
 related: [configuration/app-config, workers/worker-setup, tasks/defining-tasks]
 tags: [rust, cli, worker, check, live check, ExitCode]
 ---
@@ -8,7 +8,7 @@ tags: [rust, cli, worker, check, live check, ExitCode]
 # CLI Reference
 
 The Rust client has no installed command-line tool. A Rust app is its own binary: its `main` gives the definitions and
-the config to `horsies::cli::create_and_run(definitions, config)`. That call creates the blocking client, reads the
+the config to `perennial::cli::create_and_run(definitions, config)`. That call creates the blocking client, reads the
 process arguments and returns the `std::process::ExitCode` of the command.
 
 <!-- rust-check: skip partial -- uses the app definitions and config from the page text -->
@@ -16,17 +16,17 @@ process arguments and returns the `std::process::ExitCode` of the command.
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    horsies::cli::create_and_run(definitions(), config())
+    perennial::cli::create_and_run(definitions(), config())
 }
 ```
 
 Call it from a plain `fn main`, not from an async runtime: the blocking client does not run on a runtime thread. The
 client is closed before the call returns. The child processes of a worker start the same binary with the argument
-`--horsies-child`. A process that starts in this child mode goes to the child host before the command line is read, so
+`--perennial-child`. A process that starts in this child mode goes to the child host before the command line is read, so
 this `main` is a complete worker.
 
 A program that needs the client before the command, for example to register a notice handler, creates the blocking
-client itself and calls `horsies::cli::run(client)`. Its `main` then prints a refused `Client::create` and chooses the
+client itself and calls `perennial::cli::run(client)`. Its `main` then prints a refused `Client::create` and chooses the
 exit code, also for `check`.
 
 ## Commands
@@ -40,7 +40,7 @@ exit code, also for `check`.
 | `--version` | Prints the version and exits 0. |
 
 Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
-flag is refused before any command runs. The static check is the same pure function as `horsies::check(&definitions)`;
+flag is refused before any command runs. The static check is the same pure function as `perennial::check(&definitions)`;
 the live check is the same as `app.ops().check_live().await`.
 
 The three lines of a problem name what is wrong, where to change it, and the suggested fix:
@@ -53,7 +53,7 @@ The three lines of a problem name what is wrong, where to change it, and the sug
 
 A problem with no place in the code gives `--> no source:` and its cause, for example
 `no source: a setting of the database server`. `check --live` prints `installation id: <id>` and the
-`[TRANSACTION]` line on standard output (see [CLI Reference](/horsies/cli/#horsies-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+`[TRANSACTION]` line on standard output (see [CLI Reference](/perennial/cli/#perennial-check)), then `live check passed` or the problems and findings of the database. A live check that did not run prints one line on
 standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes
@@ -82,7 +82,7 @@ When `Client::create` refuses the definitions or the config, `create_and_run` pr
 A `worker` exits when it receives a stop signal or a drain request from `app.ops().drain_worker(..)`. Its result is the
 `WorkerStopped` or `ServeReason` of `app.serve().await`. A worker with no group for a task mode, or a definition that a
 served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code, the subject, the detail and the location of each problem.
-See [App Config](/horsies/rust/configuration/app-config/) and [Worker Setup](/horsies/rust/workers/worker-setup/).
+See [App Config](/perennial/rust/configuration/app-config/) and [Worker Setup](/perennial/rust/workers/worker-setup/).
 
 ## Check Without the Command Line
 
@@ -91,10 +91,10 @@ A test calls the pure check directly:
 <!-- rust-check: skip partial -- uses the app definitions from the page text -->
 ```rust
 pub fn check_definitions() -> bool {
-    horsies::check(&definitions()).is_ok()
+    perennial::check(&definitions()).is_ok()
 }
 ```
 
 `app.ops().check_live().await` gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckReport { problems, findings, .. }`.
 `app.ops().replay_test(max_runs).await` replays the open durable-function runs and gives `ReplayClean`,
-`ReplayFoundProblems` or `ReplayIncomplete`. See [Testing](/horsies/rust/operations/testing/).
+`ReplayFoundProblems` or `ReplayIncomplete`. See [Testing](/perennial/rust/operations/testing/).

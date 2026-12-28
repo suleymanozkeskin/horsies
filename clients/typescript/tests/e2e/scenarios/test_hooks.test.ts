@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -31,7 +31,7 @@ const EXPECTED_HOOK_RUNS = 9;
 type HookRunId = H.TaskRunId | H.WorkflowRunId;
 
 async function hookRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   subject: invariants.AnyWorkflowRunRef,
   step: number | string | undefined,
   count: number,
@@ -63,7 +63,7 @@ async function hookRuns(
 }
 
 async function nodeStepNumber(
-  app: H.Horsies,
+  app: H.Perennial,
   run: H.GraphRunRef<hookProgram.ShipIn, hookProgram.Dispatched>,
   node: string,
   definition: hookProgram.Program["labelTask"],
@@ -350,9 +350,9 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             assert.equal(firstAttempt.kind, "ENDED", `${orderId}: ${JSON.stringify(firstAttempt)}`);
 
             if (firstAttempt.kind === "ENDED") {
-              assert.equal(firstAttempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstAttempt));
+              assert.equal(firstAttempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(firstAttempt));
 
-              if (firstAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              if (firstAttempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
                 assert.equal(firstAttempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(firstAttempt));
               }
             }
@@ -377,9 +377,9 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             assert.ok(attempt !== undefined && attempt.kind === "ENDED", `${orderId}: ${JSON.stringify(attempt)}`);
 
             if (attempt !== undefined && attempt.kind === "ENDED") {
-              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+              assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(attempt));
 
-              if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+              if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
                 assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(attempt));
               }
             }

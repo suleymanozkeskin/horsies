@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs import common
 from tests.e2e.scenarios.programs.common import Mode, blocking_worker_app, worker_app
 from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
@@ -39,11 +39,11 @@ RECYCLE_AFTER_ONE: Final = 1
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    hold: horsies.Task[Label, Done, Any]
-    stubborn: horsies.Task[Label, Done, Any]
-    quick: horsies.Task[Label, Done, Any]
-    timer_flow: horsies.DurableFunction[Label, Done, Any]
+    definitions: perennial.Definitions
+    hold: perennial.Task[Label, Done, Any]
+    stubborn: perennial.Task[Label, Done, Any]
+    quick: perennial.Task[Label, Done, Any]
+    timer_flow: perennial.DurableFunction[Label, Done, Any]
 
 
 @functools.cache
@@ -55,44 +55,44 @@ def program(mode: Mode) -> Program:
 
     if mode.blocking:
 
-        @horsies.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
-        def timer_flow(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
+        def timer_flow(ctx: perennial.WorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             ctx.sleep(TIMER)
-            return horsies.Ok(Done(stage='timer', label=value.label))
+            return perennial.Ok(Done(stage='timer', label=value.label))
 
     else:
 
-        @horsies.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
-        async def timer_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+        @perennial.durable_function('closing_timer_flow', version=1, execution=execution, deadline=None)
+        async def timer_flow(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done, Any]:
             await ctx.sleep(TIMER)
-            return horsies.Ok(Done(stage='timer', label=value.label))
+            return perennial.Ok(Done(stage='timer', label=value.label))
 
-    definitions = horsies.Definitions(tasks=(hold, stubborn, quick), workflows=(timer_flow,))
+    definitions = perennial.Definitions(tasks=(hold, stubborn, quick), workflows=(timer_flow,))
     return Program(
         mode=mode, definitions=definitions, hold=hold, stubborn=stubborn, quick=quick, timer_flow=timer_flow,
     )
 
 
-def _worker(mode: Mode) -> horsies.Worker:
-    shared_async: horsies.SharedAsyncProcesses | None = None
-    shared_thread: horsies.SharedThreadProcesses | None = None
+def _worker(mode: Mode) -> perennial.Worker:
+    shared_async: perennial.SharedAsyncProcesses | None = None
+    shared_thread: perennial.SharedThreadProcesses | None = None
     match mode:
         case Mode.SHARED_ASYNC:
-            shared_async = horsies.SharedAsyncProcesses(
+            shared_async = perennial.SharedAsyncProcesses(
                 count=1, seats_per_process=SEATS_PER_PROCESS, max_drain_time=common.MAX_DRAIN_TIME,
             )
         case Mode.SHARED_THREAD:
-            shared_thread = horsies.SharedThreadProcesses(
+            shared_thread = perennial.SharedThreadProcesses(
                 count=1, seats_per_process=SEATS_PER_PROCESS, max_drain_time=common.MAX_DRAIN_TIME,
                 recycle_after_count=RECYCLE_AFTER_ONE,
             )
         case Mode.ISOLATED:
             raise AssertionError('an isolated child holds one occupant: it never closes beside a neighbour')
-    return horsies.Worker(
+    return perennial.Worker(
         f'closing-{mode.value}',
         shared_async=shared_async,
         shared_thread=shared_thread,
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=common.WAKE_UP_CRASH_LIMIT),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=common.WAKE_UP_CRASH_LIMIT),
         claim_lease=common.CLAIM_LEASE,
         beat_interval=common.BEAT_INTERVAL,
         self_stop_after=common.SELF_STOP_AFTER,
@@ -101,7 +101,7 @@ def _worker(mode: Mode) -> horsies.Worker:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies | horsies.Horsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial | perennial.Perennial:
     if name == f'app_{Mode.SHARED_ASYNC.value}':
         return worker_app(program(Mode.SHARED_ASYNC).definitions, _worker(Mode.SHARED_ASYNC))
     if name == f'app_{Mode.SHARED_THREAD.value}':

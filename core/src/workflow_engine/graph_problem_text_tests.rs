@@ -188,7 +188,7 @@ fn problems_of_the_settings_of_a_node(name: &str) -> Vec<(P, &'static str)> {
         ),
         (
             P::SignalWaitEndRequestForbidden { step_seq: 2 },
-            "the node `b` waits for the signal `horsies.end_request`, which only a durable function \
+            "the node `b` waits for the signal `perennial.end_request`, which only a durable function \
              receives",
         ),
         (

@@ -763,7 +763,7 @@ pub enum AbortedBy {
         name: &'static str,
         state: SqlStateOf,
     },
-    /// A call of horsies in the transaction was refused, so the writes of the
+    /// A call of Perennial in the transaction was refused, so the writes of the
     /// transaction must not commit without the call.
     RefusedCall,
 }
@@ -812,7 +812,7 @@ impl fmt::Display for AbortedBy {
                     | SqlStateOf::ConnectionLost
                     | SqlStateOf::NotADatabaseError,
             } => write!(f, "the server refused its statement `{name}`"),
-            Self::RefusedCall => f.write_str("a call of horsies was refused in it"),
+            Self::RefusedCall => f.write_str("a call of Perennial was refused in it"),
         }
     }
 }

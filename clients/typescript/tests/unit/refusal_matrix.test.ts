@@ -7,10 +7,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
-import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
-import type { Schema } from "../../horsies/src/engine/types.ts";
+import { decodeSchemaBytes, encodeSchemaBytes, h } from "../../perennial/src/engine/schema.ts";
+import type { SchemaResult } from "../../perennial/src/engine/schema.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
+import type { Schema } from "../../perennial/src/engine/types.ts";
 
 const UTF8 = new TextEncoder();
 

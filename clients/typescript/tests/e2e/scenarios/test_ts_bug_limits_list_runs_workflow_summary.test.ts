@@ -1,6 +1,6 @@
 // Regression test of the TypeScript defect that LIM-02 found: `app.limits.listRuns` reads the run summary of a workflow
 // run that holds a limit place (the app gives its limits the definitions that name each workflow's form), and never
-// throws `HorsiesDefect: core fact missing` for it.
+// throws `PerennialDefect: core fact missing` for it.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -16,7 +16,7 @@ import {
   ok,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
-} from "../../../horsies/src/index.ts";
+} from "../../../perennial/src/index.ts";
 
 import { withTempDatabase } from "../../support/pg.ts";
 

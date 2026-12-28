@@ -8,22 +8,22 @@ import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import type { NativeTaskInvocation } from "../../horsies/src/engine/bridge.ts";
-import { Definitions, Duration, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { declaresThreadTasks } from "../../horsies/src/engine/child_host.ts";
+import type { NativeTaskInvocation } from "../../perennial/src/engine/bridge.ts";
+import { Definitions, Duration, Retention, Retry, defineTask, h, implement, ok } from "../../perennial/src/index.ts";
+import { declaresThreadTasks } from "../../perennial/src/engine/child_host.ts";
 import {
   checkSeatSetup,
   createSeatRunner,
   type SeatProcessFacts,
   type SeatWorkerHandle,
   type SeatWorkerStarter,
-} from "../../horsies/src/engine/seat_pool.ts";
-import { SEAT_PROTOCOL_VERSION, type SeatTarget } from "../../horsies/src/engine/seat_marker.ts";
+} from "../../perennial/src/engine/seat_pool.ts";
+import { SEAT_PROTOCOL_VERSION, type SeatTarget } from "../../perennial/src/engine/seat_marker.ts";
 
 /** The entry of a real seat worker thread that serves the task `hold` (`tests/support/seat_worker_fixture.ts`). */
 const SEAT_WORKER_FIXTURE = fileURLToPath(new URL("../support/seat_worker_fixture.ts", import.meta.url));
 
-const TARGET: SeatTarget = { kind: "PROGRAM_SCRIPT", scriptPath: "/nonexistent/horsies/seat/program.ts" };
+const TARGET: SeatTarget = { kind: "PROGRAM_SCRIPT", scriptPath: "/nonexistent/perennial/seat/program.ts" };
 
 /** A seat worker that the test plays: it records what the pool posts, and the test emits what a worker would send. */
 class PlayedWorker extends EventEmitter {

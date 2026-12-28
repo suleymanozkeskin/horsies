@@ -189,13 +189,15 @@ async fn an_end_that_writes_nothing_is_not_held() {
     );
     let writer = OutcomeWriter::new(
         Arc::new(crate::broker::pools::session_core_pool_for_test_url(
-            "postgresql://horsies@127.0.0.1:1/horsies",
+            "postgresql://perennial@127.0.0.1:1/perennial",
             1,
         )),
         StatementLog::Off,
         1,
         PayloadPolicy::default(),
-        crate::broker::pools::open_pools_for_test_url("postgresql://horsies@127.0.0.1:1/horsies"),
+        crate::broker::pools::open_pools_for_test_url(
+            "postgresql://perennial@127.0.0.1:1/perennial",
+        ),
         ends.clone(),
     );
     let claimed = task(1, ExecutionMode::Isolated);

@@ -26,10 +26,10 @@ pub struct CoverageOptions {
     /// Whole future leaf widths pre-created ahead of the current UTC date.
     /// Defaults to [`LEAF_LEAD_TIME_LEAVES`] (`3`).
     pub lead_leaves: u16,
-    /// Positions covered by each `horsies_feed_events` leaf partition.
+    /// Positions covered by each `perennial_feed_events` leaf partition.
     /// Defaults to [`FEED_LEAF_POSITIONS`] (`67_108_864`).
     pub feed_leaf_positions: i64,
-    /// Whole empty feed leaves kept ahead of `horsies_feed_counter.next_position`.
+    /// Whole empty feed leaves kept ahead of `perennial_feed_counter.next_position`.
     /// Defaults to [`FEED_LEAVES_AHEAD`] (`2`).
     pub feed_leaves_ahead: i32,
     /// Optional explicit inclusive UTC date span `(from_date, to_date)` to cover

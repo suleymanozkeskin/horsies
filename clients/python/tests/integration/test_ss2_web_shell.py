@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 from tests.integration.test_web_ui_routes import (
     CANCEL_TASK_BODY,
     CANCEL_WORKFLOW_BODY,
@@ -34,7 +34,7 @@ FOUR_COMMANDS = [
 """A task cancel, a workflow cancel, a pause and a resume."""
 
 
-async def _raw(asgi: horsies.AsgiApp, method: str, path: str, *, body: bytes = b'', headers: list[tuple[bytes, bytes]] | None = None) -> tuple[int, dict[str, str], bytes]:
+async def _raw(asgi: perennial.AsgiApp, method: str, path: str, *, body: bytes = b'', headers: list[tuple[bytes, bytes]] | None = None) -> tuple[int, dict[str, str], bytes]:
     status = 0
     response_headers: dict[str, str] = {}
     chunks: list[bytes] = []
@@ -107,20 +107,20 @@ async def test_the_page_at_the_root_is_served_as_html_with_status_200_for_every_
         assert json.loads(body)['entries'] == []
 
 
-# --- the logging of a horsies process
+# --- the logging of a Perennial process
 
 
 _LOG_SCRIPT = """
 import logging
-from horsies.core.logging import configure_logging
+from perennial.core.logging import configure_logging
 configure_logging('INFO')
-logging.getLogger('horsies.worker').info('a worker record')
-logging.getLogger('horsies.worker').debug('a debug record that INFO hides')
+logging.getLogger('perennial.worker').info('a worker record')
+logging.getLogger('perennial.worker').debug('a debug record that INFO hides')
 """
 
 
 @pytest.mark.integration
-def test_the_configured_horsies_logging_writes_a_worker_record_on_stderr_and_nothing_on_stdout() -> None:
+def test_the_configured_perennial_logging_writes_a_worker_record_on_stderr_and_nothing_on_stdout() -> None:
     root = pathlib.Path(__file__).resolve().parents[2]
     process = subprocess.run(
         [sys.executable, '-c', _LOG_SCRIPT], capture_output=True, text=True, timeout=60, check=False,
@@ -128,6 +128,6 @@ def test_the_configured_horsies_logging_writes_a_worker_record_on_stderr_and_not
     )
     assert process.returncode == 0, process.stderr
     assert process.stdout == '', process.stdout
-    assert 'INFO horsies.worker: a worker record' in process.stderr, process.stderr
+    assert 'INFO perennial.worker: a worker record' in process.stderr, process.stderr
     assert 'debug record' not in process.stderr
 

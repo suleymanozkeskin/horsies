@@ -1,11 +1,11 @@
 // An input that is too large to store is an answer of the call that gives it, and the run goes on: a step and a child end
-// with STEP_INPUT_REFUSED, and `newSegment` answers VALUE_TOO_LARGE. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the
-// test database (HORSIES_TEST_DATABASE_URL).
+// with STEP_INPUT_REFUSED, and `newSegment` answers VALUE_TOO_LARGE. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the
+// test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
+import { STORED_VALUE_MAXIMUM } from "../../perennial/src/_catalog/defaults.ts";
 import {
   Definitions,
   Duration,
@@ -17,7 +17,7 @@ import {
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertDone, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

@@ -24,7 +24,7 @@ impl Fixture {
         connect(database.url())
             .await
             .batch_execute(
-                "INSERT INTO horsies.horsies_retention_classes \
+                "INSERT INTO perennial.perennial_retention_classes \
                      (retention_class_id, family, kind, period_days, leaf_days) \
                  VALUES (1, 1, 1, 7, 1)",
             )

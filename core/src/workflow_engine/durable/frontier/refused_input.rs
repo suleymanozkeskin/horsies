@@ -211,7 +211,7 @@ impl DurableContext {
         let hooks = self
             .step_end_hooks(refused.step_seq, refused.call, refused.end_hooks)
             .await?;
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database

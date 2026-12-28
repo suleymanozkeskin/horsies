@@ -14,14 +14,14 @@ import re
 from pathlib import Path
 from typing import Final
 
-import horsies
+import perennial
 import pytest
 
 pytestmark = [pytest.mark.unit]
 
 CHECKOUT_ROOT: Final = Path(__file__).resolve().parents[2]
-PYTHON_PACKAGE_IN_THE_TABLE: Final = Path('clients/python/horsies')
-INSTALLED_PYTHON_PACKAGE: Final = Path(horsies.__file__).resolve().parent
+PYTHON_PACKAGE_IN_THE_TABLE: Final = Path('clients/python/perennial')
+INSTALLED_PYTHON_PACKAGE: Final = Path(perennial.__file__).resolve().parent
 README: Final = Path(__file__).resolve().parent / 'releases' / 'README.md'
 TABLE_HEADING: Final = '### The constants that the session sets'
 ROW: Final = re.compile(r'^\| `(?P<name>[A-Z][A-Z0-9_]*)` \| `(?P<path>[^`]+)` \|')

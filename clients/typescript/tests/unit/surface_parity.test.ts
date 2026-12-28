@@ -15,7 +15,7 @@ describe("v10 model parity of the real client", () => {
   it("the parity checker of spec finds no difference on the entry of the client", { timeout: CHECKER_BOUND_MS }, () => {
     const res = spawnSync(
       "python3",
-      ["-I", path.join(SPEC_ROOT, "tools/check_parity.py"), "--language", "typescript", "--path", path.join(TS_ROOT, "horsies/src/index.ts")],
+      ["-I", path.join(SPEC_ROOT, "tools/check_parity.py"), "--language", "typescript", "--path", path.join(TS_ROOT, "perennial/src/index.ts")],
       { cwd: SPEC_ROOT, encoding: "utf8", timeout: CHECKER_BOUND_MS },
     );
 

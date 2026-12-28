@@ -14,25 +14,25 @@ from typing import Any, Protocol
 
 import pytest
 
-import horsies
-from horsies.core.bridge_dict import BridgeDict
-from horsies.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
+import perennial
+from perennial.core.bridge_dict import BridgeDict
+from perennial.core.durable import wrap_async_durable_body, wrap_blocking_durable_body
 from tests.task_support import WEEK
 
 _RUN = uuid.UUID('01990000-0000-7000-8000-000000000001')
-_PRICE = horsies.PublishedValue('ur_price', int)
+_PRICE = perennial.PublishedValue('ur_price', int)
 _FALLBACK = 7
 
 
-@horsies.durable_function(
-    'ur_market', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK, published=(_PRICE,)
+@perennial.durable_function(
+    'ur_market', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK, published=(_PRICE,)
 )
-async def _market(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.WorkflowResult[int]:
+async def _market(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
     _ = (ctx, value)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
-_MARKET_RUN = _market.ref(horsies.WorkflowRunId(_RUN))
+_MARKET_RUN = _market.ref(perennial.WorkflowRunId(_RUN))
 
 
 class _Way(Protocol):
@@ -101,37 +101,37 @@ def _assert_unreadable(end: BridgeDict) -> None:
 
 @pytest.mark.parametrize('way', _WAYS)
 def test_a_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_record(way: str) -> None:
-    @horsies.durable_function(
-        'ur_reader', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    @perennial.durable_function(
+        'ur_reader', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
     )
-    async def reader(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.WorkflowResult[int]:
+    async def reader(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
         _ = await _WAYS[way](ctx.published(_MARKET_RUN, _PRICE))
-        return horsies.Ok(_FALLBACK)
+        return perennial.Ok(_FALLBACK)
 
     core: Any = _Core()
     _assert_unreadable(asyncio.run(wrap_async_durable_body(reader)(core)))
 
 
 def test_a_blocking_body_that_goes_on_after_an_unreadable_record_ends_as_an_unreadable_record() -> None:
-    @horsies.durable_function(
-        'ur_blocking_reader', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    @perennial.durable_function(
+        'ur_blocking_reader', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
     )
-    def reader(ctx: horsies.WorkflowContext, value: None) -> horsies.WorkflowResult[int]:
+    def reader(ctx: perennial.WorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
         with contextlib.suppress(BaseException):
             _ = ctx.published(_MARKET_RUN, _PRICE)
-        return horsies.Ok(_FALLBACK)
+        return perennial.Ok(_FALLBACK)
 
     core: Any = _Core()
     _assert_unreadable(wrap_blocking_durable_body(reader)(core))
 
 
 def test_a_later_call_after_an_unreadable_record_reaches_no_core_and_ends_the_body() -> None:
-    @horsies.durable_function(
-        'ur_two_calls', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
+    @perennial.durable_function(
+        'ur_two_calls', version=1, execution=perennial.Execution.SHARED, deadline=timedelta(hours=1), retention=WEEK
     )
-    async def reader(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.WorkflowResult[int]:
+    async def reader(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
         _ = value
         await _suppress(ctx.published(_MARKET_RUN, _PRICE))
         _ = await ctx.published(_MARKET_RUN, _PRICE)

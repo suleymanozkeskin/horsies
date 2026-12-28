@@ -2,25 +2,25 @@
 //! their outcomes.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example basic_tasks -- worker
-//! cargo run -p horsies-examples --example basic_tasks -- demo
+//! cargo run -p perennial-examples --example basic_tasks -- worker
+//! cargo run -p perennial-examples --example basic_tasks -- demo
 //! ```
 
 use std::process::ExitCode;
 use std::time::Duration;
 
-use horsies::blocking::Attempt as BlockingAttempt;
-use horsies::{
-    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Definitions, Execution,
-    HorsiesError, NoError, SendOutcome, Task, TaskSpec, WaitAnswer, WaitError,
+use perennial::blocking::Attempt as BlockingAttempt;
+use perennial::{
+    Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, Client, Definitions, Execution, NoError,
+    PerennialError, SendOutcome, Task, TaskSpec, WaitAnswer, WaitError,
 };
-use horsies_examples::{config_with, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{config_with, isolated_worker, main_of, DemoFuture};
 use serde::{Deserialize, Serialize};
 
 /// The codes of `charge`'s own errors: `OVER_LIMIT`.
-#[derive(Debug, Clone, PartialEq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, PerennialError, Serialize, Deserialize)]
 pub enum ChargeError {
-    #[horsies(code = "OVER_LIMIT")]
+    #[perennial(code = "OVER_LIMIT")]
     OverLimit { limit_cents: u64 },
 }
 
@@ -30,7 +30,7 @@ const CHARGE_LIMIT_CENTS: u64 = 100_000;
 /// An async task. Stored input: `[2, 3]`.
 pub struct Add;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Add {
     const NAME: &'static str = "add";
     type Input = (i64, i64);
@@ -49,7 +49,7 @@ impl Task for Add {
 /// A blocking task: a `fn` on a thread of its child.
 pub struct WordCount;
 
-#[horsies::task]
+#[perennial::task]
 impl BlockingTask for WordCount {
     const NAME: &'static str = "word_count";
     type Input = String;
@@ -68,7 +68,7 @@ impl BlockingTask for WordCount {
 /// A task that fails with a code of its own and data for the reader.
 pub struct Charge;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Charge {
     const NAME: &'static str = "charge";
     type Input = u64;
@@ -137,10 +137,10 @@ fn demo(app: &Client) -> DemoFuture<'_> {
     })
 }
 
-async fn send<In: horsies::Value, T: horsies::Value, E: HorsiesError>(
+async fn send<In: perennial::Value, T: perennial::Value, E: PerennialError>(
     app: &Client,
-    call: horsies::TaskCall<In, T, E>,
-) -> Result<horsies::TaskRunRef<In, T, E>, String> {
+    call: perennial::TaskCall<In, T, E>,
+) -> Result<perennial::TaskRunRef<In, T, E>, String> {
     match app.send(call).await {
         SendOutcome::Sent(sent) => Ok(sent.run),
         SendOutcome::NotSent(reason) => Err(format!("not sent: {reason:?}")),

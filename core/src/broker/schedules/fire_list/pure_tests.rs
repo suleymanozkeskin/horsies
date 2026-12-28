@@ -290,9 +290,9 @@ fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it
         span: LeafSpan::Forever,
     };
     assert_eq!(
-        leaf.name("horsies_task_runs")
+        leaf.name("perennial_task_runs")
             .expect_err("a class id is positive")
             .to_string(),
-        "a partition of horsies_task_runs has the retention class 0, outside its CHECK"
+        "a partition of perennial_task_runs has the retention class 0, outside its CHECK"
     );
 }

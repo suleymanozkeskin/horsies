@@ -1,4 +1,4 @@
-//! The attribute `#[horsies::task]`: the required attribute of `impl Task` and `impl BlockingTask`.
+//! The attribute `#[perennial::task]`: the required attribute of `impl Task` and `impl BlockingTask`.
 //!
 //! The attribute writes the hidden trait item `TASK_ATTRIBUTE`, so an impl without the attribute does not compile. The
 //! item says whether the body asks for the stop request: `check` names a task that leaves a stop request to a body that
@@ -38,7 +38,7 @@ fn names_task_trait(head: &[TokenTree]) -> bool {
     matches!(trait_name.as_deref(), Some("Task") | Some("BlockingTask"))
 }
 
-/// What the body does with the stop request, as the variant of `horsies::StopRequestUse`. The scan reads the tokens of the
+/// What the body does with the stop request, as the variant of `perennial::StopRequestUse`. The scan reads the tokens of the
 /// body and follows no call into a function: a body that uses its attempt other than as `attempt.method(..)`, or clones it,
 /// gives it to code that the scan does not read.
 fn stop_request_use(items: &[TokenTree]) -> &'static str {
@@ -73,23 +73,29 @@ fn stop_request_use(items: &[TokenTree]) -> &'static str {
     }
 }
 
-/// The expansion of `#[horsies::task]`: the impl with `#[deny(unused_must_use)]` on `run` and the hidden trait item
+/// The expansion of `#[perennial::task]`: the impl with `#[deny(unused_must_use)]` on `run` and the hidden trait item
 /// `TASK_ATTRIBUTE`.
 pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream {
     if !arguments.is_empty() {
-        return compile_error(Span::call_site(), "#[horsies::task] takes no arguments");
+        return compile_error(Span::call_site(), "#[perennial::task] takes no arguments");
     }
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some((TokenTree::Group(body), head)) = tokens.split_last() else {
-        return compile_error(Span::call_site(), "#[horsies::task] goes on an impl block");
+        return compile_error(
+            Span::call_site(),
+            "#[perennial::task] goes on an impl block",
+        );
     };
     if body.delimiter() != Delimiter::Brace {
-        return compile_error(Span::call_site(), "#[horsies::task] goes on an impl block");
+        return compile_error(
+            Span::call_site(),
+            "#[perennial::task] goes on an impl block",
+        );
     }
     if !names_task_trait(head) {
         return compile_error(
             Span::call_site(),
-            "#[horsies::task] goes on `impl Task` or `impl BlockingTask`",
+            "#[perennial::task] goes on `impl Task` or `impl BlockingTask`",
         );
     }
     let items: Vec<TokenTree> = body.stream().into_iter().collect();
@@ -104,8 +110,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         #[doc(hidden)]
         const SITE_COLUMN: u32 = ::core::column!();
         #[doc(hidden)]
-        const TASK_ATTRIBUTE: ::horsies::TaskBodyFacts =
-            ::horsies::TaskBodyFacts::written_by_task_attribute(::horsies::StopRequestUse::#stop_request);
+        const TASK_ATTRIBUTE: ::perennial::TaskBodyFacts =
+            ::perennial::TaskBodyFacts::written_by_task_attribute(::perennial::StopRequestUse::#stop_request);
     ));
     let mut output: TokenStream = head.iter().cloned().collect();
     output.extend([TokenTree::Group(proc_macro2::Group::new(
@@ -155,7 +161,9 @@ mod tests {
             "impl Task for Pay { const NAME: &'static str = \"pay\"; async fn run(attempt: Attempt, value: In) -> Out { } }",
         );
         assert!(
-            text.contains("# [doc (hidden)] const TASK_ATTRIBUTE : :: horsies :: TaskBodyFacts = "),
+            text.contains(
+                "# [doc (hidden)] const TASK_ATTRIBUTE : :: perennial :: TaskBodyFacts = "
+            ),
             "{text}"
         );
     }

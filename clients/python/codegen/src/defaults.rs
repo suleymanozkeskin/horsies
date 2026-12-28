@@ -1,5 +1,5 @@
 //! Render `_catalog/defaults.py`: configuration defaults from `CLIENT_DEFAULTS`
-//! and wire/value bounds published by horsies-core.
+//! and wire/value bounds published by perennial-core.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,21 +10,21 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::check::{
+use perennial_core::check::{
     BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_PROBLEM_LIST_MAXIMUM,
     CHECK_TEXT_MAXIMUM_BYTES, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
 };
-use horsies_core::client::CLIENT_DEFAULTS;
-use horsies_core::host::{
+use perennial_core::client::CLIENT_DEFAULTS;
+use perennial_core::host::{
     BATCH_ITEM_MAXIMUM, GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM, GRAPH_BLUEPRINT_DATA_VERSION,
 };
-use horsies_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
-use horsies_core::operations::wire::WIRE_META_MAXIMUM;
-use horsies_core::testing::wire::TEST_WIRE_META_MAXIMUM;
-use horsies_core::testing::{
+use perennial_core::operations::wire::context::CONTEXT_WIRE_META_MAXIMUM;
+use perennial_core::operations::wire::WIRE_META_MAXIMUM;
+use perennial_core::testing::wire::TEST_WIRE_META_MAXIMUM;
+use perennial_core::testing::{
     DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_ITEMS_MAXIMUM, RUN_UNTIL_IDLE_ITEMS_MINIMUM,
 };
-use horsies_core::values::{
+use perennial_core::values::{
     GIVE_UP_AFTER_MAXIMUM_MICROSECONDS, KEY_TEXT_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
     MAX_VALUE_JSON_DEPTH, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
 };
@@ -165,7 +165,7 @@ pub fn render_defaults_module() -> String {
     let entries = all_entries();
     let mut text = format!("{GENERATED_HEADER}\n");
     text.push_str(
-        "\"\"\"Client configuration defaults and wire bounds from horsies-core.\"\"\"\n\n",
+        "\"\"\"Client configuration defaults and wire bounds from perennial-core.\"\"\"\n\n",
     );
     text.push_str("from __future__ import annotations\n\n");
     text.push_str("from datetime import timedelta\nfrom typing import Final\n\n");

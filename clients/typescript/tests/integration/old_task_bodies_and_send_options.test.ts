@@ -1,11 +1,11 @@
 // Behaviours of the old TypeScript tests (task body ends, retry and attempt facts, the bounds of send options) on the
 // test runtime.
-// Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import {
   Definitions,
   defineError,
@@ -15,13 +15,13 @@ import {
   Retention,
   Retry,
   type StopRequested,
-} from "../../horsies/src/index.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { TestRuntime } from "../../horsies/src/engine/test_runtime.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+} from "../../perennial/src/index.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { TestRuntime } from "../../perennial/src/engine/test_runtime.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 requireDevAddon();
 
@@ -378,7 +378,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test("a retention of 1.5 days is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a retention of 1.5 days is refused as a call (it raises a PerennialDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend6", async (runtime) => {
       const refused = await sendWith(runtime, { retention: Retention.days(1.5) });
 
@@ -386,7 +386,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test("a priority of 1.5 is refused as a call (it raises a HorsiesDefect that the metadata has no integer)", async () => {
+  test("a priority of 1.5 is refused as a call (it raises a PerennialDefect that the metadata has no integer)", async () => {
     await withRuntime("oldsend7", async (runtime) => {
       const refused = await sendWith(runtime, { priority: 1.5 });
 
@@ -410,7 +410,7 @@ describe("the bounds of the options of a send", () => {
     });
   });
 
-  test("a key with a lone surrogate is refused as a call (it raises a HorsiesDefect that the metadata is not JSON)", async () => {
+  test("a key with a lone surrogate is refused as a call (it raises a PerennialDefect that the metadata is not JSON)", async () => {
     await withRuntime("oldsend8", async (runtime) => {
       const refused = (await runtime.app.sendKeyed(Echo, 1 as never, { key: Once("\ud800", { keep: Duration.days(1) }) } as never)) as unknown as { readonly kind: string };
 

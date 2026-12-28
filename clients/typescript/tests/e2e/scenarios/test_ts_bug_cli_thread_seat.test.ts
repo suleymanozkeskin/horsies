@@ -1,8 +1,8 @@
 // Regression test of the TypeScript defect `BUG_TS_CLI_THREAD_SEAT_ENTRY`: a SHARED_THREAD task under the CLI
-// worker entry (`horsies worker <module>`) must run in a worker-thread seat of its child process.
+// worker entry (`perennial worker <module>`) must run in a worker-thread seat of its child process.
 //
 // Before the fix, the seat pool started the seat thread from `process.argv[1]`, which under the CLI entry is
-// `horsies/src/tools/bin.ts` without the `worker <module>` arguments: the thread printed usage and exited, and the task
+// `perennial/src/tools/bin.ts` without the `worker <module>` arguments: the thread printed usage and exited, and the task
 // stayed waiting. The seat thread now loads the user module and app from `workerData` (`MODULE_APP`); the serve
 // entries pass their program script (`PROGRAM_SCRIPT`).
 
@@ -16,15 +16,15 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   defineTask,
   h,
   implement,
   ok,
   type TaskDefinition,
-} from "../../../horsies/src/index.ts";
-import { BIN_PATH, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../../support/cli_worker.ts";
+} from "../../../perennial/src/index.ts";
+import { BIN_PATH, PERENNIAL_INDEX_URL, spawnWorker, untilLive } from "../../support/cli_worker.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 const TASK_NAME = "ts_bug_cli_thread_probe";
@@ -49,7 +49,7 @@ const CLIENT_DEFINITIONS = Definitions({
 /** A user module with one SHARED_THREAD task and a worker profile with one shared thread seat. */
 function probeModuleSource(): string {
   return [
-    `import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const probe = defineTask({`,
     `  name: ${JSON.stringify(TASK_NAME)},`,
     `  input: h.int(),`,
@@ -60,8 +60,8 @@ function probeModuleSource(): string {
     `});`,
     `const implementations = [implement(probe, async (_attempt, value) => ok(value + 1))];`,
     `export const definitions = Definitions({ tasks: implementations });`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-bug-cli-thread-probe",`,
     `    sharedThread: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) },`,
@@ -80,7 +80,7 @@ function nodeRuntime(): string {
 }
 
 async function runProbe(runtimePath: string, label: string): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-thread-seat-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-cli-thread-seat-"));
 
   try {
     await withTempDatabase("ts_bug_cli_thread_seat", async (url) => {
@@ -89,7 +89,7 @@ async function runProbe(runtimePath: string, label: string): Promise<void> {
       writeFileSync(modulePath, probeModuleSource(), "utf8");
 
       const worker = spawnWorker([BIN_PATH, "worker", modulePath], url, {}, runtimePath);
-      const created = Horsies.create(CLIENT_DEFINITIONS, { database: { url } });
+      const created = Perennial.create(CLIENT_DEFINITIONS, { database: { url } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

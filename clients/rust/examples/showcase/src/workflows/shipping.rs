@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use horsies::Task;
-use horsies::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
+use perennial::Task;
+use perennial::{AllOf, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, RunDeadline};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::TrackingSeed;
@@ -23,7 +23,7 @@ pub struct ShippingParams {
 /// The shipping workflow. Its output is the tracking code.
 pub struct Shipping;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Shipping {
     const NAME: &'static str = "shipping";
     const VERSION: u16 = 1;

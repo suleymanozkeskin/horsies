@@ -17,8 +17,8 @@ import {
   type TaskDefinition,
   type TaskImplementation,
   type WorkflowImplementation,
-} from "../../../../horsies/src/index.ts";
-import type { NodeOutcome } from "../../../../horsies/src/sets.ts";
+} from "../../../../perennial/src/index.ts";
+import type { NodeOutcome } from "../../../../perennial/src/sets.ts";
 
 import * as ledger from "../ledger.ts";
 import {

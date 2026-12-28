@@ -1,4 +1,4 @@
-"""The preload process of a Linux worker (`horsies.core.worker.preload_main`): its command line, the states from which it
+"""The preload process of a Linux worker (`perennial.core.worker.preload_main`): its command line, the states from which it
 refuses to fork, and the children that it forks.
 
 The program runs as a real process and this test process is its worker: it holds the subreaper flag, so each child gets
@@ -24,11 +24,11 @@ from typing import IO, Final
 
 import pytest
 
-import horsies._core as _core
-from horsies.core.settings import APP_LOCATOR_VARIABLE
-from horsies.core.worker import preload_main
-from horsies.core.worker.arguments import BadArguments
-from horsies.core.worker.preload_main import LocatorEntry, PreloadArguments, PreloadMode, ProgramEntry
+import perennial._core as _core
+from perennial.core.settings import APP_LOCATOR_VARIABLE
+from perennial.core.worker import preload_main
+from perennial.core.worker.arguments import BadArguments
+from perennial.core.worker.preload_main import LocatorEntry, PreloadArguments, PreloadMode, ProgramEntry
 
 linux_only = pytest.mark.skipif(sys.platform != 'linux', reason='the preload process reads /proc and needs a subreaper')
 
@@ -40,7 +40,7 @@ _PY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 # The worker sends its init frame first. The core alone writes that frame, so the program takes it as read here.
 _PROGRAM: Final = """
 import sys
-from horsies.core.worker import preload_main
+from perennial.core.worker import preload_main
 preload_main._read_init_frame = lambda sock: preload_main.InitRead()
 preload_main.main(sys.argv[1:])
 """
@@ -58,7 +58,7 @@ time.sleep = refused
 
 # A first step of the forked child that fails, before the child runs its program.
 _PROGRAM_WHOSE_CHILD_CANNOT_START: Final = """
-from horsies.core.worker import preload_main
+from perennial.core.worker import preload_main
 def fails(worker_pid):
     raise OSError('the first step of the child failed')
 preload_main._bind_to_worker = fails
@@ -80,7 +80,7 @@ facts = {{
     'pid': os.getpid(), 'parent': os.getppid(), 'session': os.getsid(0), 'frozen': gc.get_freeze_count(),
     'death_signal': death_signal.value, 'ignores_sigint': signal.getsignal(signal.SIGINT) == signal.SIG_IGN,
     'sockets': [fd for fd in sockets if fd > 2], 'argv': sys.argv, 'locator': os.environ.get({variable!r}),
-    'threads': len(os.listdir('/proc/self/task')), 'core': sys.modules['horsies._core'].core_state(),
+    'threads': len(os.listdir('/proc/self/task')), 'core': sys.modules['perennial._core'].core_state(),
 }}
 folder = pathlib.Path(sys.argv[1])
 part = folder / (str(os.getpid()) + '.part')

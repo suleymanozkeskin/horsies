@@ -200,7 +200,7 @@ pub enum SeenToken {
     PublishCount(i32),
 }
 
-/// How a task run ended (`horsies_task_run_ends.outcome`).
+/// How a task run ended (`perennial_task_run_ends.outcome`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskEndOutcome {
     Completed,
@@ -659,22 +659,22 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
                 ps.kind AS published_kind, \
                 coalesce(o.envelope, sg.payload) AS published_value \
-         FROM horsies.{runs} w \
-         LEFT JOIN horsies.{published} pv \
+         FROM perennial.{runs} w \
+         LEFT JOIN perennial.{published} pv \
            ON pv.workflow_run_id = w.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
-         LEFT JOIN horsies.{steps} ps \
+         LEFT JOIN perennial.{steps} ps \
            ON ps.workflow_run_id = w.id AND ps.step_seq = pv.step_seq AND ps.retention_class_id = $2 \
-         LEFT JOIN horsies.{outcomes} o \
+         LEFT JOIN perennial.{outcomes} o \
            ON o.workflow_run_id = w.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN horsies.{signals} sg \
+         LEFT JOIN perennial.{signals} sg \
            ON sg.workflow_run_id = w.id AND sg.signal_seq = o.signal_seq AND sg.retention_class_id = $2 \
          WHERE w.id = $1 AND w.retention_class_id = $2",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_runs", &leaves.run),
-            ("horsies_workflow_run_steps", &leaves.steps),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
-            ("horsies_workflow_run_signals", &leaves.signals),
-            ("horsies_workflow_run_published_values", &leaves.published),
+            ("perennial_workflow_runs", &leaves.run),
+            ("perennial_workflow_run_steps", &leaves.steps),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_signals", &leaves.signals),
+            ("perennial_workflow_run_published_values", &leaves.published),
         ]),
         runs = leaves.run,
         published = leaves.published,
@@ -902,14 +902,14 @@ impl EntryHold {
 
 static HOLD_ENTRIES_AGAINST_THE_END: TypedStatement = TypedStatement::new(
     "change_waiters_hold_entries_against_the_end",
-    "SELECT q.task_run_id FROM horsies.horsies_attempt_queue q \
+    "SELECT q.task_run_id FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) ORDER BY q.task_run_id FOR KEY SHARE OF q",
     &[ParameterType::UuidArray],
 );
 
 static HOLD_ENTRIES_AGAINST_THE_END_AND_A_PUBLISH: TypedStatement = TypedStatement::new(
     "change_waiters_hold_entries_against_the_end_and_a_publish",
-    "SELECT q.task_run_id FROM horsies.horsies_attempt_queue q \
+    "SELECT q.task_run_id FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) ORDER BY q.task_run_id FOR SHARE OF q",
     &[ParameterType::UuidArray],
 );
@@ -969,21 +969,21 @@ const TASK_FACT: &str = "change_waiters_read_task_fact";
 fn task_fact_sql(leaves: &TaskRunLeaves, hold: EntryHold) -> String {
     format!(
         "WITH entry AS ( \
-             SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 {hold} \
+             SELECT task_run_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 {hold} \
          ) \
          SELECT r.invocation, r.workflow_run_id, r.rerun_root_task_run_id, r.step_seq, \
                 EXISTS (SELECT 1 FROM entry) AS held, \
                 EXISTS ( \
-                    SELECT 1 FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1 \
+                    SELECT 1 FROM perennial.perennial_attempt_queue q WHERE q.task_run_id = $1 \
                 ) AS seen, \
                 e.origin, e.outcome, e.ended_at, e.ended_by, c.code AS error_code, \
                 CASE WHEN $3 = 0 THEN e.result END AS result, \
                 pv.publish_count, pv.value \
-         FROM horsies.{runs} r \
-         LEFT JOIN horsies.{ends} e \
+         FROM perennial.{runs} r \
+         LEFT JOIN perennial.{ends} e \
            ON e.task_run_id = r.id AND e.retention_class_id = $2 \
-         LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-         LEFT JOIN horsies.{published} pv \
+         LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
+         LEFT JOIN perennial.{published} pv \
            ON pv.task_run_id = r.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
          WHERE r.id = $1 AND r.retention_class_id = $2",
         hold = hold.sql(),
@@ -1126,9 +1126,9 @@ async fn task_run_leaves_in(
     };
     let leaf = |table: &str| retention_leaf_name(table, location.task_run_id, class_id, meta);
     let leaves = TaskRunLeaves {
-        runs: leaf("horsies_task_runs")?,
-        ends: leaf("horsies_task_run_ends")?,
-        published: leaf("horsies_task_run_published_values")?,
+        runs: leaf("perennial_task_runs")?,
+        ends: leaf("perennial_task_run_ends")?,
+        published: leaf("perennial_task_run_published_values")?,
         meta,
     };
     match hold_leaf_in(tx, log, &leaves.runs, deadline).await? {
@@ -1373,7 +1373,7 @@ async fn read_task_published_in(
     deadline: WorkDeadline,
 ) -> Result<Option<TaskPublishedValue>, BrokerError> {
     let sql = format!(
-        "SELECT publish_count, value FROM horsies.{} \
+        "SELECT publish_count, value FROM perennial.{} \
          WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
         leaves.published
     );
@@ -1470,7 +1470,7 @@ pub(crate) struct ChangeWaiterRegistration {
 /// registration.
 static REGISTER_WAITERS: TypedStatement = TypedStatement::new(
     "change_waiters_register",
-    "INSERT INTO horsies.horsies_run_change_waiters ( \
+    "INSERT INTO perennial.perennial_run_change_waiters ( \
          target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
          seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
      ) \
@@ -1561,7 +1561,7 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
 
 /// Whether `registration` gets a waiter row. A state of which the member has
 /// seen nothing gets none: the first read of the run answers the member (CHECK
-/// `horsies_run_change_waiters_fact_shape`: a state token is 1 or more). Pure.
+/// `perennial_run_change_waiters_fact_shape`: a state token is 1 or more). Pure.
 fn has_a_waiter_row(registration: &ChangeWaiterRegistration) -> bool {
     match (registration.watched, registration.token) {
         (
@@ -1674,7 +1674,7 @@ pub(crate) async fn register_change_waiters_in_tx(
 
 static DELETE_WAITER_ROWS_OF_STEP: TypedStatement = TypedStatement::new(
     "change_waiters_delete_of_step",
-    "DELETE FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1 AND waiter_step_seq = $2",
+    "DELETE FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1 AND waiter_step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
@@ -1703,7 +1703,7 @@ pub(crate) async fn delete_waiter_rows_of_step_in_tx(
 /// holds is passed over: that pass delivers it.
 static TAKE_OLDEST_NOTICES: TypedStatement = TypedStatement::new(
     "change_waiters_take_oldest_notices",
-    "SELECT target_id, fact_kind, value_name_id FROM horsies.horsies_run_change_notices \
+    "SELECT target_id, fact_kind, value_name_id FROM perennial.perennial_run_change_notices \
      ORDER BY noticed_at, target_id LIMIT $1 FOR UPDATE SKIP LOCKED",
     &[ParameterType::Int8],
 );
@@ -1716,7 +1716,7 @@ static WAITERS_OF_NOTICES: TypedStatement = TypedStatement::new(
      FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) WITH ORDINALITY \
           AS n(target_id, fact_kind, value_name_id, notice_order) \
      CROSS JOIN LATERAL ( \
-         SELECT c.waiter_run_id FROM horsies.horsies_run_change_waiters c \
+         SELECT c.waiter_run_id FROM perennial.perennial_run_change_waiters c \
          WHERE c.target_id = n.target_id AND c.fact_kind = n.fact_kind \
            AND c.value_name_id = n.value_name_id \
          ORDER BY c.waiter_run_id LIMIT $4 \
@@ -1762,7 +1762,7 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
     "change_waiters_deliver",
     concat!(
         "WITH delivered AS ( \
-         DELETE FROM horsies.horsies_run_change_waiters w \
+         DELETE FROM perennial.perennial_run_change_waiters w \
          USING unnest($1::uuid[], $2::smallint[], $3::integer[], $4::uuid[]) \
                AS t(target_id, fact_kind, value_name_id, waiter_run_id) \
          WHERE ",
@@ -1772,11 +1772,11 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
          RETURNING w.target_id, w.fact_kind, w.waiter_run_id, w.waiter_retention_class_id \
      ), \
      items AS ( \
-         INSERT INTO horsies.horsies_workflow_run_inbox ( \
+         INSERT INTO perennial.perennial_workflow_run_inbox ( \
              workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
              kind, outcome_kind, command, fact_kind, ending_task_policy \
          ) \
-         SELECT d.waiter_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), d.target_id, \
+         SELECT d.waiter_run_id, nextval('perennial.perennial_workflow_run_inbox_seq'), d.target_id, \
                 NULL, NULL, 5::smallint, NULL, NULL, d.fact_kind, NULL \
          FROM delivered d \
      ) \
@@ -1798,13 +1798,13 @@ static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
 static DELETE_SPENT_NOTICES: TypedStatement = TypedStatement::new(
     "change_waiters_delete_spent_notices",
     concat!(
-        "DELETE FROM horsies.horsies_run_change_notices n \
+        "DELETE FROM perennial.perennial_run_change_notices n \
      USING unnest($1::uuid[], $2::smallint[], $3::integer[]) \
            AS t(target_id, fact_kind, value_name_id) \
      WHERE ",
         has_the_fact_of!("n", "t"),
         " \
-       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
+       AND NOT EXISTS (SELECT 1 FROM perennial.perennial_run_change_waiters w \
                        WHERE ",
         has_the_fact_of!("w", "n"),
         ") \
@@ -1825,14 +1825,14 @@ static DELETE_SPENT_NOTICES: TypedStatement = TypedStatement::new(
 /// its own notice.
 static KEEP_NOTICES_OF_NEW_WAITERS: TypedStatement = TypedStatement::new(
     "change_waiters_keep_notices_of_new_waiters",
-    "INSERT INTO horsies.horsies_run_change_notices ( \
+    "INSERT INTO perennial.perennial_run_change_notices ( \
          target_id, noticed_at, value_name_id, target_kind, fact_kind \
      ) \
-     SELECT t.target_id, horsies.horsies_now(), t.value_name_id, w.target_kind, t.fact_kind \
+     SELECT t.target_id, perennial.perennial_now(), t.value_name_id, w.target_kind, t.fact_kind \
      FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) \
           AS t(target_id, fact_kind, value_name_id) \
      CROSS JOIN LATERAL ( \
-         SELECT c.target_kind FROM horsies.horsies_run_change_waiters c \
+         SELECT c.target_kind FROM perennial.perennial_run_change_waiters c \
          WHERE c.target_id = t.target_id AND c.fact_kind = t.fact_kind \
            AND c.value_name_id = t.value_name_id \
          LIMIT 1 \
@@ -2282,7 +2282,10 @@ mod linear_batch_tests {
     async fn the_statements_of_a_batch_of_waiters_are_linear() {
         assert_linear_in_the_batch(
             "",
-            &["horsies_run_change_waiters", "horsies_run_change_notices"],
+            &[
+                "perennial_run_change_waiters",
+                "perennial_run_change_notices",
+            ],
             &[
                 BatchStatement {
                     name: REGISTER_WAITERS.name(),

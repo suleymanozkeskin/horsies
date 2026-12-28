@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../horsies/src/engine/app.ts";
-import { defineError } from "../../horsies/src/engine/definitions.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
+import { makeDeclaredError, makeOutcome, OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "../../perennial/src/engine/app.ts";
+import { defineError } from "../../perennial/src/engine/definitions.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
 
 describe("the answer for the end of a task body", () => {
   it("a value that fits is OK with its bytes", () => {

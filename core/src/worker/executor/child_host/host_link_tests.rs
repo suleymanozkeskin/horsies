@@ -25,7 +25,7 @@ pub(super) fn init_bytes(kind: &str) -> Vec<u8> {
         concat!(
             r#"{{"kind":"init","protocol":{protocol},"program":{{"kind":"host"}},"log_level":"info","#,
             r#""database":null,"#,
-            r#""process_name":"horsies-child","child_kind":{kind},"#,
+            r#""process_name":"perennial-child","child_kind":{kind},"#,
             r#""start_hook":{{"kind":"no_start_hook"}},"stored_value_limit_bytes":1048576,"#,
             r#""sends_and_starts":"allowed","#,
             r#""notice_forwarding":"not_forwarded","ended_spans":{{"kind":"no_spans"}},"served_app":{{"kind":"no_client"}}}}"#,

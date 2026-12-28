@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, AnyOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, EndHook, EndRequest,
-    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome,
-    NodeOutcomeValue, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
+    Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue,
+    PerennialError, PublishedValue, QuorumOf, Retention, RunDeadline, RunEndHookInput, RunStop,
     Signal, StepError, Task, TaskSpec, WorkflowContext, outcomes_of, wait_first,
 };
 use serde::{Deserialize, Serialize};
@@ -17,15 +17,15 @@ use crate::markers;
 pub const WF_STAGE: PublishedValue<String> = PublishedValue::new("stage");
 pub const WF_APPROVAL: Signal<ApprovalMsg, ApprovalReply> = Signal::new("approval", 8);
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum WfCode {
-    #[horsies(code = "DELIBERATE_FAIL")]
+    #[perennial(code = "DELIBERATE_FAIL")]
     DeliberateFail { detail: String },
-    #[horsies(code = "UPSTREAM_NOT_OK")]
+    #[perennial(code = "UPSTREAM_NOT_OK")]
     UpstreamNotOk { detail: String },
-    #[horsies(code = "REJECTED")]
+    #[perennial(code = "REJECTED")]
     Rejected { reason: String },
-    #[horsies(code = "TRANSIENT")]
+    #[perennial(code = "TRANSIENT")]
     Transient { detail: String },
 }
 
@@ -102,7 +102,7 @@ pub struct MarkInput {
 }
 
 pub struct StepTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for StepTask {
     const NAME: &'static str = "e2e_wf_step";
     type Input = StepInput;
@@ -120,7 +120,7 @@ impl Task for StepTask {
 }
 
 pub struct SlowStepTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for SlowStepTask {
     const NAME: &'static str = "e2e_wf_slow_step";
     type Input = SlowStepInput;
@@ -139,7 +139,7 @@ impl Task for SlowStepTask {
 }
 
 pub struct ProduceIntTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for ProduceIntTask {
     const NAME: &'static str = "e2e_wf_produce_int";
     type Input = MaybeFailInput;
@@ -163,7 +163,7 @@ impl Task for ProduceIntTask {
 }
 
 pub struct DoubleNodeTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for DoubleNodeTask {
     const NAME: &'static str = "e2e_wf_double";
     type Input = DoubleNodeInput;
@@ -190,7 +190,7 @@ impl Task for DoubleNodeTask {
 }
 
 pub struct SumTwoTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for SumTwoTask {
     const NAME: &'static str = "e2e_wf_sum_two";
     type Input = SumTwoInput;
@@ -232,7 +232,7 @@ impl Task for SumTwoTask {
 }
 
 pub struct FanInSummaryTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for FanInSummaryTask {
     const NAME: &'static str = "e2e_wf_fan_in_summary";
     type Input = FanInSummaryInput;
@@ -268,7 +268,7 @@ impl Task for FanInSummaryTask {
 }
 
 pub struct ProduceDictTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for ProduceDictTask {
     const NAME: &'static str = "e2e_wf_produce_dict";
     type Input = ();
@@ -288,7 +288,7 @@ impl Task for ProduceDictTask {
 }
 
 pub struct ReceiveDictTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for ReceiveDictTask {
     const NAME: &'static str = "e2e_wf_receive_dict";
     type Input = ReceiveDictInput;
@@ -311,7 +311,7 @@ impl Task for ReceiveDictTask {
 }
 
 pub struct MarkTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for MarkTask {
     const NAME: &'static str = "e2e_wf_mark";
     type Input = MarkInput;
@@ -330,7 +330,7 @@ impl Task for MarkTask {
 }
 
 pub struct RecordHookTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for RecordHookTask {
     const NAME: &'static str = "e2e_wf_record_hook";
     type Input = RunEndHookInput<DurableApprovalInput, String, WfCode>;
@@ -355,7 +355,7 @@ impl Task for RecordHookTask {
 
 /// Linear + diamond graph: produce(base) -> left(double), right(double) -> sum.
 pub struct DiamondGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DiamondGraph {
     const NAME: &'static str = "e2e_diamond_graph";
     const VERSION: u16 = 1;
@@ -409,7 +409,7 @@ pub struct FanOutInput {
 
 /// Fan-out with QuorumOf + FanInSummary reading all ended outcomes.
 pub struct FanOutQuorumGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for FanOutQuorumGraph {
     const NAME: &'static str = "e2e_fanout_quorum_graph";
     const VERSION: u16 = 1;
@@ -454,7 +454,7 @@ impl Graph for FanOutQuorumGraph {
 
 /// Dict dataflow graph: ProduceDict -> ReceiveDict.
 pub struct DictDataflowGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for DictDataflowGraph {
     const NAME: &'static str = "e2e_dict_dataflow_graph";
     const VERSION: u16 = 1;
@@ -480,7 +480,7 @@ impl Graph for DictDataflowGraph {
 
 /// AnyOf join graph: two branches, proceeds when either succeeds.
 pub struct AnyOfGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for AnyOfGraph {
     const NAME: &'static str = "e2e_anyof_graph";
     const VERSION: u16 = 1;
@@ -530,7 +530,7 @@ pub struct DurableApprovalInput {
 /// Durable function: runs a step, publishes stage, waits for approval signal
 /// with reply, then completes or fails, with an end hook.
 pub struct DurableApprovalWf;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for DurableApprovalWf {
     const NAME: &'static str = "e2e_durable_approval";
     const VERSION: u16 = 1;
@@ -589,7 +589,7 @@ impl DurableFunction for DurableApprovalWf {
 
 /// Linear graph: a -> b -> c, each node doubles the value of the node before it.
 pub struct LinearGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for LinearGraph {
     const NAME: &'static str = "e2e_linear_graph";
     const VERSION: u16 = 1;
@@ -629,7 +629,7 @@ impl Graph for LinearGraph {
 
 /// Fan-out whose aggregator waits for every branch to complete: one failed branch skips it.
 pub struct FanOutAllGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for FanOutAllGraph {
     const NAME: &'static str = "e2e_fanout_all_graph";
     const VERSION: u16 = 1;

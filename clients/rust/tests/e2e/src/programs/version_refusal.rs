@@ -6,7 +6,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, Execution, MatchKeyRequired, NoError, RunStop, Signal, Task, TaskSpec,
     Worker, WorkflowContext,
@@ -34,7 +34,7 @@ pub struct MoveIn {
 }
 
 pub struct FirstStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for FirstStep {
     const NAME: &'static str = "obs01_first";
     type Input = MoveIn;
@@ -51,7 +51,7 @@ impl Task for FirstStep {
 }
 
 pub struct OtherStep;
-#[horsies::task]
+#[perennial::task]
 impl Task for OtherStep {
     const NAME: &'static str = "obs01_other";
     type Input = MoveIn;
@@ -84,7 +84,7 @@ async fn after_first_step(
 }
 
 pub struct VersionOne;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for VersionOne {
     const NAME: &'static str = "obs01_refused_move";
     const VERSION: u16 = 1;
@@ -107,7 +107,7 @@ impl DurableFunction for VersionOne {
 }
 
 pub struct VersionTwo;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for VersionTwo {
     const NAME: &'static str = "obs01_refused_move";
     const VERSION: u16 = 2;

@@ -2,7 +2,7 @@
 //!
 //! A task of the app runs its own body (from the [`AppCode`] of the app)
 //! unless a test replaced it with [`StandIns`]. A stand-in is a fake of an
-//! outside call, never of horsies: the runtime claims, begins and ends every
+//! outside call, never of perennial: the runtime claims, begins and ends every
 //! attempt through the production engine, and only the body between the begin
 //! and the end is the test's own.
 //!

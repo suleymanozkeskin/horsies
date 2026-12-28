@@ -14,9 +14,9 @@ from typing import Final
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, when_range_open
@@ -71,20 +71,20 @@ def expected_end(name: str, mode: Mode) -> str:
 
 
 async def run_names(
-    app: horsies.AsyncHorsies, prog: Program, names: tuple[str, ...], *, bound: timedelta
-) -> tuple[horsies.AnyDurableRunRef, horsies.sets.DurableWaitOutcome[object, object]]:
+    app: perennial.AsyncPerennial, prog: Program, names: tuple[str, ...], *, bound: timedelta
+) -> tuple[perennial.AnyDurableRunRef, perennial.sets.DurableWaitOutcome[object, object]]:
     started = await when_range_open(lambda: app.start(prog.failure_catalogue, CatalogueIn(names=names)))
     # guarantee: B07
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     end = await wait_for_end(app, started.run, bound=bound)
     return started.run, end
 
 
 async def check_steps(
-    app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyWorkflowRunRef, names: tuple[str, ...], mode: Mode
+    app: perennial.AsyncPerennial, prog: Program, run: perennial.AnyWorkflowRunRef, names: tuple[str, ...], mode: Mode
 ) -> dict[tuple[str, str], int]:
     """The attempts and the step reads of each step of `run`; gives the body starts that the steps make."""
-    task_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK]
+    task_numbers = [s.number for s in await inv.steps(app, run) if s.kind is perennial.StepKind.TASK]
     # guarantee: RR2
     assert len(task_numbers) == len(names), task_numbers
     starts: dict[tuple[str, str], int] = {}
@@ -94,25 +94,25 @@ async def check_steps(
         # guarantee: E5
         assert len(attempts) == EXPECTED_ATTEMPTS[name], f'{name}: {len(attempts)} attempts: {attempts}'
         # guarantee: E6
-        assert all(isinstance(a, horsies.AttemptEnded) for a in attempts), (name, attempts)
+        assert all(isinstance(a, perennial.AttemptEnded) for a in attempts), (name, attempts)
         end_code = expected_end(name, mode)
         for attempt in attempts:
             # guarantee: K1
-            assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
+            assert isinstance(attempt, perennial.AttemptEnded), (name, attempt)
             if name in ('exhausts', 'blocked_by_deadline'):
                 # guarantee: T04p
-                assert isinstance(attempt.end, horsies.AttemptFailed), (name, attempt)
+                assert isinstance(attempt.end, perennial.AttemptFailed), (name, attempt)
                 # guarantee: D35p
                 assert attempt.end.error.code == f'DUR06_{end_code}', (name, attempt)
             else:
                 # guarantee: C13
-                assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
+                assert isinstance(attempt.end, perennial.AttemptEndedByEngine), (name, attempt)
                 # guarantee: R1
                 # guarantee: R16
                 assert attempt.end.code == end_code, (name, attempt)
         starts[(name, 'step')] = EXPECTED_ATTEMPTS[name]
         found = await app.step(run, number, prog.tasks[name])
-        assert isinstance(found, horsies.Found) and isinstance(found.value.facts, horsies.StepEnded), (name, found)
+        assert isinstance(found, perennial.Found) and isinstance(found.value.facts, perennial.StepEnded), (name, found)
         assert describe(found.value.outcome) == expected_end(name, mode), (name, found.value.outcome)
     return starts
 
@@ -129,10 +129,10 @@ async def test_dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body
         await live_worker_id(app, worker.pid)
         run, end = await run_names(app, prog, WORKING_STEPS, bound=STEP_BOUND * 2)
         expected = Catalogue(ends=tuple(expected_end(name, mode) for name in WORKING_STEPS))
-        assert end == horsies.Completed(expected), f'{end}: {await describe_run(app, run)}'
+        assert end == perennial.Completed(expected), f'{end}: {await describe_run(app, run)}'
 
         # outcome_everywhere: wait, state, history end event, a fresh app.
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
 
         # bodies_bounded and history_matches_effects: the attempts of each step run and its step read equal the
@@ -140,7 +140,7 @@ async def test_dur_06_every_built_in_end_of_a_step_body_reaches_the_durable_body
         starts = await check_steps(app, prog, run, WORKING_STEPS, mode)
         inv.check_effects_once(scenario.url, {})
         inv.check_body_starts(scenario.url, starts)
-        await inv.check_origin(app, run, horsies.SentByCaller())
+        await inv.check_origin(app, run, perennial.SentByCaller())
         await inv.check_no_stuck_run(app)
 
 
@@ -155,21 +155,21 @@ async def test_dur_06_type_failures_of_a_return_value_reach_the_durable_body_typ
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         problems: list[str] = []
-        too_large_run: horsies.AnyDurableRunRef | None = None
+        too_large_run: perennial.AnyDurableRunRef | None = None
         for name in TYPE_STEPS:
             try:
                 run, end = await run_names(app, prog, (name,), bound=STEP_BOUND)
             except AssertionError as failure:
                 problems.append(f'{name}: {str(failure)[:400]}')
                 continue
-            if end != horsies.Completed(Catalogue(ends=(expected_end(name, mode),))):
+            if end != perennial.Completed(Catalogue(ends=(expected_end(name, mode),))):
                 problems.append(f'{name}: {end}: {await describe_run(app, run)}')
             if name == 'too_large':
                 too_large_run = run
         assert problems == [], problems
         assert too_large_run is not None
         # too_large has a retry policy, and no policy can name RESULT_TOO_LARGE, so the worker never retries it:
-        # exactly one attempt ends AttemptEndedByHorsies with RESULT_TOO_LARGE and one body start is recorded.
+        # exactly one attempt ends AttemptEndedByEngine with RESULT_TOO_LARGE and one body start is recorded.
         too_large_starts = await check_steps(app, prog, too_large_run, ('too_large',), mode)
         # guarantee: T04p
         assert too_large_starts == {('too_large', 'step'): 1}, too_large_starts
@@ -185,18 +185,18 @@ async def test_dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_an
 ) -> None:
     monkeypatch.setenv('DATABASE_URL', scenario.url)
     prog = program(mode)
-    created = await horsies.TestRuntime.create(prog.definitions, url=scenario.url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(prog.definitions, url=scenario.url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         app = rt.app
         started = await app.start(prog.failure_catalogue, CatalogueIn(names=('drops_maybe',)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
-        rt.lose_reply_until_give_up(horsies.CallName.SEND)
+        rt.lose_reply_until_give_up(perennial.CallName.SEND)
         idle = await rt.run_until_idle(max_items=500)
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         end = await app.wait(run, max_wait=timedelta(seconds=5))
         # guarantee: B07
-        assert end == horsies.Completed(Catalogue(ends=('UNHANDLED_MAYBE_OUTCOME',))), end
+        assert end == perennial.Completed(Catalogue(ends=('UNHANDLED_MAYBE_OUTCOME',))), end
         await check_steps(app, prog, run, ('drops_maybe',), mode)
         await inv.check_no_stuck_run(app)

@@ -2,8 +2,8 @@
 //
 // Worker children run `--import child_launcher.ts` before `bench.ts`, and `child_launcher.ts`
 // loads the addon before `bench.ts` starts. Preloading keeps the dev addon from
-// `HORSIES_NATIVE_ADDON_PATH` as the first load of every process (parent, children, and sender).
+// `PERENNIAL_NATIVE_ADDON_PATH` as the first load of every process (parent, children, and sender).
 
-import { requireDevAddon } from "../../../clients/typescript/horsies/src/native/dev-addon.ts";
+import { requireDevAddon } from "../../../clients/typescript/perennial/src/native/dev-addon.ts";
 
 requireDevAddon();

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Err,
@@ -33,11 +33,11 @@ RENTAL_QUEUE = Queue("car_rental_deposits", priority=40)
 RENTAL_CANCEL_GRACE = timedelta(seconds=20)
 
 
-class CardProcessorDownError(horsies.Error, code="CARD_PROCESSOR_DOWN"):
+class CardProcessorDownError(perennial.Error, code="CARD_PROCESSOR_DOWN"):
     detail: str
 
 
-class CardDeclinedError(horsies.Error, code="CARD_DECLINED"):
+class CardDeclinedError(perennial.Error, code="CARD_DECLINED"):
     reason: str
 
 
@@ -52,7 +52,7 @@ CARD_RETRY = Retry.exponential(
 )
 
 
-@horsies.task(
+@perennial.task(
     "place_deposit_hold",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -81,7 +81,7 @@ async def place_deposit_hold(
             return Err(CardDeclinedError(reason=reason))
 
 
-@horsies.task(
+@perennial.task(
     "release_deposit_hold",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -106,7 +106,7 @@ async def release_deposit_hold(
             return Err(CardProcessorDownError(detail=detail))
 
 
-@horsies.task(
+@perennial.task(
     "charge_late_fee",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),
@@ -134,7 +134,7 @@ async def charge_late_fee(
             return Err(CardDeclinedError(reason=reason))
 
 
-@horsies.task(
+@perennial.task(
     "charge_full_value",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=30),

@@ -1,15 +1,15 @@
 //! One E2E worker test harness: a fresh PostgreSQL database, a v0.9 producer
 //! [`Client`], a marker directory, and spawned worker/scheduler processes of
-//! `horsies-test-worker` (running `Client::serve()` + core child processes).
+//! `perennial-test-worker` (running `Client::serve()` + core child processes).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use std::fmt::Debug;
 
-use horsies::HorsiesError;
+use perennial::PerennialError;
 
-use horsies::{
+use perennial::{
     BatchSendOutcome, BatchSent, BlockingTask, Client, CommandOutcome, EndJoinNotMet,
     KeyedSendOutcome, KeyedStartOutcome, NoError, NotCompleted, PageRequest, Rerun, RerunOutcome,
     RunRef, ScheduleFireOutcome, SendOutcome, Sent, SignalOutcome, Signaled, StartOutcome, Started,
@@ -20,9 +20,9 @@ use horsies::{
         TaskRunEndReason,
     },
 };
-use horsies_test_support::database::{TestDatabase, Topology};
-use horsies_test_support::poll;
-use horsies_test_support::process::TestProcess;
+use perennial_test_support::database::{TestDatabase, Topology};
+use perennial_test_support::poll;
+use perennial_test_support::process::TestProcess;
 
 use crate::instance::{Connection, INSTANCE_ENV, Instance, Profile, ReadyClass};
 use crate::markers::{MARKER_DIR_ENV, MarkerDir};
@@ -88,7 +88,7 @@ impl Suite {
         &self.connection
     }
 
-    pub async fn client(&self) -> horsies_test_support::tokio_postgres::Client {
+    pub async fn client(&self) -> perennial_test_support::tokio_postgres::Client {
         self.db.connect().await
     }
 
@@ -194,7 +194,7 @@ impl Suite {
         .await;
     }
 
-    /// Start a scheduler process and wait until `horsies.horsies_schedule_state` has rows.
+    /// Start a scheduler process and wait until `perennial.perennial_schedule_state` has rows.
     pub async fn scheduler(&self) -> TestProcess {
         let mut scheduler = self.spawn("scheduler", &["scheduler"]);
         let client = self.client().await;
@@ -203,7 +203,10 @@ impl Suite {
                 SCHEDULER_READY_LIMIT,
                 "scheduler writes its schedule state",
                 async || match client
-                    .query_one("SELECT count(*) FROM horsies.horsies_schedule_state", &[])
+                    .query_one(
+                        "SELECT count(*) FROM perennial.perennial_schedule_state",
+                        &[],
+                    )
                     .await
                 {
                     Ok(row) => row.get::<_, i64>(0) > 0,
@@ -350,7 +353,7 @@ where
     }
 }
 
-/// The system failure code of a task run that horsies ended with a failure of its own.
+/// The system failure code of a task run that Perennial ended with a failure of its own.
 pub fn system_failure<E: Debug>(error: &WaitError<E, TaskRunEndReason>) -> TaskRunEndFailure {
     match error {
         WaitError::NotCompleted(NotCompleted {
@@ -423,7 +426,7 @@ impl<R: Debug, N: Debug, M: Debug> Must for SignalOutcome<R, N, M> {
 }
 
 /// Wait until the task run `run` is running, at most `limit`.
-pub async fn wait_running<In: Value, T: Value, E: HorsiesError>(
+pub async fn wait_running<In: Value, T: Value, E: PerennialError>(
     app: &Client,
     run: &TaskRunRef<In, T, E>,
     limit: Duration,
@@ -456,7 +459,7 @@ pub async fn node_states<W: WorkflowRef>(
 }
 
 /// Wait until the task run `run` is claimed, running or ended, at most `limit`.
-pub async fn wait_claimed<In: Value, T: Value, E: HorsiesError>(
+pub async fn wait_claimed<In: Value, T: Value, E: PerennialError>(
     app: &Client,
     run: &TaskRunRef<In, T, E>,
     limit: Duration,

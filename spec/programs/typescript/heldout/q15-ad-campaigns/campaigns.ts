@@ -1,7 +1,7 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -17,7 +17,7 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 import type {
   CallerConnection,
   KeyedStartItem,
@@ -28,8 +28,8 @@ import type {
   WorkflowResult,
   WorkflowRunState,
   RunRefOf,
-} from "horsies";
-import type { KeyedBatchStartOutcome, StepEndReason, WorkflowRunEndReason } from "horsies/sets";
+} from "perennial-engine";
+import type { KeyedBatchStartOutcome, StepEndReason, WorkflowRunEndReason } from "perennial-engine/sets";
 import type { AdAnalyticsClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -201,14 +201,14 @@ export function buildCampaignDefinitions(analytics: AdAnalyticsClient): Definiti
   });
 }
 
-export function createCampaignApp(databaseUrl: string, analytics: AdAnalyticsClient): Horsies {
+export function createCampaignApp(databaseUrl: string, analytics: AdAnalyticsClient): Perennial {
   const defs = buildCampaignDefinitions(analytics);
   const checked = check(defs);
   if (checked.kind !== "OK") {
     throw new Error(`Invalid campaign config: ${checked.error.problems[0].code}`);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "ad-campaign-worker",
@@ -252,7 +252,7 @@ function rejectedItem(requests: readonly CampaignReportRequest[], index: number,
 
 /** Starts the batch; a lost reply is answered by the same keyed call again, at most `SAME_CALL_ATTEMPTS` times. */
 async function startKeyedBatchUntilKnown(
-  app: Horsies,
+  app: Perennial,
   requests: readonly CampaignReportRequest[],
 ): Promise<KeyedBatchStartOutcome<CampaignRun>> {
   const items = toBatchItems(requests);
@@ -269,7 +269,7 @@ async function startKeyedBatchUntilKnown(
  * `startCampaignsInTransaction` to hold all chunks in one DB transaction.
  */
 export async function startCampaignBatch(
-  app: Horsies,
+  app: Perennial,
   requests: readonly CampaignReportRequest[],
 ): Promise<StartBatchOutcome> {
   const precheck = validateCampaignBatch(requests);
@@ -315,11 +315,11 @@ export async function startCampaignBatch(
 
 /**
  * Holds 5,000 campaigns by chunking into 1,000-item `tx.afterCommit.startBatchKeyed` calls inside one caller transaction.
- * Pre-validates inputs and keys across all items upfront. horsies sends BEGIN and COMMIT: a refused chunk leaves the
+ * Pre-validates inputs and keys across all items upfront. Perennial sends BEGIN and COMMIT: a refused chunk leaves the
  * transaction able only to roll back, so no chunk is stored.
  */
 export async function startCampaignsInTransaction(
-  app: Horsies,
+  app: Perennial,
   connection: CallerConnection,
   requests: readonly CampaignReportRequest[],
 ): Promise<DeferredBatchOutcome> {
@@ -394,7 +394,7 @@ type RoleEntriesOutcome =
 
 /** The runs of one advertiser that hold, or wait for, a place of the run limit. */
 async function readEntriesOfRole(
-  app: Horsies,
+  app: Perennial,
   advertiserId: string,
   role: LimitPlaceRole,
 ): Promise<RoleEntriesOutcome> {
@@ -433,7 +433,7 @@ async function readEntriesOfRole(
 }
 
 export async function loadAdvertiserLimitDashboard(
-  app: Horsies,
+  app: Perennial,
   advertiserId: string,
 ): Promise<LimitDashboardOutcome> {
   const limitStateRes = await app.limits.state(advertiserReportLimit.name);
@@ -470,7 +470,7 @@ export async function loadAdvertiserLimitDashboard(
 }
 
 export async function waitForCampaignReport(
-  app: Horsies,
+  app: Perennial,
   rawRunId: string,
   maxWait: Duration,
 ): Promise<ReportWaitOutcome> {

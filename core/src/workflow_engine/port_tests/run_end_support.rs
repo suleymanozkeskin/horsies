@@ -259,7 +259,7 @@ pub(crate) async fn queue_entry_of(
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_opt(
-            "SELECT state, due_at, claims FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state, due_at, claims FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -276,16 +276,16 @@ pub(crate) async fn queue_entry_of(
 pub(crate) async fn refuse_end_writes(client: &tokio_postgres::Client) {
     client
         .batch_execute(
-            "CREATE FUNCTION horsies.test_refuse_end_write() RETURNS trigger \
+            "CREATE FUNCTION perennial.test_refuse_end_write() RETURNS trigger \
              LANGUAGE plpgsql AS $body$ \
              BEGIN \
                  RAISE EXCEPTION 'a test refuses the end write' USING ERRCODE = '40P01'; \
              END $body$; \
-             CREATE TRIGGER test_refuse_end BEFORE INSERT ON horsies.horsies_task_run_ends \
-                 FOR EACH ROW EXECUTE FUNCTION horsies.test_refuse_end_write(); \
+             CREATE TRIGGER test_refuse_end BEFORE INSERT ON perennial.perennial_task_run_ends \
+                 FOR EACH ROW EXECUTE FUNCTION perennial.test_refuse_end_write(); \
              CREATE TRIGGER test_refuse_superseded_attempt \
-                 BEFORE INSERT ON horsies.horsies_task_run_superseded_attempts \
-                 FOR EACH ROW EXECUTE FUNCTION horsies.test_refuse_end_write()",
+                 BEFORE INSERT ON perennial.perennial_task_run_superseded_attempts \
+                 FOR EACH ROW EXECUTE FUNCTION perennial.test_refuse_end_write()",
         )
         .await
         .expect("install the refusal of the end writes");

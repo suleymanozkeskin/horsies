@@ -3,8 +3,8 @@ charge, the ledger posting with a refund when the ledger refuses it, and a recei
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncWorkflowContext,
     Completed,
     EndHook,
@@ -61,7 +61,7 @@ APPROVAL_WINDOW = timedelta(hours=24)
 CHARGE_NOTICE = timedelta(days=2)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "invoice_lifecycle",
     version=1,
     execution=Execution.SHARED,

@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
-import type * as horsiesSets from "../../../horsies/src/sets.ts";
+import * as H from "../../../perennial/src/index.ts";
+import type * as perennialSets from "../../../perennial/src/sets.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -54,7 +54,7 @@ function reasonOf(waited: invariants.WaitLike): ReasonRead {
 }
 
 async function waitDone(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
 ): Promise<invariants.WaitLike> {
   return await helpers.waitForEnd(app, run, { bound: BOUND });
@@ -550,7 +550,7 @@ describe("ADP-24 the feature surface", () => {
 
           const bad = quarantined.run;
 
-          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<horsiesSets.TokenChangeWaitReason> =
+          let change: H.Seen<H.WorkflowRunFacts> | H.NoChangeYet | H.NotRead<perennialSets.TokenChangeWaitReason> =
 
             await app.waitChange(bad, { maxWait: BOUND });
 
@@ -1003,7 +1003,7 @@ interface QuarantineRound {
 }
 
 /** Wait for the next change of an open run, then let its code fail: the wait returns the quarantined state. */
-async function quarantineRound(app: H.Horsies, prog: faultOnSignal.Program, label: string): Promise<QuarantineRound> {
+async function quarantineRound(app: H.Perennial, prog: faultOnSignal.Program, label: string): Promise<QuarantineRound> {
   const databaseTime = async (): Promise<H.Instant> => ofKind(await app.ops.databaseTime(), "FOUND", "the database time").value;
   const run = await helpersH.startWorkflow(app, prog.faultOnSignal, { label });
 

@@ -13,55 +13,55 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import Nums, ok_task, sum_task
 
 UTC = ZoneInfo('UTC')
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 END = datetime(2028, 3, 1, tzinfo=timezone.utc)
-WEEKDAY = horsies.Weekday
+WEEKDAY = perennial.Weekday
 URL = 'postgresql://user:pw@db.example/app'
 
 
-def _fires(pattern: horsies.SchedulePattern, limit: int = 8) -> list[str]:
+def _fires(pattern: perennial.SchedulePattern, limit: int = 8) -> list[str]:
     result = pattern.fire_times(UTC, START, END, limit)
-    assert isinstance(result, horsies.Ok), result
+    assert isinstance(result, perennial.Ok), result
     return [fire.strftime('%Y-%m-%d %H:%M:%S') for fire in result.value]
 
 
-def _refused(pattern: horsies.SchedulePattern) -> str:
+def _refused(pattern: perennial.SchedulePattern) -> str:
     result = pattern.fire_times(UTC, START, END, 8)
-    assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result
-    assert result.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
+    assert isinstance(result, perennial.Err) and isinstance(result.error, perennial.InvalidCall), result
+    assert result.error.code is perennial.InvalidCallCode.TEXT_FORM_MALFORMED
     return result.error.detail
 
 
 @pytest.mark.parametrize('limit', [-1, 0, 10_001, 2**32, 2**70])
 def test_a_limit_out_of_its_range_is_refused_and_names_the_limit(limit: int) -> None:
-    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, limit)
-    assert isinstance(result, horsies.Err), result
-    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'), result.error
+    result = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, limit)
+    assert isinstance(result, perennial.Err), result
+    assert (result.error.code, result.error.field) == (perennial.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'), result.error
 
 
 def test_a_refusal_of_the_window_names_its_end_and_a_refusal_of_the_pattern_names_the_pattern() -> None:
-    window = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
-    pattern = horsies.SchedulePattern.cron('no cron').fire_times(UTC, START, END, 8)
-    assert isinstance(window, horsies.Err) and isinstance(pattern, horsies.Err), (window, pattern)
+    window = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
+    pattern = perennial.SchedulePattern.cron('no cron').fire_times(UTC, START, END, 8)
+    assert isinstance(window, perennial.Err) and isinstance(pattern, perennial.Err), (window, pattern)
     assert (window.error.field, pattern.error.field) == ('end', 'pattern')
 
 
 def test_a_window_that_ends_before_it_starts_is_refused_with_its_own_code_and_not_a_duration_code() -> None:
-    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
-    assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result
-    assert result.error.code is horsies.InvalidCallCode.WINDOW_ENDS_BEFORE_START, result.error
+    result = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
+    assert isinstance(result, perennial.Err) and isinstance(result.error, perennial.InvalidCall), result
+    assert result.error.code is perennial.InvalidCallCode.WINDOW_ENDS_BEFORE_START, result.error
 
 
 def test_the_widest_window_of_utc_is_read_and_no_time_of_it_is_refused() -> None:
     first, last = datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
-    hourly = horsies.SchedulePattern.hourly(minute=0)
+    hourly = perennial.SchedulePattern.hourly(minute=0)
     begin = hourly.fire_times(UTC, first, last, 2)
     end = hourly.fire_times(UTC, last.replace(hour=22), last, 8)
-    assert isinstance(begin, horsies.Ok) and isinstance(end, horsies.Ok), (begin, end)
+    assert isinstance(begin, perennial.Ok) and isinstance(end, perennial.Ok), (begin, end)
     assert [fire.isoformat() for fire in begin.value] == ['0001-01-01T00:00:00+00:00', '0001-01-01T01:00:00+00:00']
     assert [fire.isoformat() for fire in end.value] == ['9999-12-31T23:00:00+00:00']
 
@@ -74,23 +74,23 @@ def test_the_widest_window_of_utc_is_read_and_no_time_of_it_is_refused() -> None
     ],
 )
 def test_a_time_outside_the_years_of_utc_is_refused_and_names_its_argument(field: str, start: datetime, end: datetime) -> None:
-    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, start, end, 8)
-    assert isinstance(result, horsies.Err), result
-    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.DURATION_OUT_OF_RANGE, field), result.error
+    result = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, start, end, 8)
+    assert isinstance(result, perennial.Err), result
+    assert (result.error.code, result.error.field) == (perennial.InvalidCallCode.DURATION_OUT_OF_RANGE, field), result.error
 
 
 def test_a_cron_text_that_utf8_cannot_encode_is_a_malformed_pattern() -> None:
-    result = horsies.SchedulePattern.cron('\ud800 * * * *').fire_times(UTC, START, END, 8)
-    assert isinstance(result, horsies.Err), result
-    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'), result.error
+    result = perennial.SchedulePattern.cron('\ud800 * * * *').fire_times(UTC, START, END, 8)
+    assert isinstance(result, perennial.Err), result
+    assert (result.error.code, result.error.field) == (perennial.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'), result.error
 
 
 def test_a_time_zone_whose_name_utf8_cannot_encode_has_no_iana_name() -> None:
     header = struct.pack('>4sc15x6l', b'TZif', b'\0', 0, 0, 0, 0, 1, 4)
     zone = ZoneInfo.from_file(io.BytesIO(header + struct.pack('>lbb', 0, 0, 0) + b'UTC\0'), key='\ud800')
-    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(zone, START, END, 8)
-    assert isinstance(result, horsies.Err), result
-    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'), result.error
+    result = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(zone, START, END, 8)
+    assert isinstance(result, perennial.Err), result
+    assert (result.error.code, result.error.field) == (perennial.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'), result.error
 
 
 def _core_refuses(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
@@ -99,24 +99,24 @@ def _core_refuses(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     def refuse(*_arguments: object) -> Never:
         raise ValueError(text)
 
-    monkeypatch.setattr('horsies._core.schedule_fire_times', refuse)
+    monkeypatch.setattr('perennial._core.schedule_fire_times', refuse)
 
 
 @pytest.mark.parametrize(
     ('code', 'field'),
     [
-        (horsies.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'),
-        (horsies.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'),
-        (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'),
-        (horsies.InvalidCallCode.WINDOW_ENDS_BEFORE_START, 'end'),
+        (perennial.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'),
+        (perennial.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'),
+        (perennial.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'),
+        (perennial.InvalidCallCode.WINDOW_ENDS_BEFORE_START, 'end'),
     ],
 )
 def test_a_refusal_of_the_core_names_what_it_is_for(
-    monkeypatch: pytest.MonkeyPatch, code: horsies.InvalidCallCode, field: str
+    monkeypatch: pytest.MonkeyPatch, code: perennial.InvalidCallCode, field: str
 ) -> None:
     _core_refuses(monkeypatch, f'{code.value}|the text of the core | with a bar')
-    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
-    assert isinstance(result, horsies.Err), result
+    result = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
+    assert isinstance(result, perennial.Err), result
     assert (result.error.code, result.error.field, result.error.detail) == (code, field, 'the text of the core | with a bar')
 
 
@@ -138,8 +138,8 @@ def test_a_refusal_of_the_core_that_no_call_of_fire_times_gives_is_a_defect_that
     monkeypatch: pytest.MonkeyPatch, code: str
 ) -> None:
     _core_refuses(monkeypatch, f'{code}|the text of the core')
-    with pytest.raises(horsies.HorsiesDefect, match=code):
-        _ = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
+    with pytest.raises(perennial.PerennialDefect, match=code):
+        _ = perennial.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
 
 
 # --- cron -----------------------------------------------------------------------------------------------------------
@@ -165,29 +165,29 @@ def test_a_refusal_of_the_core_that_no_call_of_fire_times_gives_is_a_defect_that
 def test_a_cron_expression_outside_the_domain_of_its_fields_is_refused_naming_the_field_and_the_reason(
     expression: str, phrase: str
 ) -> None:
-    assert phrase in _refused(horsies.SchedulePattern.cron(expression))
+    assert phrase in _refused(perennial.SchedulePattern.cron(expression))
 
 
 def test_a_cron_step_at_the_span_of_its_field_is_accepted_and_fires_at_the_first_and_the_last_value() -> None:
-    minute = _fires(horsies.SchedulePattern.cron('*/59 * * * *'), 4)
-    day = _fires(horsies.SchedulePattern.cron('0 0 */30 * *'), 3)
-    month = _fires(horsies.SchedulePattern.cron('0 0 1 */11 *'), 3)
+    minute = _fires(perennial.SchedulePattern.cron('*/59 * * * *'), 4)
+    day = _fires(perennial.SchedulePattern.cron('0 0 */30 * *'), 3)
+    month = _fires(perennial.SchedulePattern.cron('0 0 1 */11 *'), 3)
     assert minute == ['2026-01-01 00:00:00', '2026-01-01 00:59:00', '2026-01-01 01:00:00', '2026-01-01 01:59:00']
     assert day == ['2026-01-01 00:00:00', '2026-01-31 00:00:00', '2026-02-01 00:00:00']
     assert month == ['2026-01-01 00:00:00', '2026-12-01 00:00:00', '2027-01-01 00:00:00']
 
 
 def test_a_cron_schedule_for_the_29th_of_february_fires_in_a_leap_year_only() -> None:
-    assert _fires(horsies.SchedulePattern.cron('0 0 29 2 *')) == ['2028-02-29 00:00:00']
+    assert _fires(perennial.SchedulePattern.cron('0 0 29 2 *')) == ['2028-02-29 00:00:00']
 
 
 def test_a_cron_schedule_with_a_day_of_month_that_february_lacks_and_a_weekday_fires_on_the_weekday_branch() -> None:
-    fires = _fires(horsies.SchedulePattern.cron('0 0 30 2 FRI'), 4)
+    fires = _fires(perennial.SchedulePattern.cron('0 0 30 2 FRI'), 4)
     assert fires == ['2026-02-06 00:00:00', '2026-02-13 00:00:00', '2026-02-20 00:00:00', '2026-02-27 00:00:00']
 
 
 def test_a_cron_text_over_255_bytes_is_refused_naming_the_size() -> None:
-    assert 'must be 1..=255 UTF-8 bytes, got 300' in _refused(horsies.SchedulePattern.cron('x' * 300))
+    assert 'must be 1..=255 UTF-8 bytes, got 300' in _refused(perennial.SchedulePattern.cron('x' * 300))
 
 
 # --- interval, hourly, daily, weekly, monthly -------------------------------------------------------------------------
@@ -197,18 +197,18 @@ def test_a_cron_text_over_255_bytes_is_refused_naming_the_size() -> None:
     'every', [timedelta(0), timedelta(seconds=-1), timedelta(seconds=1, microseconds=500)], ids=['zero', 'negative', 'part-of-a-second']
 )
 def test_an_interval_of_zero_a_negative_interval_and_one_with_microseconds_are_refused(every: timedelta) -> None:
-    assert 'IntervalSchedule' in _refused(horsies.SchedulePattern.interval(every))
+    assert 'IntervalSchedule' in _refused(perennial.SchedulePattern.interval(every))
 
 
 @pytest.mark.parametrize('every', [timedelta(seconds=1), timedelta(days=365), timedelta(days=400)])
 def test_an_interval_of_one_second_and_an_interval_above_a_year_are_accepted_with_no_maximum(
     every: timedelta,
 ) -> None:
-    assert _fires(horsies.SchedulePattern.interval(every), 1) == ['2026-01-01 00:00:00']
+    assert _fires(perennial.SchedulePattern.interval(every), 1) == ['2026-01-01 00:00:00']
 
 
 def test_an_interval_fires_every_length_from_the_start() -> None:
-    assert _fires(horsies.SchedulePattern.interval(timedelta(seconds=30)), 3) == [
+    assert _fires(perennial.SchedulePattern.interval(timedelta(seconds=30)), 3) == [
         '2026-01-01 00:00:00',
         '2026-01-01 00:00:30',
         '2026-01-01 00:01:00',
@@ -216,8 +216,8 @@ def test_an_interval_fires_every_length_from_the_start() -> None:
 
 
 def test_an_hourly_pattern_fires_at_its_minute_with_second_0_and_at_its_minute_and_second() -> None:
-    assert _fires(horsies.SchedulePattern.hourly(minute=30), 2) == ['2026-01-01 00:30:00', '2026-01-01 01:30:00']
-    assert _fires(horsies.SchedulePattern.hourly(minute=15, second=45), 2) == [
+    assert _fires(perennial.SchedulePattern.hourly(minute=30), 2) == ['2026-01-01 00:30:00', '2026-01-01 01:30:00']
+    assert _fires(perennial.SchedulePattern.hourly(minute=15, second=45), 2) == [
         '2026-01-01 00:15:45',
         '2026-01-01 01:15:45',
     ]
@@ -226,30 +226,30 @@ def test_an_hourly_pattern_fires_at_its_minute_with_second_0_and_at_its_minute_a
 @pytest.mark.parametrize(
     ('make', 'phrase'),
     [
-        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=-1), 'expected u32', id='minute-below-0'),
-        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=60), 'minute must be between 0 and 59, got 60', id='minute-60'),
-        pytest.param(lambda: horsies.SchedulePattern.hourly(minute=0, second=60), 'second must be between 0 and 59, got 60', id='second-60'),
-        pytest.param(lambda: horsies.SchedulePattern.daily(hour=24, minute=0), 'out of range', id='hour-24'),
+        pytest.param(lambda: perennial.SchedulePattern.hourly(minute=-1), 'expected u32', id='minute-below-0'),
+        pytest.param(lambda: perennial.SchedulePattern.hourly(minute=60), 'minute must be between 0 and 59, got 60', id='minute-60'),
+        pytest.param(lambda: perennial.SchedulePattern.hourly(minute=0, second=60), 'second must be between 0 and 59, got 60', id='second-60'),
+        pytest.param(lambda: perennial.SchedulePattern.daily(hour=24, minute=0), 'out of range', id='hour-24'),
         pytest.param(
-            lambda: horsies.SchedulePattern.weekly(days=frozenset(), hour=9, minute=0), 'at least one weekday', id='no-weekday'
+            lambda: perennial.SchedulePattern.weekly(days=frozenset(), hour=9, minute=0), 'at least one weekday', id='no-weekday'
         ),
         pytest.param(
-            lambda: horsies.SchedulePattern.monthly(day=0, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 0', id='day-0'
+            lambda: perennial.SchedulePattern.monthly(day=0, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 0', id='day-0'
         ),
         pytest.param(
-            lambda: horsies.SchedulePattern.monthly(day=32, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 32', id='day-32'
+            lambda: perennial.SchedulePattern.monthly(day=32, hour=3, minute=0), 'day_of_month must be between 1 and 31, got 32', id='day-32'
         ),
     ],
 )
-def test_a_pattern_with_a_value_outside_its_range_is_refused_naming_the_value(make: Callable[[], horsies.SchedulePattern], phrase: str) -> None:
+def test_a_pattern_with_a_value_outside_its_range_is_refused_naming_the_value(make: Callable[[], perennial.SchedulePattern], phrase: str) -> None:
     assert phrase in _refused(make())
 
 
 def test_a_daily_a_weekly_and_a_monthly_pattern_fire_at_their_times() -> None:
-    daily = _fires(horsies.SchedulePattern.daily(hour=15, minute=30), 2)
-    weekly = _fires(horsies.SchedulePattern.weekly(days=frozenset({WEEKDAY.MONDAY, WEEKDAY.FRIDAY}), hour=9, minute=0), 4)
-    every_day = _fires(horsies.SchedulePattern.weekly(days=frozenset(WEEKDAY), hour=12, minute=0), 3)
-    monthly = _fires(horsies.SchedulePattern.monthly(day=15, hour=3, minute=0), 3)
+    daily = _fires(perennial.SchedulePattern.daily(hour=15, minute=30), 2)
+    weekly = _fires(perennial.SchedulePattern.weekly(days=frozenset({WEEKDAY.MONDAY, WEEKDAY.FRIDAY}), hour=9, minute=0), 4)
+    every_day = _fires(perennial.SchedulePattern.weekly(days=frozenset(WEEKDAY), hour=12, minute=0), 3)
+    monthly = _fires(perennial.SchedulePattern.monthly(day=15, hour=3, minute=0), 3)
     assert daily == ['2026-01-01 15:30:00', '2026-01-02 15:30:00']
     assert weekly == ['2026-01-02 09:00:00', '2026-01-05 09:00:00', '2026-01-09 09:00:00', '2026-01-12 09:00:00']
     assert every_day == ['2026-01-01 12:00:00', '2026-01-02 12:00:00', '2026-01-03 12:00:00']
@@ -257,7 +257,7 @@ def test_a_daily_a_weekly_and_a_monthly_pattern_fire_at_their_times() -> None:
 
 
 def test_a_monthly_pattern_for_day_31_skips_the_months_that_have_30_days_or_less() -> None:
-    fires = _fires(horsies.SchedulePattern.monthly(day=31, hour=0, minute=0), 5)
+    fires = _fires(perennial.SchedulePattern.monthly(day=31, hour=0, minute=0), 5)
     assert fires == ['2026-01-31 00:00:00', '2026-03-31 00:00:00', '2026-05-31 00:00:00', '2026-07-31 00:00:00', '2026-08-31 00:00:00']
 
 
@@ -267,64 +267,64 @@ def test_the_weekday_enum_has_the_seven_days_from_monday_to_sunday() -> None:
 
 # --- the checks of a schedule at create -------------------------------------------------------------------------------
 
-EVERY_MINUTE = horsies.SchedulePattern.interval(timedelta(minutes=1))
+EVERY_MINUTE = perennial.SchedulePattern.interval(timedelta(minutes=1))
 
 
-def _schedule(name: str, target: horsies.Task[Any, Any, Any], value: object, *, catch_up: int = 1, pattern: horsies.SchedulePattern = EVERY_MINUTE) -> horsies.Schedule:  # SAFETY: the cases give a schedule input of any type: the check refuses one that does not fit the target
-    return horsies.Schedule(name, target, value, pattern=pattern, timezone=UTC, catch_up=catch_up)
+def _schedule(name: str, target: perennial.Task[Any, Any, Any], value: object, *, catch_up: int = 1, pattern: perennial.SchedulePattern = EVERY_MINUTE) -> perennial.Schedule:  # SAFETY: the cases give a schedule input of any type: the check refuses one that does not fit the target
+    return perennial.Schedule(name, target, value, pattern=pattern, timezone=UTC, catch_up=catch_up)
 
 
-def _create(*schedules: horsies.Schedule) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
-    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=horsies.ScheduleSet('test', tuple(schedules)))
-    return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+def _create(*schedules: perennial.Schedule) -> perennial.Ok[perennial.AsyncPerennial] | perennial.Err[perennial.InvalidConfig]:
+    definitions = perennial.Definitions(tasks=(ok_task, sum_task), schedules=perennial.ScheduleSet('test', tuple(schedules)))
+    return perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=URL))
 
 
-def _problems(created: horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig] | horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.InvalidConfig]) -> list[tuple[horsies.CheckProblemCode, str, str]]:
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+def _problems(created: perennial.Ok[perennial.AsyncPerennial] | perennial.Err[perennial.InvalidConfig] | perennial.Ok[perennial.CheckPassed] | perennial.Err[perennial.InvalidConfig]) -> list[tuple[perennial.CheckProblemCode, str, str]]:
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     return [(p.code, p.subject.text, p.detail) for p in created.error.problems]
 
 
 def test_a_schedule_of_a_registered_task_with_a_good_input_is_accepted() -> None:
-    assert isinstance(_create(_schedule('pv_ok', sum_task, Nums(values=(1, 2)))), horsies.Ok)
+    assert isinstance(_create(_schedule('pv_ok', sum_task, Nums(values=(1, 2)))), perennial.Ok)
 
 
 @pytest.mark.parametrize('catch_up', [0, -1])
 def test_a_catch_up_below_one_is_refused_naming_the_schedule_and_the_bound(catch_up: int) -> None:
     (problem,) = _problems(_create(_schedule('pv_catch_up', sum_task, Nums(values=(1,)), catch_up=catch_up)))
     assert problem == (
-        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        perennial.CheckProblemCode.VALUE_OUT_OF_BOUND,
         'schedule pv_catch_up',
         f'`catch_up` is {catch_up}; the bound is 1..=2147483647',
     )
 
 
 def test_a_schedule_of_a_task_that_the_definitions_do_not_list_is_refused_naming_the_task() -> None:
-    definitions = horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (_schedule('pv_unlisted', sum_task, Nums(values=(1,))),)))
-    created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+    definitions = perennial.Definitions(tasks=(ok_task,), schedules=perennial.ScheduleSet('test', (_schedule('pv_unlisted', sum_task, Nums(values=(1,))),)))
+    created = perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=URL))
     (problem,) = _problems(created)
-    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+    assert problem[0] is perennial.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
     assert problem[1] == 'schedule pv_unlisted' and 'task `flow_sum` is named and is not in the definitions' in problem[2]
 
 
 def test_a_schedule_input_of_the_wrong_type_is_refused_as_an_input_that_does_not_fit_naming_the_types() -> None:
     (problem,) = _problems(_create(_schedule('pv_wrong_type', sum_task, 'not an object')))
-    assert problem[0] is horsies.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT
+    assert problem[0] is perennial.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT
     assert problem[1] == 'schedule pv_wrong_type'
     assert "does not fit target 'flow_sum'" in problem[2] and 'expected' in problem[2]
 
 
-def _text_target() -> horsies.Task[Any, Any, Any]:
-    @horsies.task(
+def _text_target() -> perennial.Task[Any, Any, Any]:
+    @perennial.task(
         'pv_any_input',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=5 * timedelta(seconds=1),
         cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
-        retention=horsies.Retention.days(7),
+        retry=perennial.Retry.none(),
+        retention=perennial.Retention.days(7),
     )
-    async def any_input(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:  # SAFETY: the task declares its input as `Any` on purpose: the test pins that a schedule input of any shape that JSON can hold reaches such a task
+    async def any_input(attempt: perennial.AsyncAttempt, value: Any) -> perennial.TaskResult[int]:  # SAFETY: the task declares its input as `Any` on purpose: the test pins that a schedule input of any shape that JSON can hold reaches such a task
         _ = attempt
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
     return any_input
 
@@ -353,12 +353,12 @@ def _nested(levels: int) -> list[object]:  # SAFETY: a list nested to the given 
 def test_a_schedule_input_that_json_cannot_hold_is_refused_at_create_naming_the_target_and_the_cause(
     value: object, phrase: str  # SAFETY: the parametrized cases give a schedule input of any type: a text, and dicts and lists that JSON cannot hold
 ) -> None:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(_text_target(),), schedules=horsies.ScheduleSet('test', (_schedule('pv_bad_input', _text_target(), value),))),
-        database=horsies.Database(url=URL),
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(_text_target(),), schedules=perennial.ScheduleSet('test', (_schedule('pv_bad_input', _text_target(), value),))),
+        database=perennial.Database(url=URL),
     )
     (problem,) = _problems(created)
-    assert problem[0] is horsies.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT and problem[1] == 'schedule pv_bad_input'
+    assert problem[0] is perennial.CheckProblemCode.SCHEDULE_INPUT_DOES_NOT_FIT and problem[1] == 'schedule pv_bad_input'
     assert phrase in problem[2], problem
 
 
@@ -369,8 +369,8 @@ def test_two_bad_schedules_give_one_problem_each_in_the_order_of_the_schedules()
         _schedule('pv_second', target, _self_holding()),
         _schedule('pv_third', target, 5),
     )
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(target,), schedules=horsies.ScheduleSet('test', schedules)), database=horsies.Database(url=URL)
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(target,), schedules=perennial.ScheduleSet('test', schedules)), database=perennial.Database(url=URL)
     )
     assert [subject for _, subject, _ in _problems(created)] == ['schedule pv_first', 'schedule pv_second']
 
@@ -378,68 +378,68 @@ def test_two_bad_schedules_give_one_problem_each_in_the_order_of_the_schedules()
 def test_a_schedule_that_names_a_name_twice_is_refused() -> None:
     created = _create(_schedule('pv_twice', sum_task, Nums(values=(1,))), _schedule('pv_twice', sum_task, Nums(values=(2,))))
     assert _problems(created) == [
-        (horsies.CheckProblemCode.SCHEDULE_NAME_REPEATED, 'schedules', '`pv_twice` is declared more than once')
+        (perennial.CheckProblemCode.SCHEDULE_NAME_REPEATED, 'schedules', '`pv_twice` is declared more than once')
     ]
 
 
 def test_a_schedule_with_a_cron_pattern_outside_its_domain_is_refused_at_create_and_create_does_not_raise() -> None:
-    bad = _schedule('pv_bad_cron', sum_task, Nums(values=(1,)), pattern=horsies.SchedulePattern.cron('0 24 * * *'))
+    bad = _schedule('pv_bad_cron', sum_task, Nums(values=(1,)), pattern=perennial.SchedulePattern.cron('0 24 * * *'))
     created = _create(bad)
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
 
 
 # --- a target that the definitions do not list, and a pattern that cannot be read, are problems and never raise ------
 
 
-@horsies.task(
+@perennial.task(
     'pv_no_retention',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=5),
     cancel_grace=timedelta(seconds=1),
-    retry=horsies.Retry.none(),
+    retry=perennial.Retry.none(),
 )
-async def _no_retention_task(attempt: horsies.AsyncAttempt, value: Nums) -> horsies.TaskResult[int]:
+async def _no_retention_task(attempt: perennial.AsyncAttempt, value: Nums) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(sum(value.values))
+    return perennial.Ok(sum(value.values))
 
 
-def _unlisted_target_definitions() -> horsies.Definitions:
-    return horsies.Definitions(
-        tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (_schedule('pv_unlisted_no_retention', _no_retention_task, Nums(values=(1,))),))
+def _unlisted_target_definitions() -> perennial.Definitions:
+    return perennial.Definitions(
+        tasks=(ok_task,), schedules=perennial.ScheduleSet('test', (_schedule('pv_unlisted_no_retention', _no_retention_task, Nums(values=(1,))),))
     )
 
 
 def test_a_schedule_of_an_unlisted_task_without_retention_is_refused_by_check_as_a_problem() -> None:
-    checked = horsies.check(_unlisted_target_definitions())
+    checked = perennial.check(_unlisted_target_definitions())
     (problem,) = _problems(checked)
-    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+    assert problem[0] is perennial.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
     assert problem[1] == 'schedule pv_unlisted_no_retention'
     assert 'task `pv_no_retention` is named and is not in the definitions' in problem[2]
 
 
 def test_a_schedule_of_an_unlisted_task_without_retention_is_refused_by_create_as_a_problem() -> None:
-    created = horsies.AsyncHorsies.create(_unlisted_target_definitions(), database=horsies.Database(url=URL))
+    created = perennial.AsyncPerennial.create(_unlisted_target_definitions(), database=perennial.Database(url=URL))
     (problem,) = _problems(created)
-    assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
+    assert problem[0] is perennial.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
 
 
 UNREADABLE_PATTERNS = [
-    pytest.param(horsies.SchedulePattern.cron('bad'), 'CRON_EXPRESSION_MALFORMED', id='cron-fields'),
+    pytest.param(perennial.SchedulePattern.cron('bad'), 'CRON_EXPRESSION_MALFORMED', id='cron-fields'),
     pytest.param(
-        horsies.SchedulePattern.daily(hour=24, minute=0), 'VALUE_OUT_OF_BOUND', id='daily-hour-24'
+        perennial.SchedulePattern.daily(hour=24, minute=0), 'VALUE_OUT_OF_BOUND', id='daily-hour-24'
     ),
     pytest.param(
-        horsies.SchedulePattern.interval(timedelta(milliseconds=500)),
+        perennial.SchedulePattern.interval(timedelta(milliseconds=500)),
         'DURATION_NOT_WHOLE_SECONDS',
         id='interval-half-second',
     ),
     pytest.param(
-        horsies.SchedulePattern.interval(timedelta(seconds=1, milliseconds=500)),
+        perennial.SchedulePattern.interval(timedelta(seconds=1, milliseconds=500)),
         'DURATION_NOT_WHOLE_SECONDS',
         id='interval-one-and-a-half-seconds',
     ),
     pytest.param(
-        horsies.SchedulePattern.weekly(days=frozenset(), hour=1, minute=0),
+        perennial.SchedulePattern.weekly(days=frozenset(), hour=1, minute=0),
         'VALUE_OUT_OF_BOUND',
         id='weekly-no-day',
     ),
@@ -447,37 +447,37 @@ UNREADABLE_PATTERNS = [
 
 @pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
 def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
-    pattern: horsies.SchedulePattern, code: str
+    pattern: perennial.SchedulePattern, code: str
 ) -> None:
-    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=horsies.ScheduleSet('test', (_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern),)))
-    (problem,) = _problems(horsies.check(definitions))
+    definitions = perennial.Definitions(tasks=(ok_task, sum_task), schedules=perennial.ScheduleSet('test', (_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern),)))
+    (problem,) = _problems(perennial.check(definitions))
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
 
 
 @pytest.mark.parametrize(('pattern', 'code'), UNREADABLE_PATTERNS)
 def test_create_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
-    pattern: horsies.SchedulePattern, code: str
+    pattern: perennial.SchedulePattern, code: str
 ) -> None:
     (problem,) = _problems(_create(_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern)))
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
 
 
-@pytest.mark.parametrize('declared', [horsies.check, _create])
-def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_reported(declared: Callable[[horsies.Definitions], object]) -> None:
-    schedule = horsies.Schedule(
+@pytest.mark.parametrize('declared', [perennial.check, _create])
+def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_reported(declared: Callable[[perennial.Definitions], object]) -> None:
+    schedule = perennial.Schedule(
         'pv_pattern_and_target',
         target=_no_retention_task,
         input=Nums(values=(1,)),
-        pattern=horsies.SchedulePattern.cron('bad'),
+        pattern=perennial.SchedulePattern.cron('bad'),
         timezone=UTC,
         catch_up=1,
     )
-    definitions = horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,)))
+    definitions = perennial.Definitions(tasks=(ok_task,), schedules=perennial.ScheduleSet('test', (schedule,)))
     created = (
-        horsies.check(definitions)
-        if declared is horsies.check
-        else horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
+        perennial.check(definitions)
+        if declared is perennial.check
+        else perennial.AsyncPerennial.create(definitions, database=perennial.Database(url=URL))
     )
     codes = [code for code, _, _ in _problems(created)]
-    assert horsies.CheckProblemCode.CRON_EXPRESSION_MALFORMED in codes
-    assert horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED in codes
+    assert perennial.CheckProblemCode.CRON_EXPRESSION_MALFORMED in codes
+    assert perennial.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED in codes

@@ -25,11 +25,11 @@ from opentelemetry.sdk.trace.export import (
     SpanExportResult,
 )
 
-from horsies import (
+from perennial import (
     Database,
     Err,
     FeedEvent,
-    Horsies,
+    Perennial,
     MetricsEndpoint,
     Ok,
     Telemetry,
@@ -115,9 +115,9 @@ def install_discarding_providers() -> None:
 
 def producer_span_factory(span_name: str) -> Callable[[], AbstractContextManager[object]]:
     """A context manager factory that opens an active span for each producer
-    call, so ``horsies.core.telemetry`` stores its W3C trace carrier."""
+    call, so ``perennial.core.telemetry`` stores its W3C trace carrier."""
     install_discarding_providers()
-    tracer = trace.get_tracer('horsies.perf')
+    tracer = trace.get_tracer('perennial.perf')
 
     def _open() -> AbstractContextManager[object]:
         return tracer.start_as_current_span(span_name)
@@ -159,7 +159,7 @@ def telemetry_drain_app(
                 if metrics_listen is not None
                 else None
             )
-            created = Horsies.create(
+            created = Perennial.create(
                 drain_definitions(),
                 database=Database(url=dsn),
                 worker=drain_worker_config() if with_worker else None,
@@ -172,7 +172,7 @@ def telemetry_drain_app(
                 case Ok(value=app):
                     pass
                 case Err(error=invalid):
-                    raise RuntimeError(f'Horsies.create refused: {invalid}')
+                    raise RuntimeError(f'Perennial.create refused: {invalid}')
             if with_worker and app_telemetry in (
                 AppTelemetry.TRACING_AND_HANDLER,
                 AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS,
@@ -195,7 +195,7 @@ def open_telemetry_drain_sender(dsn: str, app_telemetry: AppTelemetry) -> DrainS
     return DrainSender(telemetry_drain_app(dsn, app_telemetry, with_worker=False))
 
 
-def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
+def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Perennial:
     """The app of a public call with ``app_telemetry``, in the harness
     process. Sets the discarding providers of this process. No I/O."""
     match app_telemetry:
@@ -207,7 +207,7 @@ def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
             | AppTelemetry.TRACING_HANDLER_AND_WORKER_ENDED_SPANS
         ):
             install_discarding_providers()
-            created = Horsies.create(
+            created = Perennial.create(
                 public_call_definitions(),
                 database=Database(url=dsn),
             )
@@ -215,6 +215,6 @@ def telemetry_public_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
                 case Ok(value=app):
                     return app
                 case Err(error=invalid):
-                    raise RuntimeError(f'Horsies.create refused: {invalid}')
+                    raise RuntimeError(f'Perennial.create refused: {invalid}')
         case _ as unreachable:
             assert_never(unreachable)

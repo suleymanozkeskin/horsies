@@ -63,7 +63,7 @@ impl RefusalOf for OutboxError {
             OutboxError::PayloadOverMaximum { .. } => {
                 invalid_call(InvalidCallCode::ValueTooLarge, CallField::Payload, &detail)
             }
-            OutboxError::SeparateDatabaseIsHorsiesDatabase { .. } => Failure::refused(
+            OutboxError::SeparateDatabaseIsEngineDatabase { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::CallerConnectionOtherDatabase),
                 &detail,
             ),

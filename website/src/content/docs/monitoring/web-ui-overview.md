@@ -8,7 +8,7 @@ tags: [web ui, monitoring, operator commands]
 
 # Web UI Overview
 
-The web UI is a page and a JSON API that read the database of a horsies cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/horsies/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(method, path)` (see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
+The web UI is a page and a JSON API that read the database of a Perennial cluster. It is part of the client library. It is not a separate service. An app mounts it in the server of the host: Python as an ASGI app (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), TypeScript through `WebUi.handle(request)` (see [Web UI Mount](/perennial/typescript/monitoring/web-ui-mount/)), Rust through `WebUi::handle(method, path)` (see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/)). The page is embedded in the library and needs no other server.
 
 ## Pages
 
@@ -21,9 +21,9 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
 | Runs | The unified run list with the filters of `ops.list_runs`. | |
 | Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. A worker whose relay polls an app database, because its `LISTEN` got no answer, has a warning with the name of the database. `Load over time` opens the [load of a worker](#the-load-of-a-worker). A box adds the stopped and dead workers. | Drain a worker. |
-| Health | The health checks of the database and the cluster, and the held calls that horsies refused after the commit of their transaction, counted by code. | |
+| Health | The health checks of the database and the cluster, and the held calls that Perennial refused after the commit of their transaction, counted by code. | |
 
-The page and the API show what the read calls of the client show. See [Health Reads](/horsies/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Worker & Database Health](/horsies/monitoring/worker-health/).
+The page and the API show what the read calls of the client show. See [Health Reads](/perennial/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/perennial/monitoring/broker-methods/) and [Worker & Database Health](/perennial/monitoring/worker-health/).
 
 ## The Detail of a Run
 
@@ -35,8 +35,8 @@ Each run has an address in the page: `<mount>/runs/<run id>`. The run id is the 
 
 | Mount | Address |
 |-------|---------|
-| `/` | `/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFwvREVQ` |
-| `/ops` | `/ops/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFwvREVQ` |
+| `/` | `/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFupSNLg` |
+| `/ops` | `/ops/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFupSNLg` |
 
 Each name of a run on the page is a link with this address, so it opens in a new tab and can be copied. A run that a click opens has the address of its list and its id, for example `/workflows/wr_...`. The back button of the browser leads back to the list, with its filters.
 
@@ -51,8 +51,8 @@ The detail of a workflow run has these parts:
 | What holds the run | The quarantine with its detail. For `JOURNAL_MISMATCH`, the detail has the recorded call and the call of the new code. For `STEP_INPUT_CHANGED`, it names the fields of the input that changed, and never a value. Also: a quarantined child run that the run waits for, a limit place that the quarantined run holds, a pause, and the wait for a place of the run limit. |
 | Published values | The latest value of each name that the run published, and when. A client reads the same value with its published call. See [A Value on the Page](#a-value-on-the-page). |
 | Facts | The form and the version, the run key, the parent run, the start, the deadline, the end, the open and failed steps, and the crashes of its code. An erased run key shows as `erased`. |
-| Segment | The used and free steps of the segment of a durable function, from four fifths of `max_steps_per_segment` on. At the limit the run is quarantined. See [Durable Functions](/horsies/concepts/workflows/durable-functions/). |
-| Steps | The steps of the current [segment](/horsies/concepts/workflows/durable-functions/#segments) of a durable function. A line says when the run has steps of earlier segments, which are not shown; `app.steps` lists every step. One cell for each step, in the order of the record, with a color for its state. A click on a cell opens the task run or the child run of the step. The table shows when a sleep wakes, when a wait gives up, and the error code of a failed step. |
+| Segment | The used and free steps of the segment of a durable function, from four fifths of `max_steps_per_segment` on. At the limit the run is quarantined. See [Durable Functions](/perennial/concepts/workflows/durable-functions/). |
+| Steps | The steps of the current [segment](/perennial/concepts/workflows/durable-functions/#segments) of a durable function. A line says when the run has steps of earlier segments, which are not shown; `app.steps` lists every step. One cell for each step, in the order of the record, with a color for its state. A click on a cell opens the task run or the child run of the step. The table shows when a sleep wakes, when a wait gives up, and the error code of a failed step. |
 | Nodes | The nodes of a graph. One card for each node, with its state, its time and the code of its error, and an edge to each node that waits for it. A dashed edge accepts a failure. A red edge is not met: its node ended with no success, and the next node needs one. A click on a card opens the task run or the child run of the node. The arrows next to the count of the failed nodes go from one to the next, and a search finds a node by its name. |
 | Signals | One mark for each signal that the run accepted, in the row of its name: taken by a wait, given to a wait that the next turn ends, in the buffer, or never taken because the run ended first. An end request is one of them. The list holds the newest 1,000 signals. |
 | End hooks | Each end hook of the run: that it starts at the end, the run that it started, or why it started none. |
@@ -103,7 +103,7 @@ A published value shows as its JSON text, because a run publishes it for its rea
 | `erased` | The encryption key of the run tree was destroyed. |
 | `not readable` | The value codec of this app does not read the stored bytes: its key is missing, or another codec wrote them. |
 
-An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/horsies/monitoring/web-ui-mount/).
+An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/perennial/monitoring/web-ui-mount/).
 
 ## The JSON of a Workflow Run
 
@@ -134,7 +134,7 @@ The page follows the event feed through `GET /api/events`. A mark in the top bar
 
 ## Commands
 
-A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`). The Rust handler serves the reads only: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). See [Action Semantics](/horsies/monitoring/action-semantics/).
+A deployment turns commands on with `allow_commands=True` (TypeScript `allowCommands: true`). The Rust handler serves the reads only: see [Web UI Mount](/perennial/rust/monitoring/web-ui-mount/). With commands off, the page shows no command button and every command route answers 403. With commands on, each command asks for a reason, sends it, and shows the answer. A refused command shows its closed code and its cause. A command whose reply was lost shows that the outcome is unknown and that the same command can be sent again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)). See [Action Semantics](/perennial/monitoring/action-semantics/).
 
 ## Refusals at the Start
 
@@ -142,7 +142,7 @@ The page stops before it shows any data when one of these holds. Each has its ow
 
 | Screen | Cause |
 |--------|-------|
-| No horsies schema | The database has no horsies schema. A worker installs it. |
+| No Perennial schema | The database has no Perennial schema. A worker installs it. |
 | Schema has no version | The schema table has no version row. |
 | Schema is newer than this build | The database was installed by a newer build. |
 | Schema is older than this build | The database was installed by an older build. |

@@ -1,12 +1,12 @@
-// The compiled-program check of the packed packages: a new project installs `horsies` from the local registry with
+// The compiled-program check of the packed packages: a new project installs `perennial-engine` from the local registry with
 // Bun, `bun build --compile` makes one file of a program that makes a test runtime and reads the database time, the file is copied
 // to a new folder, the project folder (and with it every `node_modules`) is removed, and the file runs there. Run by
 // Bun:
 //
 //   bun tests/packages/compile-check.ts --registry <url> --version <version> --platform-package <name> --release <publish|hold>
 //
-// A `publish` row installs `horsies` only (Bun chooses the platform package from the optional dependencies); a `hold`
-// row installs its platform package by name beside `horsies`. Needs `HORSIES_TEST_DATABASE_URL`, which the compiled
+// A `publish` row installs `perennial-engine` only (Bun chooses the platform package from the optional dependencies); a `hold`
+// row installs its platform package by name beside `perennial-engine`. Needs `PERENNIAL_TEST_DATABASE_URL`, which the compiled
 // program reads. Exit status: 0 when the compiled program reads the database time and exits with 0; 1 when it does not;
 // 2 when the arguments do not read, or the install or the build fails.
 
@@ -19,13 +19,13 @@ import { commandFailedText, runCommand } from "./command.ts";
 import { DATABASE_URL_VARIABLE } from "./database-url.ts";
 
 /** The file name of the compiled program. */
-const PROGRAM_FILE = "horsies-compiled-ping";
+const PROGRAM_FILE = "perennial-compiled-ping";
 
 /**
  * The program that the check compiles: it makes a test runtime on the database that the variable names (which installs
  * the schema through the addon), reads the database time through the public API, writes one JSON line, and exits with 0 only when the read succeeds.
  */
-const PROGRAM_SOURCE = `import { Definitions, TestRuntime } from "horsies";
+const PROGRAM_SOURCE = `import { Definitions, TestRuntime } from "perennial-engine";
 
 const created = await TestRuntime.create(Definitions({}), { url: process.env[${JSON.stringify(DATABASE_URL_VARIABLE)}] ?? "" });
 
@@ -85,9 +85,9 @@ function inputsOf(args: readonly string[]): Inputs | { readonly refused: string 
  * text, or `compiled`. Effects: writes the folder; runs `bun add` and `bun build --compile`.
  */
 function installAndCompile(inputs: Inputs, folder: string): "compiled" | { readonly failed: string } {
-  const packages = [`horsies@${inputs.version}`, ...(inputs.release === "hold" ? [`${inputs.platformPackage}@${inputs.version}`] : [])];
+  const packages = [`perennial-engine@${inputs.version}`, ...(inputs.release === "hold" ? [`${inputs.platformPackage}@${inputs.version}`] : [])];
 
-  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "horsies-compile-check", private: true, type: "module" })}\n`);
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "perennial-compile-check", private: true, type: "module" })}\n`);
   writeFileSync(join(folder, "bunfig.toml"), `[install]\nregistry = "${inputs.registry}"\n`);
   writeFileSync(join(folder, "program.ts"), PROGRAM_SOURCE);
 
@@ -134,8 +134,8 @@ function main(args: readonly string[]): number {
     return 2;
   }
 
-  const projectFolder = mkdtempSync(join(tmpdir(), "horsies-compile-check-"));
-  const runFolder = mkdtempSync(join(tmpdir(), "horsies-compiled-run-"));
+  const projectFolder = mkdtempSync(join(tmpdir(), "perennial-compile-check-"));
+  const runFolder = mkdtempSync(join(tmpdir(), "perennial-compiled-run-"));
 
   try {
     const compiled = installAndCompile(inputs, projectFolder);

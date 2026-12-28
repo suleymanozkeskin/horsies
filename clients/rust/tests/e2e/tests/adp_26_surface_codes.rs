@@ -6,8 +6,8 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use horsies::sets::OutboxCallReason;
-use horsies::{
+use perennial::sets::OutboxCallReason;
+use perennial::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, Client, CodecContext,
     CodecFailure, CommandOutcome, Config, Database, Decoded, DurableFunction, DurableFunctionCall,
     DurableRunRef, EndHooksReadAnswer, Graph, HeldAnswer, LimitPlace, LiveCheckAnswer, NoError,
@@ -21,19 +21,19 @@ use horsies::{
         TaskRunEndReason, WaitReadReason,
     },
 };
-use horsies_core::text_forms::TaskRunIdText;
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants;
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mod_helpers::send_task;
-use horsies_e2e::obs_ver_helpers::wait_quarantined;
-use horsies_e2e::programs::surface_codes::{self as program, BULK, Done, GO, Go, Label, label};
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{answer_of, wait_for_task_end};
-use horsies_program_test_support::database::ScratchDatabase;
+use perennial_core::text_forms::TaskRunIdText;
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants;
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mod_helpers::send_task;
+use perennial_e2e::obs_ver_helpers::wait_quarantined;
+use perennial_e2e::programs::surface_codes::{self as program, BULK, Done, GO, Go, Label, label};
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{answer_of, wait_for_task_end};
+use perennial_program_test_support::database::ScratchDatabase;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -252,7 +252,7 @@ async fn overwrite_result(url: &str, run: &TaskRunId, stored: &[u8]) -> Vec<u8> 
     let connection = ledger::connect(url).await.expect("the database connection");
     let earlier: Vec<u8> = connection
         .query_one(
-            "SELECT result FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT result FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&uuid],
         )
         .await
@@ -260,7 +260,7 @@ async fn overwrite_result(url: &str, run: &TaskRunId, stored: &[u8]) -> Vec<u8> 
         .get(0);
     let rows = connection
         .execute(
-            "UPDATE horsies.horsies_task_run_ends SET result = $1 WHERE task_run_id = $2",
+            "UPDATE perennial.perennial_task_run_ends SET result = $1 WHERE task_run_id = $2",
             &[&stored, &uuid],
         )
         .await
@@ -477,7 +477,7 @@ async fn surface_codes_definition_options_on_live_runs() {
             &attempts[0],
             AttemptFacts::Ended(ended) if matches!(
                 ended.end,
-                AttemptEnd::EndedByHorsies {
+                AttemptEnd::EndedByEngine {
                     code: AttemptEndCode::BuiltIn(BuiltInCode::TaskTimeout),
                     ..
                 }
@@ -524,7 +524,7 @@ async fn check_schedule_options(app: &Client, url: &str) {
         other => panic!("the fire made no run: {other:?}"),
     };
     let scheduled = match run {
-        horsies::AnyRunRef::Task(run) => {
+        perennial::AnyRunRef::Task(run) => {
             assert_eq!(
                 run.task_name(),
                 RefFact::Known(program::ScheduleTask::NAME),
@@ -545,8 +545,8 @@ async fn check_schedule_options(app: &Client, url: &str) {
     let connection = ledger::connect(url).await.expect("the database connection");
     let row = connection
         .query_one(
-            "SELECT c.kind::int4, c.period_days::int4 FROM horsies.horsies_task_runs r \
-             JOIN horsies.horsies_retention_classes c USING (retention_class_id) WHERE r.id = $1",
+            "SELECT c.kind::int4, c.period_days::int4 FROM perennial.perennial_task_runs r \
+             JOIN perennial.perennial_retention_classes c USING (retention_class_id) WHERE r.id = $1",
             &[&uuid],
         )
         .await
@@ -654,9 +654,9 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
 
 /// The advisory lock of the schema install: the first 8 bytes of the SHA-256 of its name, as a signed number.
 const TAKE_INSTALL_LOCK: &str = "SELECT pg_advisory_lock(('x' || substr(encode(sha256(convert_to(\
-    'horsies:schema:v1', 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint)";
+    'perennial:schema:v1', 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint)";
 const RELEASE_INSTALL_LOCK: &str = "SELECT pg_advisory_unlock(('x' || substr(encode(sha256(convert_to(\
-    'horsies:schema:v1', 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint)";
+    'perennial:schema:v1', 'UTF8')), 'hex'), 1, 16))::bit(64)::bigint)";
 
 /// A send that waits for the install lock, and a read that waits for a place in a pool of one connection.
 async fn check_bounded_waits(url: &str) {
@@ -800,10 +800,10 @@ async fn surface_codes_serialization_and_paused_timer_causes() {
         .expect("the database connection");
     let rows = connection
         .execute(
-            "UPDATE horsies.horsies_task_options o SET options = convert_to(\
+            "UPDATE perennial.perennial_task_options o SET options = convert_to(\
              regexp_replace(convert_from(o.options, 'UTF8'), '\"timeout_micros\":[0-9]+', \
              '\"timeout_micros\":null'), 'UTF8') \
-             FROM horsies.horsies_task_names n WHERE n.options_id = o.options_id AND n.name = $1",
+             FROM perennial.perennial_task_names n WHERE n.options_id = o.options_id AND n.name = $1",
             &[&program::Serialized::NAME],
         )
         .await
@@ -1025,7 +1025,7 @@ async fn surface_codes_drain_stop_request_releases_attempt() {
     let process = scenario.workers.get(worker);
     wait_until(
         async || (!process.alive().expect("read the drained worker")).then_some(()),
-        horsies_e2e::harness::WORKER_STOP_BOUND,
+        perennial_e2e::harness::WORKER_STOP_BOUND,
         "the drained worker to stop",
     )
     .await;
@@ -1222,7 +1222,7 @@ async fn surface_codes_app_database_outbox_schema_and_value_refusals() {
     let custom: bool = app_connection
         .query_one(
             "SELECT to_regclass($1::text) IS NOT NULL",
-            &[&format!("{}.horsies_app_outbox", program::OUTBOX_SCHEMA)],
+            &[&format!("{}.perennial_app_outbox", program::OUTBOX_SCHEMA)],
         )
         .await
         .expect("read the custom schema")
@@ -1230,7 +1230,7 @@ async fn surface_codes_app_database_outbox_schema_and_value_refusals() {
     assert!(custom, "no outbox table in the custom schema");
     let public: bool = app_connection
         .query_one(
-            "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL",
+            "SELECT to_regclass('public.perennial_app_outbox') IS NOT NULL",
             &[],
         )
         .await
@@ -1299,7 +1299,7 @@ async fn surface_codes_absent_cluster_settings_refuses_send() {
         .await
         .expect("the database connection");
     connection
-        .batch_execute("DELETE FROM horsies.horsies_cluster_settings")
+        .batch_execute("DELETE FROM perennial.perennial_cluster_settings")
         .await
         .expect("delete the cluster settings");
 

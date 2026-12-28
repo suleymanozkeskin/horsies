@@ -54,7 +54,7 @@ const FORBIDDEN_SQL_PARTS: [&str; 4] = [
     "input",
     "result_or_error",
     "trace_carrier",
-    "horsies_schedule_names",
+    "perennial_schedule_names",
 ];
 
 /// The logged SQL texts of one frontier call that lock the run row.
@@ -73,18 +73,18 @@ fn large_json_string(inner_chars: usize) -> Vec<u8> {
     bytes
 }
 
-/// Extracts every logged `horsies.sql` statement after `before` that locks a
-/// row of a `horsies_workflow_runs` leaf (`FOR UPDATE`).
+/// Extracts every logged `perennial.sql` statement after `before` that locks a
+/// row of a `perennial_workflow_runs` leaf (`FOR UPDATE`).
 fn run_row_locks_since(capture: &LogCapture, before: usize) -> Vec<(String, String)> {
     capture
         .events()
         .into_iter()
         .skip(before)
-        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.target == "perennial.sql")
         .filter_map(|event| {
             let name = event.field("statement")?.to_owned();
             let sql = event.message;
-            match sql.contains("horsies_workflow_runs") && sql.contains("FOR UPDATE") {
+            match sql.contains("perennial_workflow_runs") && sql.contains("FOR UPDATE") {
                 true => Some((name, sql)),
                 false => None,
             }

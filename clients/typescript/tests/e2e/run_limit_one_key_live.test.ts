@@ -2,7 +2,7 @@
 // place of the key that the sent run holds, `limits.listRuns` by the key value finds both, and the step starts when the
 // holder ends. Before, a durable step hashed the text of the key under the field name "key": it took a key of its own,
 // ran beside the holder, and the list by key did not see it.
-// Real worker process (`horsies worker`), real Postgres. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// Real worker process (`perennial worker`), real Postgres. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,8 +12,8 @@ import { describe, test } from "bun:test";
 
 import { Client } from "pg";
 
-import { defineDurableFunction, Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, RunLimit } from "../../horsies/src/index.ts";
-import { BIN_PATH, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunLimit } from "../../perennial/src/index.ts";
+import { BIN_PATH, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -34,14 +34,14 @@ const DEFINITIONS_SOURCE = [
 
 function moduleSource(): string {
   return [
-    `import { defineDurableFunction, Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry, RunLimit } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { defineDurableFunction, Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention, Retry, RunLimit } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     DEFINITIONS_SOURCE,
     `const holdUntilStopped = async (attempt) => { for (let i = 0; i < 800; i += 1) { if (attempt.stopRequest().kind === "STOP_REQUESTED") { return; } await new Promise((resolve) => setTimeout(resolve, 50)); } };`,
     `export const definitions = Definitions({`,
     `  tasks: [implement(work, async (attempt, input) => { if (input.hold) { await holdUntilStopped(attempt); } return ok(null); })],`,
     `  workflows: [implement(flow, async (ctx, input) => { const step = await ctx.runStep(work, input); if (step.kind !== "COMPLETED") { throw new Error("the step did not complete: " + step.kind); } return ok(null); })],`,
     `});`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "one-key-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(100) } });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker: { name: "one-key-worker", sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(100) } });`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `export const app = created.value;`,
     "",
@@ -79,7 +79,7 @@ const SENDER = Definitions({
 });
 
 /** The ids of the runs that hold or wait for a place of `KEY`, in list order. */
-async function runsAt(client: Horsies, role: "HOLDS_PLACE" | "WAITS_FOR_PLACE"): Promise<string[]> {
+async function runsAt(client: Perennial, role: "HOLDS_PLACE" | "WAITS_FOR_PLACE"): Promise<string[]> {
   const page = await client.limits.listRuns(LIMIT_NAME, { role, key: KEY, pageSize: PAGE_SIZE });
 
   assert.equal(page.kind, "FOUND");
@@ -105,7 +105,7 @@ async function until<T>(read: () => Promise<T | undefined>, label: string, stder
 /** The limit keys that the task runs of the work store, one per run. */
 async function storedKeys(pg: Client): Promise<string[]> {
   const rows = await pg.query(
-    "SELECT t.limit_key_digest::text AS key FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id WHERE n.name = $1",
+    "SELECT t.limit_key_digest::text AS key FROM perennial.perennial_task_runs t JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id WHERE n.name = $1",
     ["ts_one_key_work"],
   );
 
@@ -114,7 +114,7 @@ async function storedKeys(pg: Client): Promise<string[]> {
 
 describe("a run limit keyed by an input field, on a live worker", () => {
   test("a sent run and a durable step of one key value share its one place, and the list by key finds both", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "horsies-one-key-"));
+    const directory = mkdtempSync(path.join(tmpdir(), "perennial-one-key-"));
 
     try {
       await withTempDatabase("one_key", async (databaseUrl) => {
@@ -123,7 +123,7 @@ describe("a run limit keyed by an input field, on a live worker", () => {
         writeFileSync(modulePath, moduleSource(), "utf8");
 
         const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
-        const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
+        const created = Perennial.create(SENDER, { database: { url: databaseUrl } });
         const pg = new Client({ connectionString: databaseUrl });
 
         assert.ok(created.kind === "OK");

@@ -8,7 +8,7 @@ from typing import Final, Never
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -35,7 +35,7 @@ from tests.e2e.scenarios.programs.raced_waits import (
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 LABEL: Final = 'R1'
-STOP_SEEN: Final = f'{LABEL}:{horsies.CancelCause.STOPPED_BY_WORKFLOW_CODE.value}'
+STOP_SEEN: Final = f'{LABEL}:{perennial.CancelCause.STOPPED_BY_WORKFLOW_CODE.value}'
 """The key of the effect `saw_stop`: the slow body saw a stop request with the cause of a step that workflow code stopped."""
 ANSWERS: Final = {EndsBy.SIGNAL: 'SIGNAL go', EndsBy.TIME: 'TIME'}
 SLOW_STEP: Final = 1
@@ -44,9 +44,9 @@ STILL_SPAN: Final = timedelta(seconds=3)
 the queue after the wait answers, so a body that does not wait for the end of the slow step starts it in this time."""
 
 STOPPED_JOURNAL: Final = [
-    horsies.StepKind.TASK, horsies.StepKind.WAIT_FOR_FIRST, horsies.StepKind.STOP_STEPS, horsies.StepKind.TASK,
+    perennial.StepKind.TASK, perennial.StepKind.WAIT_FOR_FIRST, perennial.StepKind.STOP_STEPS, perennial.StepKind.TASK,
 ]
-LET_RUN_JOURNAL: Final = [horsies.StepKind.TASK, horsies.StepKind.WAIT_FOR_FIRST, horsies.StepKind.TASK]
+LET_RUN_JOURNAL: Final = [perennial.StepKind.TASK, perennial.StepKind.WAIT_FOR_FIRST, perennial.StepKind.TASK]
 
 
 def _locator(mode: Mode) -> str:
@@ -54,82 +54,82 @@ def _locator(mode: Mode) -> str:
 
 
 async def _start_race(
-    app: horsies.AsyncHorsies, prog: Program, ends_by: EndsBy, unfinished: horsies.Unfinished, url: str
-) -> horsies.DurableRunRef[RaceIn, Raced, Never]:
+    app: perennial.AsyncPerennial, prog: Program, ends_by: EndsBy, unfinished: perennial.Unfinished, url: str
+) -> perennial.DurableRunRef[RaceIn, Raced, Never]:
     """Starts the race, waits until the slow body stands at its gate, and sends the signal when the signal ends the wait."""
     run = await start_workflow(app, prog.race, RaceIn(label=LABEL, ends_by=ends_by, unfinished=unfinished))
     await wait_body_started(url, SLOW, {LABEL}, what='the slow body at its gate')
     match ends_by:
         case EndsBy.SIGNAL:
             signaled = await app.signal(run, Decided(choice='go'))
-            assert isinstance(signaled, horsies.Signaled), signaled
+            assert isinstance(signaled, perennial.Signaled), signaled
         case EndsBy.TIME:
             pass
     return run
 
 
 async def _check_body_waits_for_the_stopped_step(
-    app: horsies.AsyncHorsies, run: horsies.DurableRunRef[RaceIn, Raced, Never], url: str
+    app: perennial.AsyncPerennial, run: perennial.DurableRunRef[RaceIn, Raced, Never], url: str
 ) -> None:
     """The slow body saw its stop request and has not ended: the wait has ended, its stop is recorded and open, and the
     body did not go on."""
     await wait_effects(url, SAW_STOP, {STOP_SEEN}, what='the slow body saw the stop request')
     steps = await inv.steps(app, run)
     assert [step.kind for step in steps] == STOPPED_JOURNAL[:3], steps
-    assert isinstance(steps[1], horsies.StepEnded), f'the wait has not ended when its stop is recorded: {steps[1]}'
-    assert isinstance(steps[2], horsies.StepOpen), f'the stop ended while the stopped body runs: {steps[2]}'
+    assert isinstance(steps[1], perennial.StepEnded), f'the wait has not ended when its stop is recorded: {steps[1]}'
+    assert isinstance(steps[2], perennial.StepOpen), f'the stop ended while the stopped body runs: {steps[2]}'
     assert ledger.body_starts(url, FOLLOW) == []
 
 
 async def _slow_ref(
-    app: horsies.AsyncHorsies, prog: Program, run: horsies.DurableRunRef[RaceIn, Raced, Never]
-) -> horsies.TaskRunRef[Label, Done, Never]:
+    app: perennial.AsyncPerennial, prog: Program, run: perennial.DurableRunRef[RaceIn, Raced, Never]
+) -> perennial.TaskRunRef[Label, Done, Never]:
     return await child_ref(app, run, SLOW_STEP, prog.slow)
 
 
 async def _check_slow_step_stopped(
-    app: horsies.AsyncHorsies, prog: Program, run: horsies.DurableRunRef[RaceIn, Raced, Never], url: str
-) -> horsies.AttemptEnded:
+    app: perennial.AsyncPerennial, prog: Program, run: perennial.DurableRunRef[RaceIn, Raced, Never], url: str
+) -> perennial.AttemptEnded:
     """The slow step ended cancelled by workflow code, by every read, in one attempt that ended before `follow` started.
     Gives that attempt."""
     slow = await _slow_ref(app, prog, run)
     step = await app.step(run, SLOW_STEP, prog.slow)
-    assert isinstance(step, horsies.Found), step
+    assert isinstance(step, perennial.Found), step
     for outcome in (step.value.outcome, await app.wait(slow, max_wait=timedelta(0))):
-        assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled), outcome
-        assert outcome.reason.code is horsies.CancelCause.STOPPED_BY_WORKFLOW_CODE, outcome
+        assert isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.Cancelled), outcome
+        assert outcome.reason.code is perennial.CancelCause.STOPPED_BY_WORKFLOW_CODE, outcome
     state = await app.state(slow)
-    assert isinstance(state, horsies.Found), state
-    assert state.value.state == horsies.RunEnded(end=horsies.RunEndKind.CANCELLED), state
+    assert isinstance(state, perennial.Found), state
+    assert state.value.state == perennial.RunEnded(end=perennial.RunEndKind.CANCELLED), state
     attempts = await inv.attempts(app, slow)
     assert len(attempts) == 1, attempts
     attempt = attempts[0]
-    assert isinstance(attempt, horsies.AttemptEnded), attempt
-    assert isinstance(attempt.end, horsies.AttemptCancelled), attempt
-    assert attempt.end.cause is horsies.CancelCause.STOPPED_BY_WORKFLOW_CODE, attempt
+    assert isinstance(attempt, perennial.AttemptEnded), attempt
+    assert isinstance(attempt.end, perennial.AttemptCancelled), attempt
+    assert attempt.end.cause is perennial.CancelCause.STOPPED_BY_WORKFLOW_CODE, attempt
     went_on = ledger.start_times(url, FOLLOW)[LABEL][0]
     assert attempt.end.ended_at <= went_on, f'the body went on at {went_on}, before the slow step ended: {attempt}'
     return attempt
 
 
 async def _check_end(
-    app: horsies.AsyncHorsies,
+    app: perennial.AsyncPerennial,
     prog: Program,
-    run: horsies.DurableRunRef[RaceIn, Raced, Never],
+    run: perennial.DurableRunRef[RaceIn, Raced, Never],
     url: str,
     *,
     answer: str,
-    journal: list[horsies.StepKind],
-) -> horsies.TaskRunRef[Label, Done, Never]:
+    journal: list[perennial.StepKind],
+) -> perennial.TaskRunRef[Label, Done, Never]:
     """The race ended with `answer` and the steps of `journal`, each recorded ended once; its attempts are the body starts
     of the ledger. Gives the run of `follow`."""
     end = await wait_end(app, run)
-    assert end == horsies.Completed(Raced(answer=answer)), end
-    await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+    assert end == perennial.Completed(Raced(answer=answer)), end
+    await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
     await check_fresh_app_reads(prog.definitions, url, [(run, end)])
     steps = await inv.steps(app, run)
     assert [step.kind for step in steps] == journal, steps
-    assert all(isinstance(step, horsies.StepEnded) for step in steps), steps
+    assert all(isinstance(step, perennial.StepEnded) for step in steps), steps
     follow = await child_ref(app, run, len(journal), prog.follow)
     slow = await _slow_ref(app, prog, run)
     await check_attempts_match_ledger(app, url, {(SLOW, LABEL): slow, (FOLLOW, LABEL): follow})
@@ -148,7 +148,7 @@ async def test_dur_03_a_first_wait_that_stops_the_others_answers_when_the_slow_s
     worker = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        run = await _start_race(app, prog, ends_by, horsies.Unfinished.STOP, url)
+        run = await _start_race(app, prog, ends_by, perennial.Unfinished.STOP, url)
 
         # The stopped body still runs, so the body of the race stands in its wait.
         await _check_body_waits_for_the_stopped_step(app, run, url)
@@ -182,20 +182,20 @@ async def test_dur_03_a_first_wait_that_lets_the_others_run_goes_on_beside_the_s
     worker = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
-        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.Unfinished.LET_RUN, url)
+        run = await _start_race(app, prog, EndsBy.SIGNAL, perennial.Unfinished.LET_RUN, url)
 
         # The body goes on while the slow step stands at its gate, and nothing asks the step to stop.
         await wait_body_started(url, FOLLOW, {LABEL}, what='the body after the wait')
         await pass_database_time(app, STILL_SPAN, 'the slow step runs beside the body')
         steps = await inv.steps(app, run)
         assert [step.kind for step in steps] == LET_RUN_JOURNAL, steps
-        assert isinstance(steps[0], horsies.StepOpen) and isinstance(steps[2], horsies.StepOpen), steps
+        assert isinstance(steps[0], perennial.StepOpen) and isinstance(steps[2], perennial.StepOpen), steps
         assert ledger.effects(url) == []
 
         # The slow step applies its effect and completes while `follow` still stands at its gate.
         ledger.open_gate(url, gate_name(SLOW, LABEL))
         slow = await _slow_ref(app, prog, run)
-        assert await wait_end(app, slow) == horsies.Completed(Done(stage=SLOW, label=LABEL))
+        assert await wait_end(app, slow) == perennial.Completed(Done(stage=SLOW, label=LABEL))
         inv.check_effects_once(url, {SLOW: {LABEL}})
 
         ledger.open_gate(url, gate_name(FOLLOW, LABEL))
@@ -216,7 +216,7 @@ async def test_dur_03_a_first_wait_that_stops_the_others_keeps_its_answer_and_it
     first = scenario.workers.start(_locator(mode), name='w1')
     async with open_app(prog.definitions, url) as app:
         first_id = await live_worker_id(app, first.pid)
-        run = await _start_race(app, prog, EndsBy.SIGNAL, horsies.Unfinished.STOP, url)
+        run = await _start_race(app, prog, EndsBy.SIGNAL, perennial.Unfinished.STOP, url)
         await _check_body_waits_for_the_stopped_step(app, run, url)
         first.kill_tree()
 

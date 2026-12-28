@@ -345,7 +345,7 @@ pub enum AttemptEnd {
     EndUnknown { pid: ProcessId },
     /// The body returned at a worker drain: it saw the stop request of the
     /// drain and left its attempt unfinished. The worker releases the begun
-    /// attempt to the queue (`horsies_release_begun_attempt`): the attempt
+    /// attempt to the queue (`perennial_release_begun_attempt`): the attempt
     /// number and the retry count stay, and no retry is used.
     ReleasedAtDrain { start: AttemptStart },
     /// The run got a stop request while it ran (a cancel, the ending of its

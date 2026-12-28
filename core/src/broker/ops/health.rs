@@ -168,7 +168,7 @@ pub enum SchemaAdmission {
 /// The migrations stored in the database against this build's chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaFacts {
-    /// The versions of `horsies_migrations`, ascending.
+    /// The versions of `perennial_migrations`, ascending.
     pub stored_versions: Vec<i64>,
     /// The version of this build's chain.
     pub expected_version: i64,
@@ -633,7 +633,7 @@ pub fn build_health_report(facts: HealthFacts) -> HealthReport {
 
 static READ_MIGRATION_VERSIONS: TypedStatement = TypedStatement::new(
     "ops_health_read_migration_versions",
-    "SELECT version, checksum, min_compatible_version FROM horsies.horsies_migrations \
+    "SELECT version, checksum, min_compatible_version FROM perennial.perennial_migrations \
      ORDER BY version ASC LIMIT $1",
     &[ParameterType::Int8],
 );
@@ -642,18 +642,18 @@ static READ_ENDING_FACTS: TypedStatement = TypedStatement::new(
     "ops_health_read_ending_facts",
     "WITH open_runs AS ( \
          SELECT state, ending_started_at, end_window_ends_at \
-         FROM horsies.horsies_workflow_runs \
+         FROM perennial.perennial_workflow_runs \
          WHERE ended_at IS NULL \
          LIMIT $1 \
      ) \
      SELECT \
          count(*) AS scanned, \
          count(*) FILTER (WHERE state IN (4, 5)) AS ending_runs, \
-         (max(extract(epoch FROM horsies.horsies_now() - ending_started_at)) \
+         (max(extract(epoch FROM perennial.perennial_now() - ending_started_at)) \
              FILTER (WHERE state IN (4, 5)))::float8 AS longest_ending_secs, \
          count(*) FILTER ( \
              WHERE state IN (1, 2, 3, 6) \
-               AND end_window_ends_at < horsies.horsies_now() - ($2::bigint * interval '1 second') \
+               AND end_window_ends_at < perennial.perennial_now() - ($2::bigint * interval '1 second') \
          ) AS overdue_end_windows \
      FROM open_runs",
     &[ParameterType::Int8, ParameterType::Int8],

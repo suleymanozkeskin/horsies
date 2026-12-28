@@ -45,7 +45,7 @@ async fn the_wake_up_lock_of_an_open_tree_does_not_make_the_purge_wait() {
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &leaf.pinning],
         )
         .await
@@ -86,7 +86,7 @@ async fn an_operator_command_on_an_ended_tree_is_skipped_and_the_tree_goes_at_th
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
-            "SELECT id FROM horsies.horsies_workflow_runs \
+            "SELECT id FROM perennial.perennial_workflow_runs \
              WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
             &[&held, &class],
         )
@@ -177,7 +177,7 @@ async fn a_signal_holding_the_run_lock_of_an_ended_tree_makes_the_purge_skip_it(
     holder.batch_execute("BEGIN").await.expect("begin");
     holder
         .query(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &held],
         )
         .await
@@ -239,7 +239,7 @@ async fn a_close_holding_the_range_lock_keeps_the_seal_out_and_the_next_pass_pur
     );
     let state: i16 = client
         .query_one(
-            "SELECT state FROM horsies.horsies_partition_ranges WHERE range_id = $1",
+            "SELECT state FROM perennial.perennial_partition_ranges WHERE range_id = $1",
             &[&range_id],
         )
         .await

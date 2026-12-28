@@ -1,6 +1,6 @@
-// horsies public API v10, TypeScript client: `horsies/sets`, the exact sets of the calls. The outcomes of each call
+// Perennial public API v10, TypeScript client: `perennial-engine/sets`, the exact sets of the calls. The outcomes of each call
 // (`SendOutcome`), its reasons (`SendReason`), the answers of held calls (`HeldSendAnswer`) and the codes of each reason
-// (`SendDeploy`). A program names one of them to type a value that it passes on. The outcomes themselves are in `horsies`.
+// (`SendDeploy`). A program names one of them to type a value that it passes on. The outcomes themselves are in `perennial`.
 
 import type {
   AlreadyFired, AlreadyRerun, AlreadySent, AlreadyStarted, ApplyRefused, AttemptLostClaim, BatchItemKeyConflict,
@@ -29,7 +29,7 @@ import type {
   TaskRunIsStepOfWorkflowRun, TaskRunStateCode, TokenOfAnotherRun, TransientError, ValueErased,
   VersionMoveChangesRunLimit, VersionMoveDropsBufferedSignal, WorkerAlreadyDeclaredDead, WorkerNotFound,
   WorkflowRunStateCode,
-} from "./horsies.js";
+} from "./perennial.js";
 import type {
   AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, LostSignal, RerunTaskTargetReason, RerunWorkflowTargetReason,
   RunCommandTargetReason, SignalOrStartTargetReason, SignalTargetReason,
@@ -41,7 +41,7 @@ export type TxBatchSendReason = BatchItemRefused | TxBatchSendTransactionFailure
 export type TxKeyedBatchSendReason = BatchItemRefused | TxKeyedBatchSendTransactionFailure | TxKeyedBatchSendFaults;
 export type OutboxSendReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type OutboxBatchSendReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
-/** The reasons of a held call that horsies applied after the commit. */
+/** The reasons of a held call that Perennial applied after the commit. */
 export type HeldSendReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 export type HeldBatchSendReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 export type HeldKeyedBatchSendReason =
@@ -228,7 +228,7 @@ export type RunEndReason =
   | EndJoinNotMet
   | NodeSkipped
   | ChildStepKeptRunning;
-/** The outcome of `app.inTransaction` (horsies owns `BEGIN` and `COMMIT` in TypeScript, because node-pg has no
+/** The outcome of `app.inTransaction` (Perennial owns `BEGIN` and `COMMIT` in TypeScript, because node-pg has no
  * transaction scope): a write of three facts, plus `ROLLED_BACK`. */
 export type TransactionOutcome<T> = Committed<T> | RolledBack<T> | NotCommitted | MaybeCommitted<T>;
 export type SendReason = RunLimitFull | SendFaults;
@@ -2866,7 +2866,7 @@ export type OutboxInstallDeploy =
   | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SESSION_URL_KEEPS_NO_SESSION_STATE"
-  | "APP_DATABASE_READ_REFUSED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_READ_REFUSED" | "APP_DATABASE_IS_ENGINE_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
   | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION";
 export type OutboxInstallInvalid =
   | "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
@@ -2925,13 +2925,13 @@ export type ServeDeploy =
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "RUN_LIMIT_WAIT_CYCLE_WITH_ANOTHER_BUILD"
   | "WORKFLOW_FORM_CONFLICT" | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA"
   | "SCHEDULE_NAME_OWNED_BY_OTHER_SET" | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED"
-  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
-  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX"
-  | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
-  | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
-  | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
-  | "CHILD_BASELINE_OVER_LIMIT" | "APP_PRELOAD_REFUSED" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
-  | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
+  | "APP_DATABASE_IS_ENGINE_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD" | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+  | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE"
+  | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED"
+  | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED"
+  | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT"
+  | "APP_PRELOAD_REFUSED" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED"
+  | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 

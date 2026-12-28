@@ -11,7 +11,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution,
     Graph, GraphBuilder, GraphCall, GraphEnd, GraphSpec, NoError, RunLimit, RunStop, Signal, Task,
     TaskSpec, WhenFull, Worker, WorkflowContext,
@@ -81,7 +81,7 @@ pub fn turn(node: &str) -> Turn {
 }
 
 pub struct OpenGate;
-#[horsies::task]
+#[perennial::task]
 impl Task for OpenGate {
     const NAME: &'static str = "grf02_open_gate";
     type Input = SiblingsIn;
@@ -100,7 +100,7 @@ impl Task for OpenGate {
 }
 
 pub struct TakeTurn;
-#[horsies::task]
+#[perennial::task]
 impl Task for TakeTurn {
     const NAME: &'static str = "grf02_take_turn";
     type Input = Turn;
@@ -118,7 +118,7 @@ impl Task for TakeTurn {
 }
 
 pub struct HoldTurn;
-#[horsies::task]
+#[perennial::task]
 impl Task for HoldTurn {
     const NAME: &'static str = "grf02_hold_turn";
     type Input = Turn;
@@ -136,7 +136,7 @@ impl Task for HoldTurn {
 }
 
 pub struct TurnFlow;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for TurnFlow {
     const NAME: &'static str = "grf02_turn_flow";
     const VERSION: u16 = 1;
@@ -155,7 +155,7 @@ impl DurableFunction for TurnFlow {
 }
 
 pub struct TurnGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for TurnGraph {
     const NAME: &'static str = "grf02_turn_graph";
     const VERSION: u16 = 1;
@@ -173,7 +173,7 @@ impl Graph for TurnGraph {
 }
 
 pub struct Siblings;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for Siblings {
     const NAME: &'static str = "grf02_siblings";
     const VERSION: u16 = 1;

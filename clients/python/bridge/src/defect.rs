@@ -1,10 +1,10 @@
 //! Defect conversion across the PyO3 boundary.
 //!
-//! `horsies-core` raises programmer defects and unrecoverable failures as
-//! `HorsiesDefect` panic payloads. Every PyO3 entry catches panics via
+//! `perennial-core` raises programmer defects and unrecoverable failures as
+//! `PerennialDefect` panic payloads. Every PyO3 entry catches panics via
 //! `catch_defect` or `bridge::guard`, converts the payload with
-//! `horsies_core::refusal::defect_of_panic`, and raises the Python
-//! `HorsiesDefect` class registered through `set_defect_class` (falling back
+//! `perennial_core::refusal::defect_of_panic`, and raises the Python
+//! `PerennialDefect` class registered through `set_defect_class` (falling back
 //! to `CoreDefect`).
 
 #![deny(
@@ -20,7 +20,7 @@ use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 
-use horsies_core::refusal::{defect_of_panic, CoreComponent, DefectSubject, HorsiesDefect};
+use perennial_core::refusal::{defect_of_panic, CoreComponent, DefectSubject, PerennialDefect};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
@@ -28,15 +28,15 @@ use pyo3::prelude::*;
 use crate::shared_object::replace_shared;
 
 create_exception!(
-    horsies._core,
+    perennial._core,
     CoreDefect,
     PyException,
-    "Unrecoverable defect raised by horsies-core across the PyO3 boundary."
+    "Unrecoverable defect raised by perennial-core across the PyO3 boundary."
 );
 
 static DEFECT_CLASS: Mutex<Option<Py<PyAny>>> = Mutex::new(None);
 
-/// Register the Python `HorsiesDefect` exception class used when core raises
+/// Register the Python `PerennialDefect` exception class used when core raises
 /// a defect across the PyO3 boundary.
 #[pyfunction]
 pub fn set_defect_class(py: Python<'_>, cls: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -56,13 +56,13 @@ pub fn set_defect_class(py: Python<'_>, cls: &Bound<'_, PyAny>) -> PyResult<()> 
     Ok(())
 }
 
-/// Convert a core `HorsiesDefect` into a Python `PyErr` (`HorsiesDefect` if
+/// Convert a core `PerennialDefect` into a Python `PyErr` (`PerennialDefect` if
 /// registered, otherwise `CoreDefect` with `subject` and `cause` attributes).
-pub fn defect_py_err(py: Python<'_>, defect: &HorsiesDefect) -> PyErr {
+pub fn defect_py_err(py: Python<'_>, defect: &PerennialDefect) -> PyErr {
     custom_defect_py_err(py, &defect.subject.text(), &defect.cause.text())
 }
 
-/// Build a Python `HorsiesDefect` (or `CoreDefect`) `PyErr` from subject and
+/// Build a Python `PerennialDefect` (or `CoreDefect`) `PyErr` from subject and
 /// cause text.
 pub fn custom_defect_py_err(py: Python<'_>, subject: &str, cause: &str) -> PyErr {
     let registered = DEFECT_CLASS
@@ -83,14 +83,14 @@ pub fn custom_defect_py_err(py: Python<'_>, subject: &str, cause: &str) -> PyErr
     err
 }
 
-/// Convert a caught Rust panic payload into a `HorsiesDefect` using the core
+/// Convert a caught Rust panic payload into a `PerennialDefect` using the core
 /// defect converter.
-pub fn panic_to_defect(payload: Box<dyn Any + Send>, component: CoreComponent) -> HorsiesDefect {
+pub fn panic_to_defect(payload: Box<dyn Any + Send>, component: CoreComponent) -> PerennialDefect {
     defect_of_panic(payload, DefectSubject::Component(component))
 }
 
 /// Run a synchronous closure at the PyO3 boundary, converting any Rust panic
-/// (including `HorsiesDefect::raise`) into `HorsiesDefect` / `CoreDefect`.
+/// (including `PerennialDefect::raise`) into `PerennialDefect` / `CoreDefect`.
 pub fn catch_defect<T>(
     py: Python<'_>,
     component: CoreComponent,
@@ -105,7 +105,7 @@ pub fn catch_defect<T>(
     }
 }
 
-/// Register `CoreDefect` and `set_defect_class` on `horsies._core`.
+/// Register `CoreDefect` and `set_defect_class` on `perennial._core`.
 pub fn add_defect(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let core_defect_ty = py.get_type::<CoreDefect>();

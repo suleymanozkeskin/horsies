@@ -1,4 +1,4 @@
-// Plain domain types for keyed_send. No horsies name.
+// Plain domain types for keyed_send. No Perennial name.
 
 export const REPORT_FORMATS = ["PDF", "CSV", "JSON"] as const;
 export type ReportFormat = (typeof REPORT_FORMATS)[number];

@@ -36,7 +36,7 @@ use crate::worker::executor::supervisor::{wait_for_exit, ChildExit, ChildLost, E
 use crate::worker::liveness::WorkerLivenessTiming;
 
 /// The time from the end of the kill wait of a lost child until none of its
-/// code can write to horsies any more.
+/// code can write to Perennial any more.
 ///
 /// The child gets no seat lease after its loss, so its last lease ends at
 /// most the self-stop bound after that loss, and the child ends itself then.

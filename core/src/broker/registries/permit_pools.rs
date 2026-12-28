@@ -3,7 +3,7 @@
 //!
 //! The capacities of a pool sum to its limit, or to the permits in use while
 //! more entries run than the limit allows. No permit of such a pool is free,
-//! and `horsies_return_permits` gives up each returned permit above the
+//! and `perennial_return_permits` gives up each returned permit above the
 //! limit, so the claims obey a lowered cap from the registration on.
 //!
 //! A new pool counts the entries that run when it is made: every claimed
@@ -65,7 +65,7 @@ impl PoolOwner {
             )),
             (Self::CLUSTER_KIND, _) => Ok(Self::Cluster),
             (code, _) => Err(RegistrationError::StoredCodeUnexpected {
-                column: "horsies_queue_permit_pools.kind",
+                column: "perennial_queue_permit_pools.kind",
                 code,
             }),
         }
@@ -146,40 +146,42 @@ type Stripes = BTreeMap<i16, StripePermits>;
 type InUse = BTreeMap<i16, i32>;
 
 const READ_POOLS_SQL: &str = "SELECT pool_id, kind, queue_id, permit_limit, stripe_count \
-     FROM horsies.horsies_queue_permit_pools \
+     FROM perennial.perennial_queue_permit_pools \
      ORDER BY pool_id";
 
 const READ_STRIPES_SQL: &str = "SELECT stripe, capacity, free \
-     FROM horsies.horsies_queue_permit_stripes \
+     FROM perennial.perennial_queue_permit_stripes \
      WHERE pool_id = $1 \
      ORDER BY stripe";
 
 const LOCK_STRIPES_SQL: &str = "SELECT stripe, capacity, free \
-     FROM horsies.horsies_queue_permit_stripes \
+     FROM perennial.perennial_queue_permit_stripes \
      WHERE pool_id = $1 \
      ORDER BY stripe \
      FOR UPDATE";
 
-const INSERT_POOL_SQL: &str = "INSERT INTO horsies.horsies_queue_permit_pools \
+const INSERT_POOL_SQL: &str = "INSERT INTO perennial.perennial_queue_permit_pools \
          (pool_id, permit_limit, queue_id, kind, stripe_count) \
      VALUES ($1, $2, $3, $4, $5)";
 
-const UPDATE_POOL_SQL: &str = "UPDATE horsies.horsies_queue_permit_pools \
+const UPDATE_POOL_SQL: &str = "UPDATE perennial.perennial_queue_permit_pools \
      SET permit_limit = $2, stripe_count = $3 \
      WHERE pool_id = $1";
 
-const OWE_PERMIT_NOTICE_SQL: &str = "SELECT horsies.horsies_owe_permit_notice($1::int2, $2::int2)";
+const OWE_PERMIT_NOTICE_SQL: &str =
+    "SELECT perennial.perennial_owe_permit_notice($1::int2, $2::int2)";
 
-const DELETE_POOL_SQL: &str = "DELETE FROM horsies.horsies_queue_permit_pools WHERE pool_id = $1";
+const DELETE_POOL_SQL: &str =
+    "DELETE FROM perennial.perennial_queue_permit_pools WHERE pool_id = $1";
 
-const WRITE_STRIPES_SQL: &str = "INSERT INTO horsies.horsies_queue_permit_stripes \
+const WRITE_STRIPES_SQL: &str = "INSERT INTO perennial.perennial_queue_permit_stripes \
          (pool_id, stripe, capacity, free) \
      SELECT $1::int2, s.stripe, s.capacity, s.free \
      FROM unnest($2::int2[], $3::int4[], $4::int4[]) AS s(stripe, capacity, free) \
      ON CONFLICT (pool_id, stripe) DO UPDATE \
      SET capacity = EXCLUDED.capacity, free = EXCLUDED.free";
 
-const DELETE_OTHER_STRIPES_SQL: &str = "DELETE FROM horsies.horsies_queue_permit_stripes \
+const DELETE_OTHER_STRIPES_SQL: &str = "DELETE FROM perennial.perennial_queue_permit_stripes \
      WHERE pool_id = $1 AND stripe <> ALL ($2::int2[])";
 
 /// A queue table: its claimed entries hold permits.
@@ -251,7 +253,7 @@ async fn create_pool(
     owner: PoolOwner,
     cap: PermitCap,
 ) -> Result<i16, RegistrationError> {
-    let pool_id = next_smallint_id(tx, "horsies_queue_permit_pools", "pool_id").await?;
+    let pool_id = next_smallint_id(tx, "perennial_queue_permit_pools", "pool_id").await?;
     let _inserted = tx
         .execute(
             INSERT_POOL_SQL,
@@ -288,12 +290,12 @@ async fn create_pool(
 fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
     let (table, id, is_claimed) = match table {
         QueueTable::Attempts => (
-            "horsies_attempt_queue",
+            "perennial_attempt_queue",
             "task_run_id",
             "q.claimed_at IS NOT NULL",
         ),
         QueueTable::WakeUps => (
-            "horsies_wake_up_queue",
+            "perennial_wake_up_queue",
             "workflow_run_id",
             "q.worker_id IS NOT NULL",
         ),
@@ -303,7 +305,7 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
             "queue_stripe",
             format!(
                 "AND q.route_id IN ( \
-                     SELECT r.route_id FROM horsies.horsies_claim_routes r \
+                     SELECT r.route_id FROM perennial.perennial_claim_routes r \
                      WHERE r.queue_id = {queue_id} \
                  ) "
             ),
@@ -313,7 +315,7 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
     format!(
         "WITH running AS MATERIALIZED ( \
              SELECT q.{id} \
-             FROM horsies.{table} q \
+             FROM perennial.{table} q \
              WHERE {is_claimed} {of_owner}\
              ORDER BY q.{id} \
              FOR UPDATE OF q \
@@ -323,7 +325,7 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
              FROM running \
          ), \
          counted AS ( \
-             UPDATE horsies.{table} q \
+             UPDATE perennial.{table} q \
              SET {stripe_column} = p.stripe \
              FROM placed p \
              WHERE q.{id} = p.{id} \
@@ -466,7 +468,7 @@ mod linear_batch_tests {
     async fn the_write_of_the_permit_stripes_is_linear() {
         assert_linear_in_the_batch(
             "",
-            &["horsies_queue_permit_stripes"],
+            &["perennial_queue_permit_stripes"],
             &[BatchStatement {
                 name: "WRITE_STRIPES_SQL",
                 sql: WRITE_STRIPES_SQL,

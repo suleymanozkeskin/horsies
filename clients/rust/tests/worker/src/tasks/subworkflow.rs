@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, DurableFunction, DurableFunctionSpec, Execution, Graph,
     GraphBuilder, GraphEnd, GraphSpec, NoError, NodeOutcome, NodeOutcomeValue, Retention,
     RunDeadline, RunStop, Task, TaskSpec, WorkflowContext, sets::GraphNodeEndReason,
@@ -19,7 +19,7 @@ pub struct ChildDoubleInput {
 }
 
 pub struct ChildDoubleTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for ChildDoubleTask {
     const NAME: &'static str = "e2e_subwf_child_double";
     type Input = ChildDoubleInput;
@@ -47,7 +47,7 @@ impl Task for ChildDoubleTask {
 
 /// Leaf child graph: produces `input.value` (or fails when `should_fail`).
 pub struct LeafChildGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for LeafChildGraph {
     const NAME: &'static str = "e2e_leaf_child_graph";
     const VERSION: u16 = 1;
@@ -73,7 +73,7 @@ impl Graph for LeafChildGraph {
 
 /// Parent graph: invokes `LeafChildGraph`, then doubles its output.
 pub struct ParentGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for ParentGraph {
     const NAME: &'static str = "e2e_parent_graph";
     const VERSION: u16 = 1;
@@ -106,7 +106,7 @@ impl Graph for ParentGraph {
 
 /// Grandparent graph: invokes `ParentGraph` (3 levels deep!).
 pub struct GrandparentGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for GrandparentGraph {
     const NAME: &'static str = "e2e_grandparent_graph";
     const VERSION: u16 = 1;
@@ -139,7 +139,7 @@ impl Graph for GrandparentGraph {
 
 /// Durable parent invoking `LeafChildGraph` as a durable child step!
 pub struct DurableParentWf;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for DurableParentWf {
     const NAME: &'static str = "e2e_durable_parent_wf";
     const VERSION: u16 = 1;

@@ -27,7 +27,7 @@ import {
   ok,
   Retention,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 export const addItem = defineSignal({
   name: "add_item",
@@ -78,11 +78,11 @@ export const definitions = Definitions({ workflows: [basketBody] });
 `app.ts`:
 
 ```ts title="app.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./basket.ts";
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -99,11 +99,11 @@ export const app = created.value;
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies, Once } from "horsies";
+import { Duration, Perennial, Once } from "perennial-engine";
 
 import { addItem, basket, definitions } from "./basket.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 const WAIT = { maxWait: Duration.seconds(30) };
@@ -158,8 +158,8 @@ try {
 ```
 
 ```bash
-horsies check app.ts
-horsies worker app.ts
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -215,11 +215,11 @@ The declaration of the signal says whether it takes a match key:
 | `"NOT_TAKEN"` (the default) | They give no match key. |
 | `"REQUIRED"` | Each of them gives one. |
 
-The type refuses a call of the other form. In plain JavaScript, a send gives `NOT_SIGNALED` with `INVALID_CALL`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+The type refuses a call of the other form. In plain JavaScript, a send gives `NOT_SIGNALED` with `INVALID_CALL`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `perennial check` reports the same two codes for a graph.
 
-Give each declaration of one signal name of a workflow the same rule, in all its versions. `horsies check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
+Give each declaration of one signal name of a workflow the same rule, in all its versions. `perennial check` reports `SIGNAL_MATCH_KEY_RULE_CONFLICT` for two rules. For another rule in a new version, give the signal a new name while the old version stays declared.
 
-A match key has 1 to 255 bytes. A send with a key of another size gives `NOT_SIGNALED` with `TEXT_SIZE_OUT_OF_RANGE`. `horsies check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
+A match key has 1 to 255 bytes. A send with a key of another size gives `NOT_SIGNALED` with `TEXT_SIZE_OUT_OF_RANGE`. `perennial check` reports `SIGNAL_MATCH_KEY_SIZE_OUT_OF_RANGE` for such a key in a graph.
 
 A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SIGNAL_NOT_CONSUMED_AT_END_EVENT` names the signal.
 
@@ -229,7 +229,7 @@ A key with a wrong text is not refused: the signal stays in the buffer. When the
 
 ## Replies
 
-A body answers a received signal with `await ctx.reply(received, value)`. `received` is the answer of the signal member: `ctx.wait` gives it directly. `ctx.waitFirst` and `ctx.waitFirstList` give it in `answer`: match `member` (or read `index`) first, then use `answer`. A second reply to one signal is a defect (`HorsiesDefect`).
+A body answers a received signal with `await ctx.reply(received, value)`. `received` is the answer of the signal member: `ctx.wait` gives it directly. `ctx.waitFirst` and `ctx.waitFirstList` give it in `answer`: match `member` (or read `index`) first, then use `answer`. A second reply to one signal is a defect (`PerennialDefect`).
 
 The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 
@@ -240,7 +240,7 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `STILL_OPEN` | `maxWait` passed. |
 | `NOT_READ` | The wait could not read. A receiving run that is not in the database gives the reasons of every read of an absent run: `RUN_NOT_FOUND`, `RUN_NOT_FOUND_MAY_STILL_COMMIT`, `RUN_DROPPED_BY_RETENTION` or `RUN_DROPPED_OUTSIDE_RETENTION`. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. An absent receiving run gives the same four reasons there. List the receiving durable function in `otherTargets`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as the member of `wait`, or as a member of `waitFirst` or `waitAll`. An absent receiving run gives the same four reasons there. List the receiving durable function in `otherTargets`: `perennial check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 
@@ -272,11 +272,11 @@ A run that waits for a signal holds no seat and no process after a short linger 
 `restart.ts` has two steps. The step `first` starts a basket of two items and sends the first item. The step `second` sends the second item. `finish.ts` waits for the end of the run.
 
 ```ts title="restart.ts"
-import { Duration, Horsies, WorkflowRunId } from "horsies";
+import { Duration, Perennial, WorkflowRunId } from "perennial-engine";
 
 import { addItem, basket, definitions } from "./basket.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 const WAIT = { maxWait: Duration.seconds(30) };
@@ -307,11 +307,11 @@ try {
 ```
 
 ```ts title="finish.ts"
-import { Duration, Horsies, WorkflowRunId } from "horsies";
+import { Duration, Perennial, WorkflowRunId } from "perennial-engine";
 
 import { basket, definitions } from "./basket.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 try {
@@ -327,24 +327,24 @@ try {
 The commands run the steps with a worker stop between them. The first worker ends with the first stop signal, and no worker runs while `second` sends:
 
 ```bash
-horsies worker app.ts &
+perennial worker app.ts &
 bun restart.ts first | tee first.out
 RUN=$(tail -1 first.out)
 kill -TERM %1 && wait %1
 bun restart.ts second "$RUN"
-horsies worker app.ts &
+perennial worker app.ts &
 bun finish.ts "$RUN"
 ```
 
 ```text
 first item, position 1
-wr_AQIBool8UihwAJh6BwCoKEy0BgHodQ
+wr_AQIBool8UihwAJh6BwCoKEy0GKD24g
 signal sent with no worker: DELIVERED
 basket: ["apple","pear"]
 ```
 
 ## Next Steps
 
-- [Durable Functions](/horsies/typescript/concepts/workflows/durable-functions/)
-- [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/)
-- [Retrieving Results](/horsies/typescript/tasks/retrieving-results/)
+- [Durable Functions](/perennial/typescript/concepts/workflows/durable-functions/)
+- [Workflow API](/perennial/typescript/concepts/workflows/workflow-api/)
+- [Retrieving Results](/perennial/typescript/tasks/retrieving-results/)

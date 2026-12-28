@@ -5,7 +5,7 @@ import {
   Duration,
   EndHook,
   EndRequest,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -22,8 +22,8 @@ import {
   ignore,
   implement,
   ok,
-} from "horsies";
-import type { TaskResult, WorkflowContext, WorkflowResult } from "horsies";
+} from "perennial-engine";
+import type { TaskResult, WorkflowContext, WorkflowResult } from "perennial-engine";
 import type {
   DisputeAuditClient,
   EscrowClient,
@@ -536,14 +536,14 @@ export function createDisputeApp(
   scanner: EvidenceImageScanner,
   surveys: SurveyClient,
   audit: DisputeAuditClient,
-): Horsies {
+): Perennial {
   const defs = buildDisputeDefinitions(escrow, scanner, surveys, audit);
   const checked = check(defs);
   if (checked.kind !== "OK") {
     throw new Error(`Invalid dispute config: ${checked.error.problems[0].code}`);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "marketplace-dispute-worker",

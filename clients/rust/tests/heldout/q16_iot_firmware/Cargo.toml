@@ -1,4 +1,4 @@
-# Held-out program q16 (IoT firmware fleet) on the horsies API v10 Rust crate.
+# Held-out program q16 (IoT firmware fleet) on the Perennial API v10 Rust crate.
 [package]
 name = "q16-iot-firmware"
 version = "0.1.0"
@@ -7,7 +7,7 @@ rust-version = "1.91"
 publish = false
 
 [dependencies]
-horsies.workspace = true
+perennial-engine.workspace = true
 serde.workspace = true
 
 [lints]

@@ -1,4 +1,4 @@
-name: horsies-pgbouncer-tests
+name: perennial-pgbouncer-tests
 
 services:
   postgres:
@@ -8,11 +8,11 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: testpassword
-      POSTGRES_DB: horsies
+      POSTGRES_DB: perennial
     ports:
       - "15432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -30,7 +30,7 @@ services:
       - ./pgbouncer-transaction.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -48,7 +48,7 @@ services:
       - ./pgbouncer-session.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -66,7 +66,7 @@ services:
       - ./pgbouncer-prepared.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -84,7 +84,7 @@ services:
       - ./pgbouncer-statement.ini:/etc/pgbouncer/pgbouncer.ini:ro
       - ./userlist.txt:/etc/pgbouncer/userlist.txt:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d horsies"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U postgres -d perennial"]
       interval: 5s
       timeout: 5s
       retries: 20

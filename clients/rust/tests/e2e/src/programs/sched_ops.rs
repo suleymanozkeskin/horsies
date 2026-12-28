@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use chrono_tz::UTC;
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, InvalidConfig, NoError, Origin, RunStop, Schedule,
@@ -52,7 +52,7 @@ pub fn fire_key(origin: &Origin) -> String {
 macro_rules! effect_body {
     ($struct:ident, name = $name:literal, effect = $effect:literal) => {
         pub struct $struct;
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -78,7 +78,7 @@ effect_body!(RollNode, name = "sch02_roll", effect = "nightly");
 effect_body!(AuditStep, name = "sch02_audit_step", effect = "audit");
 
 pub struct NightlyGraph;
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for NightlyGraph {
     const NAME: &'static str = "sch02_nightly_graph";
     const VERSION: u16 = 1;
@@ -102,7 +102,7 @@ impl Graph for NightlyGraph {
 }
 
 pub struct Audit;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Audit {
     const NAME: &'static str = "sch02_audit";
     const VERSION: u16 = 1;
@@ -203,22 +203,22 @@ pub type TickRef = TaskRunRef<Label, Done, NoError>;
 pub type AuditRef = DurableRunRef<Label, Done, NoError>;
 pub type NightlyRef = GraphRunRef<Label, Done>;
 
-pub fn tick_ref(id: horsies::TaskRunId) -> TickRef {
+pub fn tick_ref(id: perennial::TaskRunId) -> TickRef {
     Tick::ref_of(id)
 }
 
-pub fn audit_ref(id: horsies::WorkflowRunId) -> AuditRef {
+pub fn audit_ref(id: perennial::WorkflowRunId) -> AuditRef {
     Audit::ref_of(id)
 }
 
-pub fn nightly_ref(id: horsies::WorkflowRunId) -> NightlyRef {
+pub fn nightly_ref(id: perennial::WorkflowRunId) -> NightlyRef {
     NightlyGraph::ref_of(id)
 }
 
-pub fn audit_definition() -> horsies::DefinitionRef<AuditRef> {
+pub fn audit_definition() -> perennial::DefinitionRef<AuditRef> {
     Audit::definition()
 }
 
-pub fn nightly_definition() -> horsies::DefinitionRef<NightlyRef> {
+pub fn nightly_definition() -> perennial::DefinitionRef<NightlyRef> {
     NightlyGraph::definition()
 }

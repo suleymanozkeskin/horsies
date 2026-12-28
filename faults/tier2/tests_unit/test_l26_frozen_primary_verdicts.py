@@ -12,15 +12,15 @@ from typing import Any
 
 import pytest
 
-from horsies import (
+from perennial import (
     CallName,
     Completed,
-    Err as HorsiesErr,
+    Err as PerennialErr,
     ReplyLost,
     LostReply,
     MaybeSent,
     NotSent,
-    Ok as HorsiesOk,
+    Ok as PerennialOk,
     ReasonSubject,
     RetryCondition,
     TransientCode,
@@ -322,12 +322,12 @@ class _FakeMetricsClient(WorkerMetricsClient):
 
 def _held_ends_text(count: int, *, worker_id: str) -> str:
     return (
-        '# HELP horsies_finalize_held_ends The ends that the worker holds.\n'
-        '# TYPE horsies_finalize_held_ends gauge\n'
-        f'horsies_finalize_held_ends {count}\n'
-        '# HELP horsies_worker_info Always 1.\n'
-        '# TYPE horsies_worker_info gauge\n'
-        f'horsies_worker_info{{version="0.8.2",profile="fault-worker",worker_id="{worker_id}"}} 1\n'
+        '# HELP perennial_finalize_held_ends The ends that the worker holds.\n'
+        '# TYPE perennial_finalize_held_ends gauge\n'
+        f'perennial_finalize_held_ends {count}\n'
+        '# HELP perennial_worker_info Always 1.\n'
+        '# TYPE perennial_worker_info gauge\n'
+        f'perennial_worker_info{{version="0.8.2",profile="fault-worker",worker_id="{worker_id}"}} 1\n'
     )
 
 
@@ -665,7 +665,7 @@ def _real_node_task(run_id: str, *, attempt_count: int) -> TaskDetail:
     )
 
 
-def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
+def test_summarize_inflight_workflow_outcome_with_real_perennial_models() -> None:
     wf_detail = _real_workflow_detail()
     assert not hasattr(wf_detail, 'tasks')
     run_a = '00000000-0000-4000-8000-000000000000'
@@ -709,7 +709,7 @@ def test_summarize_inflight_workflow_outcome_with_real_horsies_models() -> None:
 
     failed_outcome = asyncio.run(
         summarize_inflight_workflow_outcome(
-            HorsiesErr('L26_FAIL'),  # type: ignore[arg-type]
+            PerennialErr('L26_FAIL'),  # type: ignore[arg-type]
             wf_detail,
             expected_output='l26_wf_abc123:B',
             read_node_task=_read_node_task,

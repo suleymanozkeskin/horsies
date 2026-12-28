@@ -15,7 +15,7 @@ import {
   Cap,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   PROCESS_LOSS_CODES,
   Queue,
   Retention,
@@ -29,13 +29,13 @@ import {
   ok,
   type TaskDefinition,
   type TaskRunRef,
-} from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
 const POLL_MS = 150;
-const PROFILE_VAR = "HORSIES_CLUSTER_PROFILE";
+const PROFILE_VAR = "PERENNIAL_CLUSTER_PROFILE";
 
 const LOSS_CODES = [...PROCESS_LOSS_CODES, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"] as const;
 
@@ -122,7 +122,7 @@ const SENDER_DEFINITIONS = Definitions({
 function workerSource(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Cap, Definitions, Duration, Horsies, PROCESS_LOSS_CODES, Queue, Retention, Retry, defineError, defineTask, err, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Cap, Definitions, Duration, Perennial, PROCESS_LOSS_CODES, Queue, Retention, Retry, defineError, defineTask, err, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const LOSS_CODES = [...PROCESS_LOSS_CODES, "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"];`,
@@ -174,7 +174,7 @@ function workerSource(): string {
     `  case "all": worker = { name: "ig-seats", isolated: { count: 2 }, sharedAsync, sharedThread, ...shortLease }; break;`,
     `  default: throw new Error("unknown profile " + profile);`,
     `}`,
-    `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker });`,
+    `const created = Perennial.create(definitions, { database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" }, worker });`,
     `if (created.kind !== "OK") { process.stderr.write(JSON.stringify(created.error.problems)); process.exit(2); }`,
     `const stopped = await created.value.serve();`,
     `await created.value.close();`,
@@ -246,7 +246,7 @@ async function until(holds: () => boolean, label: string, timeoutMs = WAIT_BOUND
   throw new Error(`timed out waiting for ${label}`);
 }
 
-async function waitForWorkers(client: Horsies, count: number): Promise<void> {
+async function waitForWorkers(client: Perennial, count: number): Promise<void> {
   const deadline = Date.now() + 60_000;
 
   for (;;) {
@@ -286,7 +286,7 @@ async function untilSent<O extends { readonly kind: string; readonly reason?: { 
   }
 }
 
-async function workerIds(client: Horsies, run: Parameters<Horsies["attempts"]>[0]): Promise<string[]> {
+async function workerIds(client: Perennial, run: Parameters<Perennial["attempts"]>[0]): Promise<string[]> {
   const found = await client.attempts(run);
 
   assert.equal(found.kind, "FOUND", JSON.stringify(found));
@@ -313,7 +313,7 @@ async function completedValue<T>(
 }
 
 interface ClusterWorld {
-  readonly client: Horsies;
+  readonly client: Perennial;
   readonly directory: string;
   readonly start: (profile: string) => ReturnType<typeof spawnWorker>;
 }
@@ -322,7 +322,7 @@ async function withClusterWorld(
   label: string,
   body: (world: ClusterWorld) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-cluster-live-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-cluster-live-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -330,7 +330,7 @@ async function withClusterWorld(
 
       writeFileSync(scriptPath, workerSource(), "utf8");
 
-      const created = Horsies.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFINITIONS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 
@@ -372,7 +372,7 @@ async function withClusterWorld(
 }
 
 async function sendSlow(
-  client: Horsies,
+  client: Perennial,
   task: TaskDefinition<{ readonly path: string; readonly seconds: number }, number, never>,
   file: string,
   seconds: number,

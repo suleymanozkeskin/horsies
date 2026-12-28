@@ -111,7 +111,7 @@ impl ResetInstallationError {
 /// `current`.
 ///
 /// Effects: opens the pools of the settings, admits a handle of family `own`
-/// on the family and chain of the database, runs `horsies_reset_installation`
+/// on the family and chain of the database, runs `perennial_reset_installation`
 /// once, and closes the pools before it returns. It writes the one
 /// installation row when the stored id is `current`, and nothing otherwise.
 /// It never repeats the statement: after

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -74,19 +74,19 @@ class Stamped:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    walk: horsies.DurableFunction[Walk, Depth, Any]
+    definitions: perennial.Definitions
+    walk: perennial.DurableFunction[Walk, Depth, Any]
     chains: tuple[Any, ...]
     visit: Any
     stamp: Any
 
 
-def _stamp_task(name: str, effect: str, execution: horsies.Execution) -> horsies.Task[Stamp, Stamped, Never]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT)
-    async def body(attempt: horsies.AsyncAttempt, value: Stamp) -> horsies.TaskResult[Stamped]:
+def _stamp_task(name: str, effect: str, execution: perennial.Execution) -> perennial.Task[Stamp, Stamped, Never]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT)
+    async def body(attempt: perennial.AsyncAttempt, value: Stamp) -> perennial.TaskResult[Stamped]:
         await ledger.record_start_async(effect, value.key, facts_of(attempt))
         await ledger.apply_effect_async(effect, value.key, facts_of(attempt))
-        return horsies.Ok(Stamped(key=value.key))
+        return perennial.Ok(Stamped(key=value.key))
 
     return body
 
@@ -98,64 +98,64 @@ def program(mode: Mode) -> Program:
     visit = _stamp_task('cmp07_visit', 'visit', execution)
     stamp = _stamp_task('cmp07_stamp', 'stamp', execution)
 
-    @horsies.durable_function('cmp07_walk', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def walk(ctx: horsies.AsyncWorkflowContext, value: Walk) -> horsies.WorkflowResult[Depth]:
+    @perennial.durable_function('cmp07_walk', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def walk(ctx: perennial.AsyncWorkflowContext, value: Walk) -> perennial.WorkflowResult[Depth]:
         match await ctx.run_step(visit, Stamp(key=f'{value.label}:{value.level}')):
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
         if value.level >= LAST_LEVEL:
-            return horsies.Ok(Depth(level=value.level, deepest=value.level))
+            return perennial.Ok(Depth(level=value.level, deepest=value.level))
         match await ctx.run_child(walk, Walk(label=value.label, level=value.level + 1)):
-            case horsies.Completed(below):
-                return horsies.Ok(Depth(level=value.level, deepest=below.deepest))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(below):
+                return perennial.Ok(Depth(level=value.level, deepest=below.deepest))
+            case perennial.NotCompleted() as failure:
                 return failure
 
     input_types: list[object] = [Level]
     for _ in range(1, CHAIN_DEFINITIONS):
-        input_types.append(horsies.RunEndHookInput[input_types[-1], Done, object])
-    chains: list[horsies.DurableFunction[object, Done, object]] = []
-    hook_target: horsies.DurableFunction[object, Done, object] | None = None
+        input_types.append(perennial.RunEndHookInput[input_types[-1], Done, object])
+    chains: list[perennial.DurableFunction[object, Done, object]] = []
+    hook_target: perennial.DurableFunction[object, Done, object] | None = None
     for level in range(CHAIN_DEFINITIONS - 1, -1, -1):
         chains.append(_chain_definition(level, input_types[level], hook_target, stamp, execution))
         hook_target = chains[-1]
     chains.reverse()
-    definitions = horsies.Definitions(tasks=(visit, stamp), workflows=(walk, *chains))
+    definitions = perennial.Definitions(tasks=(visit, stamp), workflows=(walk, *chains))
     return Program(mode=mode, definitions=definitions, walk=walk, chains=tuple(chains), visit=visit, stamp=stamp)
 
 
 def _chain_definition(
     level: int,
     input_type: object,  # SAFETY: the chain input type is built at run time as a nested RunEndHookInput expression; it is assigned to the body annotation of the dynamically built durable function
-    hook_target: horsies.DurableFunction[object, Done, object] | None,
-    stamp: horsies.Task[Stamp, Stamped, Never],
-    execution: horsies.Execution,
-) -> horsies.DurableFunction[object, Done, object]:
-    async def body(ctx: horsies.AsyncWorkflowContext, value: object) -> horsies.WorkflowResult[Done]:  # SAFETY: the chain body reads no input value; the body annotation is replaced at run time by input_type, of the chain's level
+    hook_target: perennial.DurableFunction[object, Done, object] | None,
+    stamp: perennial.Task[Stamp, Stamped, Never],
+    execution: perennial.Execution,
+) -> perennial.DurableFunction[object, Done, object]:
+    async def body(ctx: perennial.AsyncWorkflowContext, value: object) -> perennial.WorkflowResult[Done]:  # SAFETY: the chain body reads no input value; the body annotation is replaced at run time by input_type, of the chain's level
         _ = value
         match await ctx.run_step(stamp, Stamp(key=str(level))):
-            case horsies.Completed():
-                return horsies.Ok(Done(level=level))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed():
+                return perennial.Ok(Done(level=level))
+            case perennial.NotCompleted() as failure:
                 return failure
             case _:
                 raise AssertionError(f'cmp07 chain {level}: unexpected step outcome')
 
-    body.__annotations__ = {'ctx': horsies.AsyncWorkflowContext, 'value': input_type, 'return': horsies.WorkflowResult[Done]}
-    hooks = () if hook_target is None else (horsies.EndHook.workflow(hook_target),)
-    return horsies.durable_function(
+    body.__annotations__ = {'ctx': perennial.AsyncWorkflowContext, 'value': input_type, 'return': perennial.WorkflowResult[Done]}
+    hooks = () if hook_target is None else (perennial.EndHook.workflow(hook_target),)
+    return perennial.durable_function(
         f'cmp07_chain_{level}', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, end_hooks=hooks
     )(body)
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'cmp07-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (shared_async)."""
     for mode in (Mode.SHARED_ASYNC,):
         if name == f'app_{mode.value}':

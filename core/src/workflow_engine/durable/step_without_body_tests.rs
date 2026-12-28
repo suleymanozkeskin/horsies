@@ -274,10 +274,10 @@ async fn unlist(fx: &DurableFixture, task: &str) {
         .db
         .client()
         .execute(
-            "DELETE FROM horsies.horsies_workflow_version_waits \
+            "DELETE FROM perennial.perennial_workflow_version_waits \
              WHERE workflow_version_id = $1 AND edge_kind = 1 AND target_kind = 1 \
                AND target_id = ( \
-                   SELECT task_name_id FROM horsies.horsies_task_names WHERE name = $2)",
+                   SELECT task_name_id FROM perennial.perennial_task_names WHERE name = $2)",
             &[&fx.parent_vid, &task],
         )
         .await
@@ -294,10 +294,11 @@ async fn quarantine_detail_of(fx: &DurableFixture, run: Uuid) -> QuarantineDetai
 /// The step rows of `run`, and the task runs of its steps.
 async fn rows_of(fx: &DurableFixture, run: Uuid) -> (i64, i64) {
     let steps = format!(
-        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = '{run}'"
+        "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = '{run}'"
     );
-    let task_runs =
-        format!("SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = '{run}'");
+    let task_runs = format!(
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = '{run}'"
+    );
     (
         count_rows(fx, &steps).await,
         count_rows(fx, &task_runs).await,
@@ -428,7 +429,7 @@ async fn a_step_with_a_due_retry_needs_its_body() {
             first.outcome
         );
         let until_due = format!(
-            "SELECT horsies.horsies_test_clock_advance(interval '{} seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '{} seconds')",
             RETRY_DELAY_SECONDS + 1
         );
         fx.db

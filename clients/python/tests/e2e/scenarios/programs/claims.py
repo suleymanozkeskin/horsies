@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     GATED_BODY_TIMEOUT,
@@ -95,81 +95,81 @@ class Blocked:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    intake: horsies.DurableFunction[Claim, Recorded, None]
-    scan_documents: horsies.Task[ScanIn, Scanned, None]
-    score_claim: horsies.Task[ScoreIn, Scored, None]
-    record: horsies.Task[RecordIn, Recorded, None]
-    blocker: horsies.Task[BlockIn, Blocked, None]
+    definitions: perennial.Definitions
+    intake: perennial.DurableFunction[Claim, Recorded, None]
+    scan_documents: perennial.Task[ScanIn, Scanned, None]
+    score_claim: perennial.Task[ScoreIn, Scored, None]
+    record: perennial.Task[RecordIn, Recorded, None]
+    blocker: perennial.Task[BlockIn, Blocked, None]
 
 
 @functools.cache
 def program() -> Program:
-    scan_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
-    score_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
-    record_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
-    block_retry = horsies.Retry.fixed(
-        max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, *LOSS_CODES)
+    scan_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    score_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    record_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=LOSS_CODES)
+    block_retry = perennial.Retry.fixed(
+        max_attempts=2, delay=RETRY_DELAY, on=(perennial.BuiltInCode.TASK_BLOCKED_EVENT_LOOP, *LOSS_CODES)
     )
 
-    @horsies.task('mix01_scan_documents', execution=horsies.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT, retry=scan_retry)
-    async def scan_documents(attempt: horsies.AsyncAttempt, value: ScanIn) -> horsies.TaskResult[Scanned]:
+    @perennial.task('mix01_scan_documents', execution=perennial.Execution.ISOLATED, timeout=GATED_BODY_TIMEOUT, retry=scan_retry)
+    async def scan_documents(attempt: perennial.AsyncAttempt, value: ScanIn) -> perennial.TaskResult[Scanned]:
         await ledger.record_start_async('scan', value.claim_id, facts_of(attempt))
         closed = await ledger.wait_gate_async(SCAN_GATE)
         if closed is not None:
             raise RuntimeError(f'scan {value.claim_id}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('scan', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Scanned(claim_id=value.claim_id, documents=DOCUMENTS_PER_CLAIM))
+        return perennial.Ok(Scanned(claim_id=value.claim_id, documents=DOCUMENTS_PER_CLAIM))
 
-    @horsies.task('mix01_score_claim', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=score_retry)
-    def score_claim(attempt: horsies.Attempt, value: ScoreIn) -> horsies.TaskResult[Scored]:
+    @perennial.task('mix01_score_claim', execution=perennial.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=score_retry)
+    def score_claim(attempt: perennial.Attempt, value: ScoreIn) -> perennial.TaskResult[Scored]:
         ledger.record_start('score', value.claim_id, facts_of(attempt))
         closed = ledger.wait_gate(SCORE_GATE)
         if closed is not None:
             raise RuntimeError(f'score {value.claim_id}: the gate {closed.gate} was never opened')
         ledger.apply_effect('score', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Scored(claim_id=value.claim_id, score=SCORE_OF_CLAIM))
+        return perennial.Ok(Scored(claim_id=value.claim_id, score=SCORE_OF_CLAIM))
 
-    @horsies.task('mix01_record', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=record_retry)
-    async def record(attempt: horsies.AsyncAttempt, value: RecordIn) -> horsies.TaskResult[Recorded]:
+    @perennial.task('mix01_record', execution=perennial.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=record_retry)
+    async def record(attempt: perennial.AsyncAttempt, value: RecordIn) -> perennial.TaskResult[Recorded]:
         await ledger.record_start_async('record', value.claim_id, facts_of(attempt))
         if value.hold:
             closed = await ledger.wait_gate_async(RECORD_GATE)
             if closed is not None:
                 raise RuntimeError(f'record {value.claim_id}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('record', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Recorded(claim_id=value.claim_id, documents=value.scanned.documents, score=value.scored.score))
+        return perennial.Ok(Recorded(claim_id=value.claim_id, documents=value.scanned.documents, score=value.scored.score))
 
-    @horsies.task('mix01_blocker', execution=horsies.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=block_retry)
-    async def blocker(attempt: horsies.AsyncAttempt, value: BlockIn) -> horsies.TaskResult[Blocked]:
+    @perennial.task('mix01_blocker', execution=perennial.Execution.SHARED, timeout=GATED_BODY_TIMEOUT, retry=block_retry)
+    async def blocker(attempt: perennial.AsyncAttempt, value: BlockIn) -> perennial.TaskResult[Blocked]:
         await ledger.record_start_async('block', value.claim_id, facts_of(attempt))
         if attempt.number == 1:
             time.sleep(value.seconds)  # blocks the event loop of the shared child on purpose  # noqa: ASYNC251 -- the program under test blocks the loop on purpose
         await ledger.apply_effect_async('block', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Blocked(claim_id=value.claim_id))
+        return perennial.Ok(Blocked(claim_id=value.claim_id))
 
-    @horsies.durable_function('mix01_intake', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE)
-    async def intake(ctx: horsies.AsyncWorkflowContext, claim: Claim) -> horsies.WorkflowResult[Recorded]:
+    @perennial.durable_function('mix01_intake', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE)
+    async def intake(ctx: perennial.AsyncWorkflowContext, claim: Claim) -> perennial.WorkflowResult[Recorded]:
         scan = await ctx.start_step(scan_documents, ScanIn(claim_id=claim.claim_id))
         score = await ctx.start_step(score_claim, ScoreIn(claim_id=claim.claim_id))
         scanned, scored = await ctx.wait_all(scan, score)
         match scanned:
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
         match scored:
-            case horsies.Completed():
+            case perennial.Completed():
                 pass
-            case horsies.NotCompleted() as failure:
+            case perennial.NotCompleted() as failure:
                 return failure
         match await ctx.run_step(record, RecordIn(claim_id=claim.claim_id, scanned=scanned.value, scored=scored.value, hold=claim.hold_record)):
-            case horsies.Completed(recorded):
-                return horsies.Ok(recorded)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(recorded):
+                return perennial.Ok(recorded)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(scan_documents, score_claim, record, blocker), workflows=(intake,),
     )
     return Program(
@@ -182,7 +182,7 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app`: the worker app of the program (locator `tests.e2e.scenarios.programs.claims:app`)."""
     if name == 'app':
         worker = mixed_worker('mix01', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)

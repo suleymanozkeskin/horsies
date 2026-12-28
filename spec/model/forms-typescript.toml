@@ -1,4 +1,4 @@
-# horsies API v10: the TypeScript projection's own forms of the model (tools/check_parity.py --language typescript
+# Perennial API v10: the TypeScript projection's own forms of the model (tools/check_parity.py --language typescript
 # reads it). The keys are those of forms-rust.toml. Member names are the model names in camelCase; outcome and reason
 # kinds are the model names in SCREAMING_SNAKE_CASE (`MaybeSent` -> "MAYBE_SENT").
 # [surface]: model surface -> the TypeScript types that carry its calls (space-separated). An exported name can be a type
@@ -6,7 +6,7 @@
 # Every form records how TypeScript spells the model call.
 
 [surface]
-app = "Horsies"
+app = "Perennial"
 no_wait_app = "NoWaitApp"
 caller_transaction = "CallerTransaction"
 calls_now = "CallsNow"
@@ -50,8 +50,8 @@ trace_link = "TraceLink"
 call = "app.create"
 kind = "namespace"
 names = ["create"]
-text = "a static member of the namespace value Horsies: `Horsies.create(...)`"
-source = "a static member of the namespace value Horsies: `Horsies.create(...)`"
+text = "a static member of the namespace value Perennial: `Perennial.create(...)`"
+source = "a static member of the namespace value Perennial: `Perennial.create(...)`"
 
 [[form]]
 call = "test_runtime.create"
@@ -100,7 +100,7 @@ text = "id.toJSON(): the text form of the id or the token, which JSON.stringify 
 source = "a TypeScript language member, not a model call (JSON.stringify calls it)"
 
 [[member]]
-owners = ["Horsies"]
+owners = ["Perennial"]
 names = ["withGiveUpAfter"]
 text = "app.withGiveUpAfter(d): the same app with another bound (the client setting form of give_up_after)"
 source = "the TypeScript form of the per-call give_up_after of the model"

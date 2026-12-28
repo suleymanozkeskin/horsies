@@ -1,4 +1,4 @@
-//! Typed worker monitoring snapshots (`horsies_worker_states`).
+//! Typed worker monitoring snapshots (`perennial_worker_states`).
 //!
 //! Every column is strictly typed (zero JSONB): scalar counts with explicit
 //! units (`memory_bytes`, `children_memory_bytes`, `cpu_millicores`,
@@ -29,7 +29,7 @@ pub use gauge_facts::{ChildrenRss, ClassCounts, ParentRss};
 /// Maximum seat occupants allowed in one child process (matches DDL CHECK).
 pub const MAX_CHILD_OCCUPANTS: i16 = 1_000;
 
-/// Maximum UTF-8 byte length of `horsies_worker_states.hostname`.
+/// Maximum UTF-8 byte length of `perennial_worker_states.hostname`.
 pub const MAX_HOSTNAME_BYTES: usize = 255;
 
 /// The execution mode of a stored `child_modes` code.
@@ -43,7 +43,7 @@ pub(crate) fn stored_child_mode(code: i16) -> Result<ExecutionMode, WorkerStateE
     })
 }
 
-/// Child process lifecycle state (`horsies_worker_states.child_states`).
+/// Child process lifecycle state (`perennial_worker_states.child_states`).
 ///
 /// A child process is serving, closing with healthy occupants, draining
 /// with stuck seat occupants (its drain clock runs), or killed with its exit
@@ -76,7 +76,7 @@ impl ChildState {
     }
 }
 
-/// Metrics endpoint state (`horsies_worker_states.telemetry_state`).
+/// Metrics endpoint state (`perennial_worker_states.telemetry_state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
 pub enum TelemetryState {
@@ -106,7 +106,7 @@ impl TelemetryState {
 }
 
 /// The state of the handler child process of the event handlers, as the
-/// snapshot stores it (`horsies_worker_states.handler_child_state`). The
+/// snapshot stores it (`perennial_worker_states.handler_child_state`). The
 /// snapshot keeps the stage only: the pid of a running child and the cause of
 /// a child that is down are not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -142,7 +142,7 @@ impl HandlerChildSnapshotState {
 }
 
 /// The drain clock of a child process in a snapshot
-/// (`horsies_worker_states.child_drain_started_at` and
+/// (`perennial_worker_states.child_drain_started_at` and
 /// `child_drain_deadline`, one element per draining child in list order).
 /// A draining child ([`ChildState::Draining`]) carries its running clock;
 /// a child in any other state carries none.
@@ -160,7 +160,7 @@ pub enum ChildDrainClock {
     },
 }
 
-/// One element of the parallel child process arrays in `horsies_worker_states`.
+/// One element of the parallel child process arrays in `perennial_worker_states`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildProcessFact {
     pub pid: i32,
@@ -174,11 +174,11 @@ pub struct ChildProcessFact {
 }
 
 /// Typed worker monitoring snapshot matching every column of
-/// `horsies_worker_states`.
+/// `perennial_worker_states`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerStateSnapshot {
     pub worker_id: i32,
-    /// Explicit snapshot timestamp, or `None` to stamp with `horsies_now()`.
+    /// Explicit snapshot timestamp, or `None` to stamp with `perennial_now()`.
     pub snapshot_at: Option<DateTime<Utc>>,
     pub worker_started_at: DateTime<Utc>,
     pub memory_bytes: Option<i64>,
@@ -213,7 +213,7 @@ pub struct WorkerStateSnapshot {
     pub app_databases_without_listen: Vec<AppDatabaseWithoutListen>,
 }
 
-/// One decoded row returned from `horsies_worker_states`.
+/// One decoded row returned from `perennial_worker_states`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerStateRow {
     pub worker_id: i32,
@@ -249,7 +249,7 @@ pub struct WorkerStateRow {
 pub enum WorkerStateError {
     #[error("worker state validation failed: {0}")]
     Validation(String),
-    #[error("unknown code {code} in horsies_worker_states.{field}")]
+    #[error("unknown code {code} in perennial_worker_states.{field}")]
     InvalidCode { field: &'static str, code: i16 },
     #[error("worker state statement failed: {0}")]
     Statement(#[from] StatementFailure),
@@ -258,7 +258,7 @@ pub enum WorkerStateError {
 }
 
 impl WorkerStateSnapshot {
-    /// Validates every field against `horsies_worker_states` CHECK constraints
+    /// Validates every field against `perennial_worker_states` CHECK constraints
     /// and returns a normalized clone whose `children` and `tasks_without_body`
     /// arrays are deterministically capped at [`MONITORING_LIST_CAP`] (64)
     /// while preserving true uncapped counts.
@@ -406,7 +406,7 @@ pub struct AppDatabaseWithoutListen {
 }
 
 /// The two arrays of the app databases without a LISTEN differ in length. The
-/// schema check `horsies_worker_states_app_databases_list` refuses such a row.
+/// schema check `perennial_worker_states_app_databases_list` refuses such a row.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{names} app databases without a LISTEN, and {times} times")]
 pub struct WithoutListenShape {
@@ -438,7 +438,7 @@ pub(crate) fn app_databases_without_listen_of(
 }
 
 /// Why the drain clock arrays of a snapshot row do not pair with its
-/// draining children. The schema check `horsies_worker_states_child_drain_clocks`
+/// draining children. The schema check `perennial_worker_states_child_drain_clocks`
 /// refuses each of these rows, so a reader that meets one reads a row that
 /// broke its contract.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -504,7 +504,7 @@ pub(crate) fn drain_clocks_of(
 
 static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
     "insert_worker_state_snapshot",
-    "INSERT INTO horsies.horsies_worker_states ( \
+    "INSERT INTO perennial.perennial_worker_states ( \
          worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
          pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
          seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
@@ -514,7 +514,7 @@ static INSERT_WORKER_STATE_SNAPSHOT: TypedStatement = TypedStatement::new(
          child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
          app_databases_without_listen, app_databases_without_listen_since \
      ) VALUES ( \
-         $1, COALESCE($2, horsies.horsies_now()), $3, $4, $5, \
+         $1, COALESCE($2, perennial.perennial_now()), $3, $4, $5, \
          $6, $7, $8, $9, $10, \
          $11, $12, $13, $14, \
          $15, $16, $17, $18, \
@@ -570,13 +570,13 @@ static READ_LATEST_WORKER_STATES: TypedStatement = TypedStatement::new(
          tasks_without_body, hostname, profile_name, handler_child_state, \
          child_drain_started_at, child_drain_deadline, children_cpu_millicores, \
          app_databases_without_listen, app_databases_without_listen_since \
-     FROM horsies.horsies_worker_states \
+     FROM perennial.perennial_worker_states \
      ORDER BY worker_id, snapshot_at DESC",
     &[],
 );
 
 /// Validates, normalizes (capping lists to [`MONITORING_LIST_CAP`]), and
-/// inserts one typed worker monitoring snapshot into `horsies_worker_states`.
+/// inserts one typed worker monitoring snapshot into `perennial_worker_states`.
 ///
 /// Returns the persisted `snapshot_at` timestamp.
 pub async fn write_worker_state_snapshot(
@@ -672,7 +672,7 @@ pub async fn write_worker_state_snapshot(
 }
 
 /// Reads the latest snapshot per worker (`SELECT DISTINCT ON (worker_id) ...
-/// ORDER BY worker_id, snapshot_at DESC`) from `horsies_worker_states`.
+/// ORDER BY worker_id, snapshot_at DESC`) from `perennial_worker_states`.
 pub async fn read_latest_worker_states(
     pool: &CorePool,
     log: StatementLog,

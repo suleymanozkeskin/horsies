@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import {
   Definitions,
   Duration,
-  HorsiesDefect,
+  PerennialDefect,
   Once,
   Queue,
   Retention,
@@ -21,11 +21,11 @@ import {
   implement,
   ok,
   ignore,
-} from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { failedCommand } from "../../horsies/src/api/write_outcomes.ts";
-import { REPLY_LOST, makeLostReply } from "../../horsies/src/engine/results.ts";
-import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
+} from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { failedCommand } from "../../perennial/src/api/write_outcomes.ts";
+import { REPLY_LOST, makeLostReply } from "../../perennial/src/engine/results.ts";
+import { failedOutcome } from "../../perennial/src/engine/subsurfaces.ts";
 import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { LOST_REPLY_GIVE_UP, REPAIR_GIVE_UP } from "../support/give_up_bounds.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -70,48 +70,48 @@ const wfBody = implement(wfDef, async (ctx) => {
 });
 
 describe("lost reply retry reasons", () => {
-  test("failedOutcome throws HorsiesDefect when retry does not match the outcome", () => {
+  test("failedOutcome throws PerennialDefect when retry does not match the outcome", () => {
     const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN", why: REPLY_LOST });
     const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", why: REPLY_LOST, text: "t", runs: [] });
 
     assert.throws(
       () => failedCommand(sameCall, "app.cancel", undefined),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("app.cancel") && err.message.includes("SAME_CALL_AGAIN"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("app.cancel") && err.message.includes("SAME_CALL_AGAIN"),
     );
 
     assert.throws(
       () => failedOutcome(sameCall, "NOT_APPLIED", "MAYBE_APPLIED", undefined, "app.cancel"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("app.cancel") && err.message.includes("SAME_CALL_AGAIN"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("app.cancel") && err.message.includes("SAME_CALL_AGAIN"),
     );
 
     assert.throws(
       () => failedOutcome(onlyRepeat, "NOT_APPLIED", "MAYBE_APPLIED", undefined, "app.cancel"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("app.cancel") && err.message.includes("ONLY_AS_REPEAT"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("app.cancel") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
       () => failedOutcome(sameCall, "SCHEDULE_NOT_CREATED", "MAYBE_SCHEDULE_CREATED", undefined, "schedules.create"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("schedules.create") && err.message.includes("SAME_CALL_AGAIN"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("schedules.create") && err.message.includes("SAME_CALL_AGAIN"),
     );
 
     assert.throws(
       () => failedOutcome(sameCall, "NOT_FIRED", "MAYBE_FIRED", undefined, "schedules.fire"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("schedules.fire") && err.message.includes("SAME_CALL_AGAIN"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("schedules.fire") && err.message.includes("SAME_CALL_AGAIN"),
     );
 
     assert.throws(
       () => failedOutcome(onlyRepeat, "READER_NOT_REGISTERED", "MAYBE_READER_REGISTERED", undefined, "feed.register"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.register") && err.message.includes("ONLY_AS_REPEAT"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("feed.register") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
       () => failedOutcome(onlyRepeat, "READER_NOT_REMOVED", "MAYBE_READER_REMOVED", undefined, "feed.unregister"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.unregister") && err.message.includes("ONLY_AS_REPEAT"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("feed.unregister") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
       () => failedOutcome(onlyRepeat, "NOT_READ", "MAYBE_ACKNOWLEDGED", undefined, "feed.acknowledgeAndRead"),
-      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("feed.acknowledgeAndRead") && err.message.includes("ONLY_AS_REPEAT"),
+      (err: unknown) => err instanceof PerennialDefect && err.message.includes("feed.acknowledgeAndRead") && err.message.includes("ONLY_AS_REPEAT"),
     );
   });
 

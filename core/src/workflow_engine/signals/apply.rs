@@ -51,11 +51,11 @@ static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
     "signals_lookup_signal_name",
     "SELECT n.signal_name_id, n.buffer_limit, \
             EXISTS ( \
-                SELECT 1 FROM horsies.horsies_workflow_versions v \
+                SELECT 1 FROM perennial.perennial_workflow_versions v \
                 WHERE v.workflow_version_id IN ($3, $4) \
                   AND n.signal_name_id = ANY (v.signal_name_ids) \
             ) AS is_accepted \
-     FROM horsies.horsies_signal_names n \
+     FROM perennial.perennial_signal_names n \
      WHERE n.workflow_id = $1 AND n.name = $2",
     &[
         ParameterType::Int4,
@@ -67,17 +67,17 @@ static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
 
 static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
     "signals_insert_inbox_item",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, $2, NULL, \
+     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), NULL, $2, NULL, \
                2::smallint, NULL, NULL, NULL, NULL)",
     &[ParameterType::Uuid, ParameterType::Int8],
 );
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "signals_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -338,7 +338,7 @@ pub(super) async fn probe_dedup_row(
     let sql = format!(
         "SELECT request_id, signal_seq, accept_answer, buffered_count, signal_name_id, \
                 match_key_digest, payload_digest, arrived_at \
-         FROM horsies.{} WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
+         FROM perennial.{} WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
         leaves.signals
     );
     let rows = query_unnamed_in(
@@ -612,21 +612,21 @@ async fn insert_signal_row(
 fn insert_signal_sql(signals_leaf: &str) -> String {
     format!(
         "WITH ins AS ( \
-             INSERT INTO horsies.{signals_leaf} ( \
+             INSERT INTO perennial.{signals_leaf} ( \
                  workflow_run_id, dedup_digest, request_id, payload_digest, sent_by_workflow_run_id, \
                  match_key_digest, signal_seq, arrived_at, signal_name_id, consumed_by_step_seq, \
                  sent_by_step_seq, retention_class_id, accept_answer, buffered_count, payload, match_key_text \
              ) VALUES ( \
-                 $1, $2, $3, $4, $5, $6, nextval('horsies.horsies_workflow_run_signal_seq'), $7, $8, NULL, \
+                 $1, $2, $3, $4, $5, $6, nextval('perennial.perennial_workflow_run_signal_seq'), $7, $8, NULL, \
                  $9, $10, $11, $12, $13, $14 \
              ) \
              RETURNING workflow_run_id, sent_by_workflow_run_id, accept_answer, signal_seq, \
                        arrived_at, signal_name_id \
          ), feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), \
+             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+             SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), \
                     1::smallint, \
-                    horsies.horsies_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
+                    perennial.perennial_feed_event(5::smallint, ins.workflow_run_id, ins.sent_by_workflow_run_id, \
                         ins.accept_answer, NULL::smallint, ins.signal_seq, ins.arrived_at, \
                         int4send(ins.signal_name_id) || coalesce(CASE WHEN $15::text IS NOT NULL THEN \
                             timestamptz_send($16::timestamptz) END, ''::bytea), \

@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Definitions,
@@ -33,12 +33,12 @@ OCR_QUEUE = Queue("document_ocr", priority=50)
 OCR_PROGRESS = PublishedValue("ocr_progress", OcrProgress)
 
 
-class PageCorruptedError(horsies.Error, code="PAGE_CORRUPTED"):
+class PageCorruptedError(perennial.Error, code="PAGE_CORRUPTED"):
     page_number: int
     reason: str
 
 
-class OcrTemporaryError(horsies.Error, code="OCR_TEMPORARY_ERROR"):
+class OcrTemporaryError(perennial.Error, code="OCR_TEMPORARY_ERROR"):
     detail: str
 
 
@@ -82,7 +82,7 @@ async def _read_page(document_id: str, page_number: int) -> str | OcrTaskError:
             return OcrTemporaryError(detail=detail)
 
 
-@horsies.task(
+@perennial.task(
     "ocr_scanned_document",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=15),
@@ -107,7 +107,7 @@ async def ocr_scanned_document(
             return Err(page)
 
         # `output.write` and `publish` give no outcome (a decided rule): the body cannot see that the output hit its
-        # bound or that the claim was lost. v9 stopped writing at the bound; here every page is written, horsies
+        # bound or that the claim was lost. v9 stopped writing at the bound; here every page is written, Perennial
         # records the refused chunks, and the worker stops an attempt that lost its claim.
         await attempt.output.write(encode_page_chunk(page_no, page))
         total_chars += len(page)

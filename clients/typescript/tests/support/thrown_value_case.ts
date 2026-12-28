@@ -1,9 +1,9 @@
 // Run in a process of its own: one call of the core into a wrapped function that throws (or rejects with) a value with
 // no text. Prints how the call ended for the core.
 
-import { wrapNativeCallback } from "../../horsies/src/engine/bridge.ts";
-import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { wrapNativeCallback } from "../../perennial/src/engine/bridge.ts";
+import { envelopeValue } from "../../perennial/src/native/call/envelope.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { probeAddon } from "./callback_probe.ts";
 
 requireDevAddon();

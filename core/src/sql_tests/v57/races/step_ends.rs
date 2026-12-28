@@ -205,7 +205,7 @@ async fn a_step_end_item_that_commits_while_the_wake_up_waits_for_the_run_lock_i
     let observer = h.db.connect().await;
     let left = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1",
         &[&race.run],
     )
     .await;
@@ -237,7 +237,7 @@ async fn a_stop_of_a_step_that_began_while_the_wake_up_waited_is_requested_after
     row.begin().await;
     let _locked = row
         .query(
-            "SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_workflow_runs WHERE id = $1 FOR UPDATE",
             &[&run],
         )
         .await;
@@ -264,7 +264,7 @@ async fn a_stop_of_a_step_that_began_while_the_wake_up_waited_is_requested_after
     assert!(wake_up.is_ok(), "the stop request fails: {wake_up:?}");
     let requested_after_the_begin = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_attempt_queue \
+        "SELECT count(*) FROM perennial.perennial_attempt_queue \
          WHERE task_run_id = $1 AND state = 5 AND stop_requested_at >= begun_at",
         &[&claimed.task_run_id],
     )
@@ -309,7 +309,7 @@ async fn two_copies_of_one_wake_up_record_one_end_and_start_one_set_of_run_hooks
     assert_eq!(end.run.state, WorkflowRunState::Completed);
     let hook_runs = count(
         &observer,
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1 AND origin = 6",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE workflow_run_id = $1 AND origin = 6",
         &[&run],
     )
     .await;

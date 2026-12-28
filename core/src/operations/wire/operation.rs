@@ -22,7 +22,7 @@ use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
 use crate::operations::{CallOrigin, CallerOperation, CoreOperation};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect, Refusal,
     SubjectTarget,
 };
 use crate::worker::executor::protocol::StoredValueLimitBytes;
@@ -69,7 +69,7 @@ impl BuildFacts {
     pub(crate) fn stored_value_limit_length(self) -> usize {
         match usize::try_from(self.stored_value_limit.get()) {
             Ok(bytes) => bytes,
-            Err(_) => HorsiesDefect {
+            Err(_) => PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::ConstantOutsideItsBound,
@@ -156,7 +156,7 @@ impl<'a> BuildContext<'a> {
     pub(crate) fn checked(&self) -> &'a CheckedClient {
         match self.caller {
             BuildCaller::App(checked) => checked,
-            BuildCaller::Attempt { .. } => HorsiesDefect {
+            BuildCaller::Attempt { .. } => PerennialDefect {
                 subject: DefectSubject::Component(CoreComponent::Dispatch),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::ClientInputsReadInAttempt,
@@ -241,7 +241,7 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire + ReadWire> {
     /// operation that writes commits nothing after the attempt lost its claim.
     ///
     /// Errors: the refusal of the call. A defect panics with a
-    /// [`HorsiesDefect`] payload.
+    /// [`PerennialDefect`] payload.
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
         Self: 'a,

@@ -1,6 +1,6 @@
 // Captures one TypeScript scenario's ledger and engine reads for the history checker.
 //
-// The capture runs only when HORSIES_HISTORY_CAPTURE names an output file. It writes one JSON line per scenario with the
+// The capture runs only when PERENNIAL_HISTORY_CAPTURE names an output file. It writes one JSON line per scenario with the
 // ledger rows in the TypeScript ledger's camelCase shape and the engine's own history, steps, attempts, wait and state
 // reads. adapter_ts.py turns that line into the shared history form.
 
@@ -9,12 +9,12 @@ import path from "node:path";
 
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
-import { makeTaskRunIdFromWire, makeWorkflowRunIdFromWire } from "../../../horsies/src/engine/ids.ts";
+import { makeTaskRunIdFromWire, makeWorkflowRunIdFromWire } from "../../../perennial/src/engine/ids.ts";
 import * as invariants from "./invariants.ts";
 
-export const CAPTURE_ENV = "HORSIES_HISTORY_CAPTURE";
+export const CAPTURE_ENV = "PERENNIAL_HISTORY_CAPTURE";
 
 const ZERO_WAIT = H.Duration.microseconds(0);
 let captureSequence = 0;
@@ -219,15 +219,15 @@ async function readRuns(url: string): Promise<{
   let taskIds: readonly string[] = [];
 
   try {
-    const schema = await admin.query("SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL AS stands");
+    const schema = await admin.query("SELECT to_regclass('perennial.perennial_workflow_runs') IS NOT NULL AS stands");
 
-    // A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+    // A test that deploys nothing leaves a database with no Perennial tables, so there are no runs to read.
     if (schema.rows[0]?.stands !== true) {
       return { workflowRuns: {}, taskRuns: {} };
     }
 
-    const workflowRows = await admin.query("SELECT id::text AS id, form FROM horsies.horsies_workflow_runs ORDER BY id");
-    const taskRows = await admin.query("SELECT id::text AS id FROM horsies.horsies_task_runs ORDER BY id");
+    const workflowRows = await admin.query("SELECT id::text AS id, form FROM perennial.perennial_workflow_runs ORDER BY id");
+    const taskRows = await admin.query("SELECT id::text AS id FROM perennial.perennial_task_runs ORDER BY id");
 
     workflowIds = workflowRows.rows.map((row) => String(row.id));
     taskIds = taskRows.rows.map((row) => String(row.id));
@@ -236,10 +236,10 @@ async function readRuns(url: string): Promise<{
   }
 
   const definitions = H.Definitions({});
-  const created = H.Horsies.create(definitions, { database: { url } });
+  const created = H.Perennial.create(definitions, { database: { url } });
 
   if (created.kind !== "OK") {
-    throw new Error(`history capture: Horsies.create refused: ${JSON.stringify(created)}`);
+    throw new Error(`history capture: Perennial.create refused: ${JSON.stringify(created)}`);
   }
 
   const app = created.value;

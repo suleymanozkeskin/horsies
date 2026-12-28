@@ -20,32 +20,32 @@ const SEND_EACH_PLAN: &str = "LOAD 'auto_explain'; SET auto_explain.log_min_dura
      SET auto_explain.log_level = notice; SET client_min_messages = notice";
 
 /// The tables that the functions read, analysed while they are empty.
-const READ_WHILE_EMPTY: &str = "ANALYZE horsies.horsies_attempt_queue; \
-     ANALYZE horsies.horsies_idempotency_keys; ANALYZE horsies.horsies_run_change_waiters; \
-     ANALYZE horsies.horsies_run_change_notices; ANALYZE horsies.horsies_queue_permit_pools; \
-     ANALYZE horsies.horsies_queue_permit_stripes";
+const READ_WHILE_EMPTY: &str = "ANALYZE perennial.perennial_attempt_queue; \
+     ANALYZE perennial.perennial_idempotency_keys; ANALYZE perennial.perennial_run_change_waiters; \
+     ANALYZE perennial.perennial_run_change_notices; ANALYZE perennial.perennial_queue_permit_pools; \
+     ANALYZE perennial.perennial_queue_permit_stripes";
 
 /// Each entry has an open key (its own id), a run that waits for its end, and a place in a
 /// limit of its queue and of the cluster.
 const KEYS_WAITERS_AND_PLACES: &str = "SET session_replication_role = replica; \
-     INSERT INTO horsies.horsies_idempotency_keys \
+     INSERT INTO perennial.perennial_idempotency_keys \
          (key_digest, subject_id, request_digest, keep, subject_kind, state) \
      SELECT q.task_run_id, q.task_run_id, q.task_run_id, interval '1 day', 1, 1 \
-     FROM horsies.horsies_attempt_queue q; \
-     INSERT INTO horsies.horsies_run_change_waiters \
+     FROM perennial.perennial_attempt_queue q; \
+     INSERT INTO perennial.perennial_run_change_waiters \
          (target_id, waiter_run_id, waiter_step_seq, value_name_id, \
           waiter_retention_class_id, target_kind, fact_kind) \
      SELECT q.task_run_id, gen_random_uuid(), 1, 0, 1, 1, 1 \
-     FROM horsies.horsies_attempt_queue q; \
-     INSERT INTO horsies.horsies_queue_permit_pools \
+     FROM perennial.perennial_attempt_queue q; \
+     INSERT INTO perennial.perennial_queue_permit_pools \
          (pool_id, permit_limit, queue_id, kind, stripe_count) \
-     SELECT 9001, 1000, r.queue_id, 1, 1 FROM horsies.horsies_claim_routes r \
-     WHERE r.route_id = (SELECT min(q.route_id) FROM horsies.horsies_attempt_queue q); \
-     INSERT INTO horsies.horsies_queue_permit_pools \
+     SELECT 9001, 1000, r.queue_id, 1, 1 FROM perennial.perennial_claim_routes r \
+     WHERE r.route_id = (SELECT min(q.route_id) FROM perennial.perennial_attempt_queue q); \
+     INSERT INTO perennial.perennial_queue_permit_pools \
          (pool_id, permit_limit, queue_id, kind, stripe_count) VALUES (9002, 1000, NULL, 2, 1); \
-     INSERT INTO horsies.horsies_queue_permit_stripes (pool_id, stripe, capacity, free) \
+     INSERT INTO perennial.perennial_queue_permit_stripes (pool_id, stripe, capacity, free) \
      VALUES (9001, 0, 1000, 500), (9002, 0, 1000, 500); \
-     UPDATE horsies.horsies_attempt_queue SET queue_stripe = 0, cluster_stripe = 0; \
+     UPDATE perennial.perennial_attempt_queue SET queue_stripe = 0, cluster_stripe = 0; \
      RESET session_replication_role";
 
 /// The statements in the notices of `auto_explain` whose joins refused more rows than the
@@ -93,7 +93,7 @@ async fn assert_functions_are_linear(statistics: &str, planner: &str) {
     let renewed: i32 = client
         .query_one(
             &format!(
-                "SELECT horsies.horsies_renew_attempt_leases( \
+                "SELECT perennial.perennial_renew_attempt_leases( \
                      {worker}, {ids}, {generations}, interval '10 minutes')"
             ),
             &[],
@@ -128,7 +128,7 @@ async fn assert_functions_are_linear(statistics: &str, planner: &str) {
         .query_one(
             &format!(
                 "SELECT count(*) FILTER (WHERE e.write_status = 'APPLIED') \
-                 FROM horsies.horsies_end_task_run_batch( \
+                 FROM perennial.perennial_end_task_run_batch( \
                      p_task_run_ids => {ids}, p_retention_class_ids => {classes}, \
                      p_ended_bys => {ended_bys}, p_outcomes => {outcomes}, \
                      p_worker_ids => {workers}, p_claim_generations => {generations}, \
@@ -156,14 +156,14 @@ async fn assert_functions_are_linear(statistics: &str, planner: &str) {
     );
     assert!(
         sent.iter()
-            .any(|notice| notice.contains("DELETE FROM horsies_attempt_queue")),
+            .any(|notice| notice.contains("DELETE FROM perennial_attempt_queue")),
         "auto_explain sent no plan from inside the end function"
     );
     let effects = client
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_idempotency_keys WHERE state = 2), \
-                    (SELECT count(*) FROM horsies.horsies_run_change_notices), \
-                    (SELECT sum(free) FROM horsies.horsies_queue_permit_stripes \
+            "SELECT (SELECT count(*) FROM perennial.perennial_idempotency_keys WHERE state = 2), \
+                    (SELECT count(*) FROM perennial.perennial_run_change_notices), \
+                    (SELECT sum(free) FROM perennial.perennial_queue_permit_stripes \
                      WHERE pool_id IN (9001, 9002))",
             &[],
         )

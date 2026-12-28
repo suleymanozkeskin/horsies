@@ -10,7 +10,7 @@ tags: [quickstart, durable function, signal, workflow, tutorial]
 
 A durable function is a workflow that you write as an `async def` function. The body runs tasks, waits and branches with ordinary code. The run suspends at a wait and resumes at a later wake-up. Every call on the context is recorded and replayed.
 
-This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/horsies/quick-start/getting-started/).
+This page builds a signup. The function creates an account, waits at most two days for a confirmation signal, and sends a welcome message. The page assumes the setup of [Getting Started](/perennial/quick-start/getting-started/).
 
 ## 1. Define the Signal, the Tasks and the Function
 
@@ -20,8 +20,8 @@ This page builds a signup. The function creates an account, waits at most two da
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncAttempt,
     AsyncWorkflowContext,
     Completed,
@@ -61,30 +61,30 @@ class SignupDone:
     welcome_id: str
 
 
-@horsies.signal("email_confirmed", buffer_limit=10, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal("email_confirmed", buffer_limit=10, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class EmailConfirmed(Signal):
     token: str
 
 
-class SignupExpired(horsies.Error, code="SIGNUP_EXPIRED"):
+class SignupExpired(perennial.Error, code="SIGNUP_EXPIRED"):
     user_id: str
 
 
 CONFIRM_WINDOW = timedelta(days=2)
 
 
-@horsies.task("create_account", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("create_account", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def create_account(attempt: AsyncAttempt, input: SignupInput) -> TaskResult[Account]:
     return Ok(Account(user_id=input.user_id))
 
 
-@horsies.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("send_welcome", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def send_welcome(attempt: AsyncAttempt, input: WelcomeInput) -> TaskResult[str]:
     return Ok(f"welcome-{input.user_id}")
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     "signup",
     version=1,
     execution=Execution.SHARED,
@@ -114,12 +114,12 @@ async def signup(ctx: AsyncWorkflowContext, input: SignupInput) -> WorkflowResul
 DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signup,))
 ```
 
-- `@horsies.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
-- `signals=(EmailConfirmed,)` declares the signals that the function receives. `@horsies.signal(name, buffer_limit=, match_key=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000. `MatchKey.REQUIRED` says that each send and each wait gives a match key: a call with none is refused.
-- `class SignupExpired(horsies.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
+- `@perennial.durable_function` takes four required arguments: the name, `version`, `execution` and `deadline`. `deadline=None` is a written choice for no deadline. `version` is from 1 to 32,767.
+- `signals=(EmailConfirmed,)` declares the signals that the function receives. `@perennial.signal(name, buffer_limit=, match_key=)` declares a signal type. A signal is a dataclass. `buffer_limit` is from 1 to 10,000. `MatchKey.REQUIRED` says that each send and each wait gives a match key: a call with none is refused.
+- `class SignupExpired(perennial.Error, code="SIGNUP_EXPIRED")` declares an error of the function. `WorkflowResult[SignupDone, SignupExpired]` is the contract of the run: a value of `SignupDone`, or the declared error.
 - `ctx.run_step(task, input)` runs a task as a step and waits for its end. It returns `Completed(value)`, a declared error of the task, or a `NotCompleted`. The function returns a `NotCompleted` as it is. The run then ends as failed, and the step is the cause.
 - `ctx.wait(EmailConfirmed.arrival(match_key=...), until=CONFIRM_WINDOW)` waits for the first of two events: a signal with the match key, or two days. It returns `SignalReceived()` or `TimeReached()`.
-- Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `horsies check` scans the body for direct reads.
+- Every call on the context is recorded and replayed. The body reads no clock, randomness, file, network or database directly. Put such work in a task, or read it through the context (`await ctx.now()`). `perennial check` scans the body for direct reads.
 
 ## 2. Build the App
 
@@ -129,7 +129,7 @@ DEFINITIONS = Definitions(tasks=(create_account, send_welcome), workflows=(signu
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from workflow import DEFINITIONS
 
@@ -140,8 +140,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -149,15 +149,15 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 ```
 
 ```text
@@ -186,8 +186,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -207,11 +207,11 @@ from workflow import DEFINITIONS, EmailConfirmed, SignupDone, SignupExpired, Sig
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.start(signup, SignupInput(user_id="u-1", email="ada@example.test")):
@@ -261,6 +261,6 @@ welcome-u-1
 
 ## Next Steps
 
-- [First Graph](/horsies/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
-- [Running a Worker](/horsies/quick-start/running-a-worker/): the child processes of a worker.
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/): states and rules of a workflow run.
+- [First Graph](/perennial/quick-start/first-graph/): the other form of workflow, with nodes known at the start.
+- [Running a Worker](/perennial/quick-start/running-a-worker/): the child processes of a worker.
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/): states and rules of a workflow run.

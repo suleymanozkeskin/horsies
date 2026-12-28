@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use horsies_core::telemetry::logs::LogLevel;
+use perennial_core::telemetry::logs::LogLevel;
 
 use super::names::LoggerName;
 

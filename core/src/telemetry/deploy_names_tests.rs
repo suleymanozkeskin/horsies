@@ -20,9 +20,9 @@ const SCRAPE_LABELS: [&str; 2] = ["job", "instance"];
 
 /// The files of `deploy/` that hold queries.
 const QUERY_FILES: [&str; 3] = [
-    "prometheus/horsies-alerts.yaml",
-    "prometheus/horsies-alerts.test.yaml",
-    "grafana/horsies-dashboard.json",
+    "prometheus/perennial-alerts.yaml",
+    "prometheus/perennial-alerts.test.yaml",
+    "grafana/perennial-dashboard.json",
 ];
 
 /// The Prometheus names that a query may name: the name of each metric, and
@@ -105,11 +105,11 @@ fn selector_labels(text: &str, open: usize) -> Vec<String> {
     labels
 }
 
-/// The `horsies_*` names of `text` with the labels of the selector that
+/// The `perennial_*` names of `text` with the labels of the selector that
 /// follows each one: `(name, labels)`.
 fn selectors_in(text: &str) -> Vec<(String, Vec<String>)> {
     let mut found = Vec::new();
-    for name in horsies_names_in(text) {
+    for name in perennial_names_in(text) {
         let mut start = 0;
         while let Some(at) = text[start..].find(&name) {
             let begin = start + at;
@@ -179,12 +179,12 @@ fn expression_around(text: &str, at: usize) -> &str {
     &text[begin..end]
 }
 
-/// The `horsies_*` names in `text`, each once.
-fn horsies_names_in(text: &str) -> HashSet<String> {
+/// The `perennial_*` names in `text`, each once.
+fn perennial_names_in(text: &str) -> HashSet<String> {
     let mut names = HashSet::new();
     let bytes = text.as_bytes();
     let mut start = 0;
-    while let Some(found) = text[start..].find("horsies_") {
+    while let Some(found) = text[start..].find("perennial_") {
         let begin = start + found;
         let before_ok =
             begin == 0 || !(bytes[begin - 1].is_ascii_alphanumeric() || bytes[begin - 1] == b'_');
@@ -213,9 +213,9 @@ fn deploy_file(relative: &str) -> String {
 fn every_metric_name_of_the_deploy_files_resolves_in_the_catalog() {
     let known = resolvable_names();
     for file in QUERY_FILES {
-        for name in horsies_names_in(&deploy_file(file)) {
-            // The alert names (`HorsiesX`) have no underscore; a name with
-            // `horsies_` is a metric.
+        for name in perennial_names_in(&deploy_file(file)) {
+            // The alert names (`PerennialX`) have no underscore; a name with
+            // `perennial_` is a metric.
             assert!(
                 known.contains(&name),
                 "{file} names {name}, not in the catalog"
@@ -226,10 +226,10 @@ fn every_metric_name_of_the_deploy_files_resolves_in_the_catalog() {
 
 #[test]
 fn the_name_scan_reads_names_and_skips_other_words() {
-    let names = horsies_names_in("rate(horsies_task_attempts_total[5m]) and my_horsies_x");
+    let names = perennial_names_in("rate(perennial_task_attempts_total[5m]) and my_perennial_x");
     assert_eq!(
         names,
-        HashSet::from(["horsies_task_attempts_total".to_owned()])
+        HashSet::from(["perennial_task_attempts_total".to_owned()])
     );
 }
 
@@ -258,7 +258,7 @@ fn every_label_of_a_grouping_clause_in_the_deploy_files_is_a_label_of_a_metric_o
         let text = deploy_file(file);
         for (at, clause) in grouping_clauses(&text) {
             let expression = expression_around(&text, at);
-            let names: HashSet<String> = horsies_names_in(expression);
+            let names: HashSet<String> = perennial_names_in(expression);
             assert!(
                 !names.is_empty(),
                 "{file}: the grouping clause at byte {at} has no metric in its expression"
@@ -280,16 +280,16 @@ fn every_label_of_a_grouping_clause_in_the_deploy_files_is_a_label_of_a_metric_o
 
 #[test]
 fn the_selector_scan_reads_the_labels_outside_the_quotes() {
-    let text = r#"sum(rate(horsies_task_attempts_total{task=~"a|b", outcome!="X"}[5m])) and horsies_worker_seats"#;
+    let text = r#"sum(rate(perennial_task_attempts_total{task=~"a|b", outcome!="X"}[5m])) and perennial_worker_seats"#;
     let found = selectors_in(text);
     let attempts: Vec<&(String, Vec<String>)> = found
         .iter()
-        .filter(|(name, _)| name == "horsies_task_attempts_total")
+        .filter(|(name, _)| name == "perennial_task_attempts_total")
         .collect();
     assert_eq!(attempts[0].1, vec!["task".to_owned(), "outcome".to_owned()]);
     let seats: Vec<&(String, Vec<String>)> = found
         .iter()
-        .filter(|(name, _)| name == "horsies_worker_seats")
+        .filter(|(name, _)| name == "perennial_worker_seats")
         .collect();
     assert!(seats[0].1.is_empty());
 }
@@ -297,8 +297,8 @@ fn the_selector_scan_reads_the_labels_outside_the_quotes() {
 #[test]
 fn a_label_that_the_catalog_removed_is_found_by_the_scan() {
     let labels = labels_by_name();
-    let held = &labels["horsies_task_attempts_total"];
+    let held = &labels["perennial_task_attempts_total"];
     assert!(!held.contains("queue"));
     assert!(!held.contains("worker_id"));
-    assert!(!labels["horsies_worker_info"].contains("worker_id"));
+    assert!(!labels["perennial_worker_info"].contains("worker_id"));
 }

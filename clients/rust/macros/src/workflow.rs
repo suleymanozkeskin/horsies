@@ -1,4 +1,4 @@
-//! The scan of `#[horsies::workflow]`: the body facts and the findings of one durable body or graph builder.
+//! The scan of `#[perennial::workflow]`: the body facts and the findings of one durable body or graph builder.
 //!
 //! The scan reads the tokens of the `run` or `build` body. It never resolves a name, so a finding is a call written
 //! as a path that ends in an entry of the floor lists. It has no type
@@ -12,7 +12,7 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use crate::wait_first::{TimeoutBinding, UnfinishedOption, WaitFirstCall};
 
 /// The deepest group nesting that the scan walks. The scan stops at the first group above it and says so
-/// (`ScanEnd::NestingBoundReached`): `horsies check` lists `BODY_SCAN_BOUND_REACHED` for the body. The scan does not
+/// (`ScanEnd::NestingBoundReached`): `perennial check` lists `BODY_SCAN_BOUND_REACHED` for the body. The scan does not
 /// stop silently, and the build does not fail.
 pub(crate) const NESTING_BOUND: usize = 128;
 
@@ -842,7 +842,7 @@ impl Scanner<'_> {
         match (names_context, region) {
             (true, Region::Body) => {}
             (true, Region::RecordCompute) => self.scan.findings.push(Finding {
-                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                code: "RECORD_FUNCTION_CALLS_ENGINE",
                 detail: "the compute of `record` calls `wait_first!` on the context; a compute does not call the context".to_owned(),
                 span,
             }),
@@ -963,15 +963,15 @@ impl Scanner<'_> {
         Ok(end)
     }
 
-    /// The uses inside the compute of `record` that call the context or horsies.
+    /// The uses inside the compute of `record` that call the context or Perennial.
     fn read_record_compute_use(&mut self, segments: &[String], span: Span) {
         let calls_context = self
             .context_name
             .is_some_and(|name| segments.len() > 1 && segments[0] == name)
-            || segments.first().is_some_and(|first| first == "horsies");
+            || segments.first().is_some_and(|first| first == "perennial");
         if calls_context {
             self.scan.findings.push(Finding {
-                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                code: "RECORD_FUNCTION_CALLS_ENGINE",
                 detail: format!(
                     "the compute of `record` uses `{}`; a compute does not call the context",
                     path_text(segments)
@@ -1072,7 +1072,7 @@ impl Scanner<'_> {
                 .is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
         if is_context_call && region == Region::RecordCompute {
             self.scan.findings.push(Finding {
-                code: "RECORD_FUNCTION_CALLS_HORSIES",
+                code: "RECORD_FUNCTION_CALLS_ENGINE",
                 detail: format!("the compute of `record` calls `{name}` on the context; a compute does not call the context"),
                 span: tokens[at].span(),
             });
@@ -1486,7 +1486,7 @@ pub(crate) fn items_with_denied_must_use(items: &[TokenTree], function: &str) ->
 
 fn read_impl(head: &[TokenTree], items: &[TokenTree]) -> Result<ImplParts, &'static str> {
     let (kind, self_type) = read_head(head).ok_or(
-        "#[horsies::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
+        "#[perennial::workflow] goes on `impl DurableFunction`, `impl BlockingDurableFunction` or `impl Graph`",
     )?;
     let (context_name, body_function) = read_body_function(items, kind.body_function())
         .ok_or("the impl has no body function `run` (durable functions) or `build` (graphs)")?;
@@ -1527,31 +1527,34 @@ fn items_after_impl(parts: &ImplParts, scan: &BodyScan) -> TokenStream {
         };
         let target = &segment.target;
         items.extend(quote::quote_spanned!(segment.span=>
-            const _: () = ::horsies::BodyFacts::assert_same_workflow(
-                <#target as ::horsies::#trait_ident>::NAME,
-                <#self_type as ::horsies::#trait_ident>::NAME,
+            const _: () = ::perennial::BodyFacts::assert_same_workflow(
+                <#target as ::perennial::#trait_ident>::NAME,
+                <#self_type as ::perennial::#trait_ident>::NAME,
             );
         ));
     }
     items
 }
 
-/// The expansion of `#[horsies::workflow]`: the impl with `BODY_FACTS`, and the compile errors of the scan.
+/// The expansion of `#[perennial::workflow]`: the impl with `BODY_FACTS`, and the compile errors of the scan.
 pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream {
     if !arguments.is_empty() {
-        return compile_error(Span::call_site(), "#[horsies::workflow] takes no arguments");
+        return compile_error(
+            Span::call_site(),
+            "#[perennial::workflow] takes no arguments",
+        );
     }
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some((TokenTree::Group(body), head)) = tokens.split_last() else {
         return compile_error(
             Span::call_site(),
-            "#[horsies::workflow] goes on an impl block",
+            "#[perennial::workflow] goes on an impl block",
         );
     };
     if body.delimiter() != Delimiter::Brace {
         return compile_error(
             Span::call_site(),
-            "#[horsies::workflow] goes on an impl block",
+            "#[perennial::workflow] goes on an impl block",
         );
     }
     let items: Vec<TokenTree> = body.stream().into_iter().collect();
@@ -1575,19 +1578,19 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             let unnamed_calls = scan.unnamed_calls.iter().map(|call| {
                 let (constructor, method) = (call.constructor(), &call.method);
                 quote::quote_spanned!(call.span=>
-                    ::horsies::UnnamedCall::#constructor(#method, ::core::line!(), ::core::column!())
+                    ::perennial::UnnamedCall::#constructor(#method, ::core::line!(), ::core::column!())
                 )
             });
             let passed_on = scan.passed_on.iter().map(|span| {
                 quote::quote_spanned!(*span=>
-                    ::horsies::PlaceInFile::new(::core::line!(), ::core::column!())
+                    ::perennial::PlaceInFile::new(::core::line!(), ::core::column!())
                 )
             });
             let observed_definitions = &scan.observed_definitions;
             let unnamed_observing_sites = scan.unnamed_observing_sites;
             quote::quote!(
                 #[doc(hidden)]
-                const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
+                const BODY_FACTS: ::perennial::BodyFacts = ::perennial::BodyFacts::written_by_workflow_attribute_with(
                     &[ #(#patches),* ],
                     &[ #(#task_targets::NAME),* ],
                     &[ #(#inline_targets::NAME),* ],
@@ -1607,7 +1610,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
         }
         ScanEnd::NestingBoundReached => quote::quote!(
             #[doc(hidden)]
-            const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_cut_short(
+            const BODY_FACTS: ::perennial::BodyFacts = ::perennial::BodyFacts::written_by_workflow_attribute_cut_short(
                 &[ #(#patches),* ],
                 &[ #(#task_targets::NAME),* ],
                 &[ #(#inline_targets::NAME),* ],
@@ -1755,14 +1758,14 @@ mod tests {
     fn io_inside_a_record_compute_gives_the_record_code_and_the_context_call_gives_another() {
         let found = scan(
             ImplKind::DurableFunction,
-            "{ ctx.record(|| { let a = reqwest::get(u); let b = ctx.now(); horsies::Thing::new() }) }",
+            "{ ctx.record(|| { let a = reqwest::get(u); let b = ctx.now(); perennial::Thing::new() }) }",
         );
         assert_eq!(
             codes(&found),
             [
                 "RECORD_FUNCTION_DOES_IO",
-                "RECORD_FUNCTION_CALLS_HORSIES",
-                "RECORD_FUNCTION_CALLS_HORSIES"
+                "RECORD_FUNCTION_CALLS_ENGINE",
+                "RECORD_FUNCTION_CALLS_ENGINE"
             ]
         );
     }
@@ -2001,7 +2004,7 @@ mod tests {
         for (body, sites) in [
             ("{ let end = ctx.wait(ChangeOf::end(&run), DAY).await; }", 1),
             (
-                "{ let seen = ctx.wait(horsies::ChangeOf::published(&run, PRICE), DAY).await; }",
+                "{ let seen = ctx.wait(perennial::ChangeOf::published(&run, PRICE), DAY).await; }",
                 1,
             ),
             (
@@ -2020,7 +2023,7 @@ mod tests {
         let named = scan(
             ImplKind::DurableFunction,
             "{ let state = ctx.state(&Charge::ref_of(id)).await?; ctx.published(&jobs::Quote::ref_of(id), PRICE).await?; \
-             let end = ctx.wait(horsies::ChangeOf::end(&Billing::ref_of(id)), DAY).await; }",
+             let end = ctx.wait(perennial::ChangeOf::end(&Billing::ref_of(id)), DAY).await; }",
         );
         let types: Vec<String> = named
             .observed_definitions
@@ -2036,7 +2039,7 @@ mod tests {
         let found = scan(
             ImplKind::DurableFunction,
             "{ let paid = Charge::step_call(input); \
-             let first = horsies::wait_first!(ctx, until = DAY, unfinished = Unfinished::Stop, { \
+             let first = perennial::wait_first!(ctx, until = DAY, unfinished = Unfinished::Stop, { \
                  ended = ChangeOf::end(&Billing::ref_of(id)) => { ctx.run_step(paid).await? }, \
                  other = ChangeOf::end(&run) => { let at = Utc::now(); ctx.run_step(paid).await? }, \
                  timeout(reached) => ctx.run_child(Refund::child_call(input)).await?, \
@@ -2082,7 +2085,7 @@ mod tests {
             ImplKind::BlockingDurableFunction,
             "{ ctx.record(|| blocking::wait_first!(ctx, until = DAY, { a = one => 1, b = two => 2, timeout => 3 })); }",
         );
-        assert_eq!(codes(&in_record), ["RECORD_FUNCTION_CALLS_HORSIES"]);
+        assert_eq!(codes(&in_record), ["RECORD_FUNCTION_CALLS_ENGINE"]);
     }
 
     #[test]
@@ -2099,7 +2102,7 @@ mod tests {
             let in_record = scan(ImplKind::DurableFunction, &record);
             assert_eq!(
                 codes(&in_record),
-                ["RECORD_FUNCTION_CALLS_HORSIES"],
+                ["RECORD_FUNCTION_CALLS_ENGINE"],
                 "{record}"
             );
         }

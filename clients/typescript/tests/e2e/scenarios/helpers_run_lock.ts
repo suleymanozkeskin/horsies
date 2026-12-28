@@ -8,9 +8,9 @@ import assert from "node:assert/strict";
 
 import { Client } from "pg";
 
-import type * as H from "../../../horsies/src/index.ts";
+import type * as H from "../../../perennial/src/index.ts";
 
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import { workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -21,7 +21,7 @@ const STAND_IDLE = "SET LOCAL idle_in_transaction_session_timeout = '0'";
 
 /** Lock X of a workflow run until the end of the transaction, as a command, a signal and a wake-up take it
  * (`LOCK_NS_WORKFLOW_RUN` of the core). */
-const TAKE_THE_LOCK = "SELECT pg_advisory_xact_lock(1213354823, horsies.horsies_workflow_run_lock_key($1::uuid))";
+const TAKE_THE_LOCK = "SELECT pg_advisory_xact_lock(1213354823, perennial.perennial_workflow_run_lock_key($1::uuid))";
 
 /** Whether one session of the test holds the lock. It takes no other advisory lock. */
 const HOLDS_THE_LOCK = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1::integer AND locktype = 'advisory' AND granted)"
@@ -77,7 +77,7 @@ async function beginHolder(url: string): Promise<Holder> {
 /** Wait until the last step of `kind` in `run` is open, and the wake-up that opened it has ended: no transaction of the
  * run is on its way to the lock. The history shows both; the counts of `ops.health` can be 30 s old. */
 export async function waitForStepAtRest(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
   what: string,

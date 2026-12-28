@@ -1,7 +1,7 @@
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   PROCESS_LOSS_CODES,
   Queue,
@@ -18,7 +18,7 @@ import {
   implement,
   Instant,
   ok,
-} from "horsies";
+} from "perennial-engine";
 import type {
   Err,
   InvalidCall,
@@ -31,8 +31,8 @@ import type {
   WorkflowResult,
   WorkflowRunState,
   RunRefOf,
-} from "horsies";
-import type { RecordedValueInvalid, SignalOrStartOutcome as HorsiesSignalOrStartOutcome } from "horsies/sets";
+} from "perennial-engine";
+import type { RecordedValueInvalid, SignalOrStartOutcome as PerennialSignalOrStartOutcome } from "perennial-engine/sets";
 import type { BillingGatewayClient, TaxServiceClient } from "./clients.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -454,14 +454,14 @@ export function createBillingApp(
   databaseUrl: string,
   gateway: BillingGatewayClient,
   taxService: TaxServiceClient,
-): Horsies {
+): Perennial {
   const defs = buildBillingDefinitions(gateway, taxService);
   const checked = check(defs);
   if (checked.kind !== "OK") {
     throw new Error(`Invalid billing config: ${checked.error.problems[0].code}`);
   }
 
-  const created = Horsies.create(defs, {
+  const created = Perennial.create(defs, {
     database: { url: databaseUrl },
     worker: {
       name: "subscription-billing-worker",
@@ -479,7 +479,7 @@ function formatReason(reason: Reason): string {
   return `${reason.kind}:${reason.code} (${reason.retry}) - ${reason.detail}`;
 }
 
-type CustomerSignalOrStart = HorsiesSignalOrStartOutcome<SubscriptionRun>;
+type CustomerSignalOrStart = PerennialSignalOrStartOutcome<SubscriptionRun>;
 
 /** Calls again with the same keys when the reply was lost, at most `SAME_CALL_ATTEMPTS` times. */
 async function callUntilKnown(call: () => Promise<CustomerSignalOrStart>): Promise<CustomerSignalOrStart> {
@@ -515,7 +515,7 @@ function toDelivery(res: CustomerSignalOrStart): SignalOrStartOutcome {
 }
 
 export async function deliverCustomerSignup(
-  app: Horsies,
+  app: Perennial,
   customerId: string,
   payload: SignupEvent,
   dedupKey: string,
@@ -531,7 +531,7 @@ export async function deliverCustomerSignup(
 }
 
 export async function deliverPlanChanged(
-  app: Horsies,
+  app: Perennial,
   customerId: string,
   payload: PlanChangedEvent,
   dedupKey: string,
@@ -548,7 +548,7 @@ export async function deliverPlanChanged(
 
 /** The lookup of a run by its ref. `runNotFound` says what the run's absence means for the caller. */
 async function lookupRunById(
-  app: Horsies,
+  app: Perennial,
   ref: SubscriptionRun,
   runNotFound: (reason: Reason) => CustomerRunLookup,
 ): Promise<CustomerRunLookup> {
@@ -581,7 +581,7 @@ async function lookupRunById(
 }
 
 export async function lookupCustomerSubscription(
-  app: Horsies,
+  app: Perennial,
   customerId: string,
   lastKnownRunId?: string,
 ): Promise<CustomerRunLookup> {

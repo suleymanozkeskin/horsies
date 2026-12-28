@@ -59,7 +59,7 @@ use crate::worker::executor::protocol::{
     PARENT_GONE_EXIT_CODE,
 };
 
-const WRITER_THREAD_NAME: &str = "horsies-child-writer";
+const WRITER_THREAD_NAME: &str = "perennial-child-writer";
 
 /// What a frame belongs to, for the order of the frames of one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

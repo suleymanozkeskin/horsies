@@ -3,7 +3,7 @@
 //! The begin of a wake-up stores its span in the row of the run, where it stays while the
 //! wake-up holds its claim, and gives it to the worker. Each statement that writes a step
 //! row takes that value as a parameter. None of them asks the database for it: the
-//! function `horsies_active_wake_up_span_id` reads the row of the run with a statement
+//! function `perennial_active_wake_up_span_id` reads the row of the run with a statement
 //! that the server plans at each call.
 
 #![deny(
@@ -24,7 +24,7 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 
 /// The function of the baseline that reads the span of the active wake-up of a run.
-const SPAN_FUNCTION: &str = "horsies_active_wake_up_span_id";
+const SPAN_FUNCTION: &str = "perennial_active_wake_up_span_id";
 
 /// The sources that hold the statements which write a step row.
 const SOURCES_OF_STEP_ROW_WRITES: [(&str, &str); 8] = [
@@ -87,7 +87,7 @@ async fn the_step_rows_that_a_wake_up_starts_have_the_span_of_the_wake_up() {
         .client()
         .query_one(
             "SELECT count(*), count(*) FILTER (WHERE s.wake_up_span_id = $2) \
-             FROM horsies.horsies_workflow_run_steps s WHERE s.workflow_run_id = $1",
+             FROM perennial.perennial_workflow_run_steps s WHERE s.workflow_run_id = $1",
             &[&run, &begun.wake_up_span_id],
         )
         .await

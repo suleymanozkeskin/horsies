@@ -7,7 +7,7 @@ tags: [typescript, scheduling, Schedule, SchedulePattern, scheduler, schedules]
 
 # Schedule Config
 
-A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire. The rules are the same in every client.
+A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/perennial/scheduling/scheduler-overview/) for the rules of a fire. The rules are the same in every client.
 
 ## A Program with Two Code Schedules
 
@@ -16,7 +16,7 @@ The target of a schedule is a task, a durable function or a graph. This program 
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { AllOf, defineGraph, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { AllOf, defineGraph, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 export const sendDigest = defineTask({
   name: "send_digest",
@@ -64,7 +64,7 @@ export const nightlyRollupBody = implement(nightlyRollup, {
 `app.ts`:
 
 ```ts title="app.ts"
-import { Definitions, Duration, Horsies, Schedule, SchedulePattern, ScheduleSet } from "horsies";
+import { Definitions, Duration, Perennial, Schedule, SchedulePattern, ScheduleSet } from "perennial-engine";
 import { nightlyRollup, nightlyRollupBody, rollupStepBody, sendDigest, sendDigestBody } from "./tasks.ts";
 
 export const definitions = Definitions({
@@ -93,7 +93,7 @@ export const definitions = Definitions({
   }),
 });
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "scheduling-worker",
@@ -112,9 +112,9 @@ export const app = created.value;
 Run it:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
-horsies check app.ts
-horsies worker app.ts
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
+perennial check app.ts
+perennial worker app.ts
 ```
 
 ```text
@@ -146,7 +146,7 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 | `input` | The one input value of every run. The type checker holds it to the input type of the target. It is stored once, with the schedule. |
 | `pattern` | A `SchedulePattern`. |
 | `timezone` | An IANA time zone name, such as `"UTC"` or `"Europe/Berlin"`. The pattern is read in this zone. |
-| `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). |
+| `catchUp` | The number of the newest missed fire times that fire after downtime or a pause. At least 1, at most 2,147,483,647. See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). |
 | `retention` | The retention of the runs. The default is the retention of the target. |
 | `priority` | The priority of the task run, 1 to 100. A task target only. |
 | `startWithin` | The length after the fire time in which every attempt, retries too, must begin. A task target only. |
@@ -159,7 +159,7 @@ A schedule has no timeout, retry or execution of its own. The run takes them fro
 
 `ScheduleSet({ name, schedules })` gives the code schedules of an app: `Definitions({ schedules: ScheduleSet({ name: "billing", schedules: [a, b] }) })`. `name` is 1 to 255 bytes. It names the service that owns the schedules. `schedules` has up to 10,000 schedules.
 
-Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 
 ## `SchedulePattern`
 
@@ -172,12 +172,12 @@ Two services on one database have two set names. A worker that starts deletes on
 | `SchedulePattern.monthly({ day, hour, minute })` | Once a month. A month with fewer days has no fire time for `day`. |
 | `SchedulePattern.cron(expression)` | By a five-field cron expression, at most 255 bytes. |
 
-`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. `start` and `end` are each a `Date` or an `Instant`. The answer is `OK` with a list of [`Instant`](/horsies/typescript/tasks/wire-types/#times) values, or `ERR` with an `InvalidCall` and a closed code. For an `interval` pattern the list starts at `start`: it shows the distance, not the fire times of a stored schedule. Read `nextFireAt` of `app.schedules.state(name)` for those.
+`pattern.fireTimes({ timezone, start, end, limit })` lists the fire times in `[start, end)`. It reads no clock and no database. `limit` is 1 to 10,000. `start` and `end` are each a `Date` or an `Instant`. The answer is `OK` with a list of [`Instant`](/perennial/typescript/tasks/wire-types/#times) values, or `ERR` with an `InvalidCall` and a closed code. For an `interval` pattern the list starts at `start`: it shows the distance, not the fire times of a stored schedule. Read `nextFireAt` of `app.schedules.state(name)` for those.
 
 `preview.ts`:
 
 ```ts title="preview.ts"
-import { SchedulePattern } from "horsies";
+import { SchedulePattern } from "perennial-engine";
 
 const dailyBerlin = SchedulePattern.daily({ hour: 2, minute: 30 });
 
@@ -244,11 +244,11 @@ unknown zone: TIME_ZONE_MISSING
 
 ## The Scheduler
 
-`scheduler: {}` of `Horsies.create`, with a `worker`, is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. `scheduler: { checkInterval }` sets the interval: 1 to 60 whole seconds. The default is 1 second.
+`scheduler: {}` of `Perennial.create`, with a `worker`, is the only switch that makes a worker fire schedules: the code schedules of its definitions and the data schedules of the database. `app.serve()` and `perennial worker` run the scheduler loop in that worker. `scheduler: { checkInterval }` sets the interval: 1 to 60 whole seconds. The default is 1 second.
 
 Any number of workers can run a scheduler. Each fire time still makes one run: the run id of a fire is a function of the schedule name and the fire time.
 
-A worker with no `scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
+A worker with no `scheduler` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
 
 An app with no `worker` fires nothing, but it can still read and change schedules.
 
@@ -257,10 +257,10 @@ An app with no `worker` fires nothing, but it can still read and change schedule
 `read_schedules.ts`:
 
 ```ts title="read_schedules.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 import { definitions } from "./app.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
 }
@@ -292,7 +292,7 @@ fires that made a run: true
 | Call | Returns |
 |------|---------|
 | `app.schedules.state(name)` | `FOUND` with `state` (`"FIRING"` or `"PAUSED"`), `owner` (`"CODE"` or `"DATA"`), `target` and `nextFireAt`. `NOT_READ` when no schedule has the name or the schedule was removed. |
-| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `runId`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). The `code` is a `FireRefusalCode`, a closed union of [eight causes](/horsies/scheduling/scheduler-overview/#refused-fire-times). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
+| `app.schedules.fires(name, { pageSize, after, from, to })` | `FOUND` with a page of `Fire` values. A `Fire` is `FIRED_RUN` (`fireTime`, `runId`, `skippedBefore`) or `FIRE_REFUSED` (`fireTime`, `code`, `skippedBefore`). The `code` is a `FireRefusalCode`, a closed union of [eight causes](/perennial/scheduling/scheduler-overview/#refused-fire-times). `pageSize` is 1 to 1,000. `from` and `to` bound the list. |
 
 ## Data Schedules
 
@@ -301,11 +301,11 @@ A data schedule is a schedule that a call makes. It needs no deploy. Its target 
 `manage.ts`:
 
 ```ts title="manage.ts"
-import { Duration, Horsies, SchedulePattern } from "horsies";
+import { Duration, Perennial, SchedulePattern } from "perennial-engine";
 import { definitions } from "./app.ts";
 import { sendDigest } from "./tasks.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
 }
@@ -383,12 +383,12 @@ created digest_hourly, first fire 2026-12-18T14:15:00Z
 change: APPLIED
 pause: APPLIED
 resume: APPLIED
-fired 2026-12-18T14:45:00Z as tr_AQEBoomdCeB5LpkpIwAH12sxxlNVGg
+fired 2026-12-18T14:45:00Z as tr_AQEBoomdCeB5LpkpIwAH12sxNnbYww
 refused: SCHEDULE_OWNED_BY_CODE
 remove: APPLIED
 ```
 
-Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `SCHEDULE_ALREADY_CREATED` with the next fire time, and a name that has another definition answers `SCHEDULE_NAME_TAKEN`. A second `fire` answers `ALREADY_FIRED` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `SCHEDULE_ALREADY_CREATED` with the next fire time, and a name that has another definition answers `SCHEDULE_NAME_TAKEN`. A second `fire` answers `ALREADY_FIRED` with the run of the first fire. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -403,21 +403,21 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 - `fire` for a fire time that the scheduler fired already gives `ALREADY_FIRED` with the same run.
 - A refused fire by hand gives `NOT_FIRED` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED` (retention deletes the day of the fire time, or deleted it), and `TRANSIENT_ERROR` `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A target that no worker registered gives `SCHEDULE_TARGET_NOT_REGISTERED`.
-- A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it. A scheduled fire of a day that is over opens the day again. When retention deletes that day, or deleted it, the fire is refused with `ID_RANGE_CLOSED`. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up).
+- A scheduled fire whose id range is not open yet is deferred. The scheduler writes no refusal row for it. A scheduled fire of a day that is over opens the day again. When retention deletes that day, or deleted it, the fire is refused with `ID_RANGE_CLOSED`. See [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up).
 
 ## Closed Codes
 
 | Where | Code | Cause |
 |-------|------|-------|
-| `horsies check`, `Horsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
-| `horsies check`, `Horsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
-| `horsies check`, `Horsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
-| `Horsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name. |
-| `Horsies.create` | `CRON_EXPRESSION_MALFORMED` | The cron expression does not parse. |
-| `Horsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
-| `Horsies.create` | `VALUE_OUT_OF_BOUND` | The pattern breaks another rule. The `detail` names the cause and the subject names the schedule. |
-| `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input of a data schedule does not fit the input type of its target in this build. |
-| `horsies check` | `SCHEDULE_INPUT_TOO_LARGE` | The input of the schedule is larger than the stored value limit. |
+| `perennial check`, `Perennial.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
+| `perennial check`, `Perennial.create` | `SCHEDULE_INPUT_DOES_NOT_FIT` | The input does not fit the input type of the target. |
+| `perennial check`, `Perennial.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the field that `RunLimit.perKey({ field })` of the target names, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `Perennial.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name. |
+| `Perennial.create` | `CRON_EXPRESSION_MALFORMED` | The cron expression does not parse. |
+| `Perennial.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
+| `Perennial.create` | `VALUE_OUT_OF_BOUND` | The pattern breaks another rule. The `detail` names the cause and the subject names the schedule. |
+| `perennial check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input of a data schedule does not fit the input type of its target in this build. |
+| `perennial check` | `SCHEDULE_INPUT_TOO_LARGE` | The input of the schedule is larger than the stored value limit. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |

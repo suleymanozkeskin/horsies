@@ -9,17 +9,17 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 
 Two questions choose the form:
 
-| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+| Are your tables in the Perennial database? | Which call do you make? | Use | What it guarantees |
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now()` | The run exists if and only if your transaction commits. |
-| Yes | A call with a key, or a signal | `tx.after_commit()` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| Yes | A call with a key, or a signal | `tx.after_commit()` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
 | No, in a separate app database | Any call | `tx.after_commit()`, through the outbox table of that database | The same as in the row above. |
 
-`Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
+`Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the Perennial
 database. A new run with no key is written in that transaction; every other call is held. `tx.now()` writes a send, a start, a
 batch of each or a rerun: the run exists if and only if the caller commits, and a refusal comes before the commit.
-`tx.after_commit()` holds every other call: horsies applies it after the commit, and the apply can refuse
-it. The transaction has no call of its own. Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
+`tx.after_commit()` holds every other call: Perennial applies it after the commit, and the apply can refuse
+it. The transaction has no call of its own. Perennial never commits or rolls back for the caller. On a connection of another Perennial database a call is refused with
 `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
@@ -29,7 +29,7 @@ The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::
 
 <!-- rust-check: skip partial -- ChargeCard and ChargeInput are defined in the defining tasks page -->
 ```rust
-use horsies::{Client, Reason};
+use perennial::{Client, Reason};
 
 pub async fn send_with_the_order(
     app: &Client,
@@ -64,13 +64,13 @@ pub async fn send_with_the_order(
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
 - `tx.now().send` gives `Ok(SentOnCommit { run })`, or `Err(TxSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - `tx.now()` also has `start`, `send_batch`, `start_batch` and `rerun`, with no key.
-- The reason types of these calls and their exact code sets are in `horsies::sets` (`use horsies::sets::TxSendReason;`), not in the root of the crate. Each name has the same order of words: `Tx`, then `Keyed`, then `Batch`, then the call, then `Reason` (`TxKeyedBatchSendReason`).
+- The reason types of these calls and their exact code sets are in `perennial::sets` (`use perennial::sets::TxSendReason;`), not in the root of the crate. Each name has the same order of words: `Tx`, then `Keyed`, then `Batch`, then the call, then `Reason` (`TxKeyedBatchSendReason`).
 - `tx.after_commit()` has every keyed call and every signal. Each one is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads it back.
-- When the apply refuses a held call, horsies writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/horsies/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
+- When the apply refuses a held call, Perennial writes a `FeedEvent::HeldCallRefused` in the transaction that writes the answer. The [feed](/perennial/rust/monitoring/event-handlers/) holds it, and an `on_notice` handler of the worker that applied the call gets it.
 - `held.call.id()` is the id of a held call, a `uuid::Uuid`. A call that `str::parse::<AnyHeldCall>` read back has the same id, and the event of a refusal has it as `call_id`. Store the id with your own row in the transaction that holds the call, and find the row again from the event:
 
   ```rust
-  use horsies::FeedEvent;
+  use perennial::FeedEvent;
   use uuid::Uuid;
 
   /// The id of the held call that the event refuses: compare it with the stored `held.call.id()`.
@@ -121,43 +121,43 @@ match started {
 
 ## Isolation Level
 
-The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
 
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `CallerTransactionFailed`. Roll back and run the whole transaction again.
 
-`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+`perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
 
 ## Separate App Database and Outbox
 
 `Config::app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` declares a second database.
 A caller transaction on it (`app.transaction_in(&mut connection, "billing")`) wraps an `OutboxTransaction`. It has only
-`tx.after_commit()`, with every call. Each call then writes one outbox row in that transaction; a worker relays the row to the horsies database after the commit.
+`tx.after_commit()`, with every call. Each call then writes one outbox row in that transaction; a worker relays the row to the Perennial database after the commit.
 
 - `RelayWake` is required: `RelayWake::ListenOnDatabaseUrl`, `RelayWake::ListenOnSessionUrl(url)` or `RelayWake::Poll(every)` (at least 100 ms).
 - `AppDatabase::schema(name)` names the schema that holds the outbox table; the default is `public`.
-- `app.ops().install_outbox("billing").await` installs the outbox table and its queue index. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. The schema itself must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+- `app.ops().install_outbox("billing").await` installs the outbox table and its queue index. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. The schema itself must exist. The exact DDL statements are on [App Outbox SQL](/perennial/operations/app-outbox-ddl/).
 - An outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them.
 - The outbox relay sends the row as a new call after commit. A rollback of the app transaction rolls back its outbox rows with it.
 
 ## Install at Startup
 
-The first worker (`serve`) installs the schema of the horsies database, or validates the schema that is there. A client
+The first worker (`serve`) installs the schema of the Perennial database, or validates the schema that is there. A client
 with no worker installs nothing. `Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
 before the first outbox transaction on it. The live check reports an outbox table that is missing
-(`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the horsies database
-(`APP_DATABASE_IS_HORSIES_DATABASE`) and one that cannot be read (`APP_DATABASE_UNREADABLE`).
+(`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the Perennial database
+(`APP_DATABASE_IS_ENGINE_DATABASE`) and one that cannot be read (`APP_DATABASE_UNREADABLE`).
 
-A worker compares the installation id of each app database with the id of the horsies database at its start. The same
-id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`. An app database that the worker cannot read does not stop
+A worker compares the installation id of each app database with the id of the Perennial database at its start. The same
+id refuses the start with `APP_DATABASE_IS_ENGINE_DATABASE`. An app database that the worker cannot read does not stop
 the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger
-`horsies.worker`. A relay that listens polls every 5 seconds until its `LISTEN` works, and the worker tries it again by
+`perennial.worker`. A relay that listens polls every 5 seconds until its `LISTEN` works, and the worker tries it again by
 itself. Until then, the health check `AppDatabaseRelays` fails, and the live check gives the finding
 `APP_DATABASE_RELAY_WITHOUT_LISTEN`. A `LISTEN` that can never work refuses the start: a URL through a transaction
 pooler, a refused setting, a wrong password, or a database that does not exist.
 
 A durable function writes your rows in a
-[database step](/horsies/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller
-transaction on the horsies database.
+[database step](/perennial/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller
+transaction on the Perennial database.
 
-The reasons and their retry conditions are on [Errors Reference](/horsies/tasks/errors/). The shared behaviour of
-caller transactions is on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+The reasons and their retry conditions are on [Errors Reference](/perennial/tasks/errors/). The shared behaviour of
+caller transactions is on [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).

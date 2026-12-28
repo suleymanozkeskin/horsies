@@ -8,19 +8,19 @@ tags: [rust, caller transaction, rerun, CallerTransaction, RerunOnCommit, RerunH
 # Rerun in Your Transaction
 
 `Client::rerun(&run, reason)` and `Client::rerun_keyed(&run, key, reason)` rerun a failed, cancelled or
-deadline-passed run outside a transaction. Inside a caller transaction that holds an open transaction on the horsies
+deadline-passed run outside a transaction. Inside a caller transaction that holds an open transaction on the Perennial
 database, `tx.now().rerun` writes the new run in that transaction: the rerun exists if and only if the
-caller commits. Horsies never commits or rolls back for the caller.
+caller commits. Perennial never commits or rolls back for the caller.
 
 ## Rerun in the Caller Transaction
 
 ```rust
-use horsies::{Client, Reason};
+use perennial::{Client, Reason};
 
 pub async fn rerun_in_the_order(
     app: &Client,
     database_url: &str,
-    source: &horsies::TaskRunRef<String, (), horsies::NoError>,
+    source: &perennial::TaskRunRef<String, (), perennial::NoError>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let (mut pg_client, connection) = tokio_postgres::connect(database_url, tokio_postgres::NoTls).await?;
     let connection_task = tokio::spawn(async move {
@@ -49,14 +49,14 @@ pub async fn rerun_in_the_order(
 - `tx.after_commit().rerun_keyed` gives `Ok(RerunHeld { run, call })` or an `Err` of the keyed rerun reason type. It is held in the transaction and applied after the commit. Read its answer with `app.held_answer(&held.call)`. `held.call.to_string()` is the text to store, and `text.parse::<AnyHeldCall>()` reads a stored held call back.
 - Both forms read the source at the call. A source that completed, that is open, that does not exist or that is a run of another definition gives an `Err` with this reason before the commit.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`).
-- A caller transaction on a separate app database (`app.transaction_in(&mut connection, "name")`) writes one outbox row for a rerun of `tx.after_commit()`; a worker relays it after the commit. See [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/#separate-app-database-and-outbox).
+- A caller transaction on a separate app database (`app.transaction_in(&mut connection, "name")`) writes one outbox row for a rerun of `tx.after_commit()`; a worker relays it after the commit. See [Send in Your Transaction](/perennial/rust/operations/send-in-your-transaction/#separate-app-database-and-outbox).
 
 ## Rerun Outside a Transaction
 
 ```rust
-use horsies::{Client, RerunOutcome};
+use perennial::{Client, RerunOutcome};
 
-pub async fn rerun_task(app: &Client, run: &horsies::TaskRunRef<String, (), horsies::NoError>) -> String {
+pub async fn rerun_task(app: &Client, run: &perennial::TaskRunRef<String, (), perennial::NoError>) -> String {
     match app.rerun(run, "operator retry").await {
         RerunOutcome::Rerun(rerun) => rerun.run.id().to_string(),
         RerunOutcome::NotRerun(reason) => format!("not rerun: {}", reason.code()),
@@ -70,6 +70,6 @@ pub async fn rerun_task(app: &Client, run: &horsies::TaskRunRef<String, (), hors
 - A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source. A rerun of a failed, cancelled or deadline-passed run gets a new run id and the origin `Origin::RerunOf`.
 - Only a failed, cancelled or deadline-passed run can be rerun. A rerun of an open run or of a run of another state is refused with the reason's code and retry condition.
 
-The keyed and unkeyed rerun outcomes are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/#lost-replies). The
-install of the outbox table is on [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/). The
-shared behaviour of caller transactions is on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+The keyed and unkeyed rerun outcomes are on [Sending Tasks](/perennial/rust/tasks/sending-tasks/#lost-replies). The
+install of the outbox table is on [Send in Your Transaction](/perennial/rust/operations/send-in-your-transaction/). The
+shared behaviour of caller transactions is on [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).

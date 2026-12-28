@@ -2,7 +2,7 @@
 //! stored row gets the typed header refusal, and a custom decode that erases
 //! or panics maps to its typed error.
 
-use horsies_core::values::{
+use perennial_core::values::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
     ValueCodecError,
 };

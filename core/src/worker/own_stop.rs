@@ -1,12 +1,12 @@
 //! The stop that a worker writes about itself at the end of a clean drain.
 //!
-//! One statement sets `horsies_workers.stopped_at` of the worker. It matches
+//! One statement sets `perennial_workers.stopped_at` of the worker. It matches
 //! only while the row is neither dead nor stopped and the worker holds no
 //! claimed or begun attempt entry and no claimed wake-up entry (the same
 //! reads that the reaper makes before it marks a dead worker reaped). A
 //! stopped worker is not live: claims, the beat, the reaper and every reader
 //! of live workers pass it by. The same statement deletes the
-//! `horsies_worker_workflow_versions` rows of the worker, as the reap of a dead
+//! `perennial_worker_workflow_versions` rows of the worker, as the reap of a dead
 //! worker does: the worker serves no version, so its versions are no source of a
 //! run limit wait cycle any more.
 //!
@@ -35,23 +35,23 @@ use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
 static WRITE_OWN_STOP: TypedStatement = TypedStatement::new(
     "write_worker_own_stop",
     "WITH stopped AS ( \
-         UPDATE horsies.horsies_workers \
-         SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
+         UPDATE perennial.perennial_workers \
+         SET stopped_at = greatest(perennial.perennial_now(), alive_at) \
          WHERE worker_id = $1 \
            AND dead_at IS NULL \
            AND stopped_at IS NULL \
            AND NOT EXISTS ( \
-               SELECT 1 FROM horsies.horsies_attempt_queue \
+               SELECT 1 FROM perennial.perennial_attempt_queue \
                WHERE claimed_at IS NOT NULL AND worker_id = $1 \
            ) \
            AND NOT EXISTS ( \
-               SELECT 1 FROM horsies.horsies_wake_up_queue \
+               SELECT 1 FROM perennial.perennial_wake_up_queue \
                WHERE worker_id = $1 \
            ) \
          RETURNING worker_id, stopped_at \
      ), \
      served AS ( \
-         DELETE FROM horsies.horsies_worker_workflow_versions v \
+         DELETE FROM perennial.perennial_worker_workflow_versions v \
          USING stopped s \
          WHERE v.worker_id = s.worker_id \
      ) \
@@ -125,7 +125,7 @@ mod tests {
         let row = client
             .query_one(
                 "SELECT stopped_at IS NOT NULL, dead_at IS NOT NULL \
-                 FROM horsies.horsies_workers WHERE worker_id = $1",
+                 FROM perennial.perennial_workers WHERE worker_id = $1",
                 &[&fixture.ids.worker_id],
             )
             .await
@@ -151,12 +151,12 @@ mod tests {
         let client = crate::test_support::connect(fixture.pool.url()).await;
         let held = client
             .execute(
-                "UPDATE horsies.horsies_attempt_queue \
+                "UPDATE perennial.perennial_attempt_queue \
                  SET state = $3::smallint, worker_id = $2, \
-                     claim_generation = nextval('horsies.horsies_claim_generation'), \
-                     claimed_at = horsies.horsies_now(), \
-                     begun_at = CASE WHEN $3::smallint = 3 THEN horsies.horsies_now() END, \
-                     lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+                     claim_generation = nextval('perennial.perennial_claim_generation'), \
+                     claimed_at = perennial.perennial_now(), \
+                     begun_at = CASE WHEN $3::smallint = 3 THEN perennial.perennial_now() END, \
+                     lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
                  WHERE task_run_id = $1",
                 &[&task_run_id, &fixture.ids.worker_id, &state],
             )
@@ -224,7 +224,7 @@ mod tests {
         let client = crate::test_support::connect(fixture.pool.url()).await;
         client
             .execute(
-                "UPDATE horsies.horsies_workers SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+                "UPDATE perennial.perennial_workers SET dead_at = greatest(perennial.perennial_now(), alive_at) \
                  WHERE worker_id = $1",
                 &[&fixture.ids.worker_id],
             )
@@ -311,26 +311,26 @@ mod tests {
         let client = crate::test_support::connect(fixture.pool.url()).await;
         let both = client
             .execute(
-                "UPDATE horsies.horsies_workers \
+                "UPDATE perennial.perennial_workers \
                  SET stopped_at = alive_at, dead_at = alive_at WHERE worker_id = $1",
                 &[&fixture.ids.worker_id],
             )
             .await
             .expect_err("stopped and dead together");
         assert!(
-            format!("{both:?}").contains("horsies_workers_not_stopped_and_dead"),
+            format!("{both:?}").contains("perennial_workers_not_stopped_and_dead"),
             "{both:?}"
         );
         let early = client
             .execute(
-                "UPDATE horsies.horsies_workers \
+                "UPDATE perennial.perennial_workers \
                  SET stopped_at = alive_at - interval '1 second' WHERE worker_id = $1",
                 &[&fixture.ids.worker_id],
             )
             .await
             .expect_err("stopped before the last beat");
         assert!(
-            format!("{early:?}").contains("horsies_workers_stopped_after_alive"),
+            format!("{early:?}").contains("perennial_workers_stopped_after_alive"),
             "{early:?}"
         );
     }

@@ -245,7 +245,7 @@ impl DurableContext {
         candidates: &CallCandidates,
         steps: &[NewBatchStep],
     ) -> Result<(), DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database

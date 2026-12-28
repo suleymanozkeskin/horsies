@@ -7,15 +7,15 @@
 //!
 //! The worker has two seats of the mode, so a step runs beside its lingering wake-up and never asks for its seat.
 //!
-//! The workers keep the default liveness of horsies. A statement of a worker may wait one `beat_interval` for a lock
+//! The workers keep the default liveness of Perennial. A statement of a worker may wait one `beat_interval` for a lock
 //! (30 s, core/src/db/deadline.rs), and a silent worker is declared dead only after the death span of 185 s
 //! (core/src/worker/liveness.rs: self_stop_after 120 s + beat_interval 30 s + child kill wait 5 s + liveness_margin
 //! 30 s). Both are far above the holds and the bounds of the scenario.
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, IsolatedProcesses, NoError, Queue, RunDeadline, RunStop,
@@ -92,7 +92,7 @@ macro_rules! async_program {
 
             pub struct HeldStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for HeldStep {
                 const NAME: &'static str = "mod04_held_step";
                 type Input = StepIn;
@@ -115,7 +115,7 @@ macro_rules! async_program {
 
             pub struct QuickStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for QuickStep {
                 const NAME: &'static str = "mod04_quick_step";
                 type Input = StepIn;
@@ -139,7 +139,7 @@ macro_rules! async_program {
 
             pub struct RunHeldStep;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RunHeldStep {
                 const NAME: &'static str = "mod04_run_held_step";
                 const VERSION: u16 = 1;
@@ -167,7 +167,7 @@ macro_rules! async_program {
 
             pub struct RunQuickSteps;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RunQuickSteps {
                 const NAME: &'static str = "mod04_run_quick_steps";
                 const VERSION: u16 = 1;
@@ -216,7 +216,7 @@ pub mod shared_thread {
 
     pub struct HeldStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for HeldStep {
         const NAME: &'static str = "mod04_held_step";
         type Input = StepIn;
@@ -236,7 +236,7 @@ pub mod shared_thread {
 
     pub struct QuickStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for QuickStep {
         const NAME: &'static str = "mod04_quick_step";
         type Input = StepIn;
@@ -257,7 +257,7 @@ pub mod shared_thread {
 
     pub struct RunHeldStep;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for RunHeldStep {
         const NAME: &'static str = "mod04_run_held_step";
         const VERSION: u16 = 1;
@@ -285,7 +285,7 @@ pub mod shared_thread {
 
     pub struct RunQuickSteps;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for RunQuickSteps {
         const NAME: &'static str = "mod04_run_quick_steps";
         const VERSION: u16 = 1;
@@ -367,10 +367,10 @@ pub fn run_quick_steps_call(mode: Mode, input: RunIn) -> DurableFunctionCall<Run
 pub type RanRef = DurableRunRef<RunIn, Ran, NoError>;
 pub type StepRef = TaskRunRef<StepIn, Stepped, NoError>;
 
-pub fn held_step_ref(id: horsies::TaskRunId) -> StepRef {
+pub fn held_step_ref(id: perennial::TaskRunId) -> StepRef {
     isolated::HeldStep::ref_of(id)
 }
 
-pub fn quick_step_ref(id: horsies::TaskRunId) -> StepRef {
+pub fn quick_step_ref(id: perennial::TaskRunId) -> StepRef {
     isolated::QuickStep::ref_of(id)
 }

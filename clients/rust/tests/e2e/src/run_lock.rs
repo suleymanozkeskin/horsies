@@ -4,8 +4,8 @@
 //! at the lock, and the test sees it wait in `pg_stat_activity`. PostgreSQL gives the lock in the order in which the
 //! waiters asked.
 
-use horsies::{Client as App, StepKind, StepStateCode, WorkflowRef, WorkflowRunEvent};
-use horsies_core::text_forms::WorkflowRunIdText;
+use perennial::{Client as App, StepKind, StepStateCode, WorkflowRef, WorkflowRunEvent};
+use perennial_core::text_forms::WorkflowRunIdText;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -16,13 +16,13 @@ use crate::liveness::STEP_BOUND;
 
 /// Opens a transaction of the test that may stand idle while the test waits for a timer. A scenario database ends a
 /// session that is idle in its transaction for 2 s (`IDLE_IN_TRANSACTION_SESSION_TIMEOUT` of
-/// `horsies-program-test-support`).
+/// `perennial-program-test-support`).
 const BEGIN_AND_STAND_IDLE: &str = "BEGIN; SET LOCAL idle_in_transaction_session_timeout = '0'";
 
 /// Lock X of a workflow run until the end of the transaction, as a command, a signal and a wake-up take it
 /// (`LOCK_NS_WORKFLOW_RUN` of the core).
 const TAKE_THE_LOCK: &str =
-    "SELECT pg_advisory_xact_lock(1213354823, horsies.horsies_workflow_run_lock_key($1))";
+    "SELECT pg_advisory_xact_lock(1213354823, perennial.perennial_workflow_run_lock_key($1))";
 
 /// Whether one session of the test holds the lock. It takes no other advisory lock.
 const HOLDS_THE_LOCK: &str =

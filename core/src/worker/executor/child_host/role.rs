@@ -101,12 +101,12 @@ mod tests {
 
     /// Set only in the process that
     /// [`a_process_that_no_child_host_marked_runs_no_task_bodies`] starts.
-    const UNMARKED_PROBE_ENV: &str = "HORSIES_TEST_ROLE_UNMARKED_PROBE";
+    const UNMARKED_PROBE_ENV: &str = "PERENNIAL_TEST_ROLE_UNMARKED_PROBE";
     const UNMARKED_PROBE_TEST: &str =
         "worker::executor::child_host::role::tests::unmarked_process_probe";
     /// Set only in the process that
     /// [`the_child_host_mark_sets_the_role_of_the_process`] starts.
-    const MARKED_PROBE_ENV: &str = "HORSIES_TEST_ROLE_MARKED_PROBE";
+    const MARKED_PROBE_ENV: &str = "PERENNIAL_TEST_ROLE_MARKED_PROBE";
     const MARKED_PROBE_TEST: &str =
         "worker::executor::child_host::role::tests::marked_process_probe";
 

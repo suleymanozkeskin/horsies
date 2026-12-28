@@ -86,7 +86,7 @@ async fn free_permit_rows(observer: &Client) -> i64 {
     count(
         observer,
         "SELECT count(*) FROM ( \
-             SELECT 1 FROM horsies.horsies_queue_permit_stripes FOR UPDATE SKIP LOCKED \
+             SELECT 1 FROM perennial.perennial_queue_permit_stripes FOR UPDATE SKIP LOCKED \
          ) AS free",
         &[],
     )
@@ -98,7 +98,7 @@ async fn permits_in_use(observer: &Client) -> i64 {
     count(
         observer,
         "SELECT coalesce(sum(capacity - free), 0)::int8 \
-         FROM horsies.horsies_queue_permit_stripes",
+         FROM perennial.perennial_queue_permit_stripes",
         &[],
     )
     .await
@@ -119,7 +119,7 @@ async fn the_ends_of_two_batches_take_every_entry_before_a_permit_row() {
     releaser.begin().await;
     let _entry = releaser
         .query(
-            "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
+            "SELECT 1 FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 FOR UPDATE",
             &[&runs[0]],
         )
         .await;

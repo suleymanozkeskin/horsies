@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
     CLAIM_LEASE,
@@ -30,28 +30,28 @@ STEP_TIMEOUT: Final = timedelta(seconds=30)
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    large_steps: horsies.DurableFunction[str, int, Any]
+    definitions: perennial.Definitions
+    large_steps: perennial.DurableFunction[str, int, Any]
 
 
 @functools.cache
 def program() -> Program:
-    shared = horsies.Execution.SHARED
+    shared = perennial.Execution.SHARED
 
-    @horsies.task('large_echo', execution=shared, timeout=STEP_TIMEOUT, cancel_grace=timedelta(seconds=1))
-    async def echo(attempt: horsies.AsyncAttempt, text: str) -> horsies.TaskResult[str]:
+    @perennial.task('large_echo', execution=shared, timeout=STEP_TIMEOUT, cancel_grace=timedelta(seconds=1))
+    async def echo(attempt: perennial.AsyncAttempt, text: str) -> perennial.TaskResult[str]:
         _ = attempt
-        return horsies.Ok(text)
+        return perennial.Ok(text)
 
-    @horsies.database_step_task('large_echo_in_transaction', timeout=STEP_TIMEOUT)
-    async def echo_in_transaction(tx: horsies.AsyncCallerTransaction, text: str) -> horsies.DatabaseStepResult[str]:
+    @perennial.database_step_task('large_echo_in_transaction', timeout=STEP_TIMEOUT)
+    async def echo_in_transaction(tx: perennial.AsyncCallerTransaction, text: str) -> perennial.DatabaseStepResult[str]:
         _ = tx
-        return horsies.Ok(text)
+        return perennial.Ok(text)
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'large_steps', version=1, execution=shared, deadline=WORKFLOW_DEADLINE, other_targets=(echo, echo_in_transaction)
     )
-    async def large_steps(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[int]:
+    async def large_steps(ctx: perennial.AsyncWorkflowContext, how: str) -> perennial.WorkflowResult[int]:
         """Gives the text to one kind of step, and gives the length of the text that comes back."""
         text = 'x' * TEXT_BYTES
         match how:
@@ -62,26 +62,26 @@ def program() -> Program:
             case _:
                 echoed = await ctx.run_database_step(echo_in_transaction, text)
         match echoed:
-            case horsies.Completed(back):
-                return horsies.Ok(len(back))
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(back):
+                return perennial.Ok(len(back))
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(echo, echo_in_transaction),
         workflows=(large_steps,),
-        cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT_BYTES),
+        cluster=perennial.Cluster(stored_value_limit_bytes=DECLARED_LIMIT_BYTES),
     )
     return Program(definitions=definitions, large_steps=large_steps)
 
 
-def _worker() -> horsies.Worker:
-    return horsies.Worker(
+def _worker() -> perennial.Worker:
+    return perennial.Worker(
         'large-step-values',
-        isolated=horsies.IsolatedProcesses(count=1),
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+        isolated=perennial.IsolatedProcesses(count=1),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=4, max_drain_time=MAX_DRAIN_TIME),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,
@@ -90,7 +90,7 @@ def _worker() -> horsies.Worker:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app':
         return worker_app(program().definitions, _worker())
     raise AttributeError(name)

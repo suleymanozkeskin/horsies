@@ -8,7 +8,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError,
     Retention, RunStop, Signal, Task, TaskCall, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
@@ -48,7 +48,7 @@ pub struct RetOut {
 
 pub struct ShortTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ShortTask {
     const NAME: &'static str = "ret01_short_task";
     type Input = RetIn;
@@ -66,7 +66,7 @@ impl Task for ShortTask {
 
 pub struct ForeverTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ForeverTask {
     const NAME: &'static str = "ret01_forever_task";
     type Input = RetIn;
@@ -84,7 +84,7 @@ impl Task for ForeverTask {
 
 pub struct ProbeTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for ProbeTask {
     const NAME: &'static str = "ret01_probe";
     type Input = RetIn;
@@ -105,7 +105,7 @@ impl Task for ProbeTask {
 
 pub struct KeyedTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for KeyedTask {
     const NAME: &'static str = "ret01_keyed_task";
     type Input = RetIn;
@@ -124,7 +124,7 @@ impl Task for KeyedTask {
 
 pub struct QuickTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for QuickTask {
     const NAME: &'static str = "ret01_quick_task";
     type Input = RetIn;
@@ -142,7 +142,7 @@ impl Task for QuickTask {
 
 pub struct LoneFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for LoneFlow {
     const NAME: &'static str = "ret01_lone";
     const VERSION: u16 = 1;
@@ -161,7 +161,7 @@ impl DurableFunction for LoneFlow {
 
 pub struct KeyedFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for KeyedFlow {
     const NAME: &'static str = "ret01_keyed_flow";
     const VERSION: u16 = 1;
@@ -180,7 +180,7 @@ impl DurableFunction for KeyedFlow {
 
 pub struct Hold;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Hold {
     const NAME: &'static str = "ret01_hold";
     const VERSION: u16 = 1;
@@ -209,7 +209,7 @@ impl DurableFunction for Hold {
 
 pub struct Parent;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Parent {
     const NAME: &'static str = "ret01_parent";
     const VERSION: u16 = 1;
@@ -300,12 +300,12 @@ pub fn parent_call(label: impl Into<String>) -> DurableFunctionCall<RetIn, RetOu
 }
 
 pub type RetRef = DurableRunRef<RetIn, RetOut, NoError>;
-pub type TaskRef = horsies::TaskRunRef<RetIn, RetOut, NoError>;
+pub type TaskRef = perennial::TaskRunRef<RetIn, RetOut, NoError>;
 
 pub fn hold_ref(id: WorkflowRunId) -> RetRef {
     Hold::ref_of(id)
 }
 
-pub fn hold_definition() -> horsies::DefinitionRef<RetRef> {
+pub fn hold_definition() -> perennial::DefinitionRef<RetRef> {
     Hold::definition()
 }

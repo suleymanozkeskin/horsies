@@ -8,7 +8,7 @@ tags: [tasks, retry, attempts, process loss, idempotency]
 
 # Retry Policy
 
-A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run. A policy is part of the definition: `@horsies.task(..., retry=...)`.
+A retry policy says which failures of an attempt start a new attempt of the same run. The default of every task is `Retry.none()`: the first failed attempt ends the run. A policy is part of the definition: `@perennial.task(..., retry=...)`.
 
 ## A Complete Example
 
@@ -17,8 +17,8 @@ A retry policy says which failures of an attempt start a new attempt of the same
 ```python title="tasks.py"
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     BuiltInCode,
@@ -31,11 +31,11 @@ from horsies import (
 )
 
 
-class Unavailable(horsies.Error, code="UNAVAILABLE"):
+class Unavailable(perennial.Error, code="UNAVAILABLE"):
     attempt_number: int
 
 
-@horsies.task(
+@perennial.task(
     "flaky",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -47,7 +47,7 @@ async def flaky(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailabl
     return Ok(f"{input} on attempt {attempt.number}")
 
 
-@horsies.task(
+@perennial.task(
     "hopeless",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -63,7 +63,7 @@ async def hopeless(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavail
     return Err(Unavailable(attempt_number=attempt.number))
 
 
-@horsies.task(
+@perennial.task(
     "crashy",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -75,7 +75,7 @@ async def crashy(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(f"{input} on attempt {attempt.number}")
 
 
-@horsies.task("no_retry", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("no_retry", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def no_retry(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavailable]:
     return Err(Unavailable(attempt_number=attempt.number))
 
@@ -83,13 +83,13 @@ async def no_retry(attempt: AsyncAttempt, input: str) -> TaskResult[str, Unavail
 DEFINITIONS = Definitions(tasks=(flaky, hopeless, crashy, no_retry))
 ```
 
-`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -99,8 +99,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -108,7 +108,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -121,9 +121,9 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AnyTaskRunRef,
-    AsyncHorsies,
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -137,7 +137,7 @@ from horsies import (
 from tasks import DEFINITIONS, Unavailable, crashy, flaky, hopeless, no_retry
 
 
-async def attempts_of(app: AsyncHorsies, run: AnyTaskRunRef) -> int:
+async def attempts_of(app: AsyncPerennial, run: AnyTaskRunRef) -> int:
     match await app.attempts(run):
         case Found(attempts):
             return len(attempts)
@@ -146,11 +146,11 @@ async def attempts_of(app: AsyncHorsies, run: AnyTaskRunRef) -> int:
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     wait = timedelta(seconds=60)
     async with app:
@@ -201,8 +201,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -244,26 +244,26 @@ no_retry: ended on the first error | attempts: 1
 - A delay is at least 1 second. `jitter_pct` (0 to 100) moves each delay by up to that percentage in both directions. The delay never exceeds `max_delay`, with its jitter too.
 - `on` is the closed list of failures that start a new attempt. A failure that is not in the list ends the run. `on` has no default: a policy always says what it retries.
 - A start bound for every attempt (`start_by=EveryAttempt(...)`) bounds the retries too. When the delay would end at or after the bound, no new attempt follows: the run ends with the failure of its last attempt.
-- A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncHorsies.create` and `horsies check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
+- A declared error in `on` must be declared by the task in its result type. Otherwise `AsyncPerennial.create` and `perennial check` refuse the definitions with `RETRY_CODE_NOT_DECLARED_BY_TASK`.
 
 ## What `on` Can Name
 
 | Entry | Matches |
 |-------|---------|
-| a class that extends `horsies.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
-| `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that horsies code. |
+| a class that extends `perennial.Error` | The declared error that the body returns with `Err(...)`. The task must declare the class in its result type. |
+| `BuiltInCode.UNHANDLED_EXCEPTION`, `BuiltInCode.TASK_TIMEOUT`, ... | An attempt that ends with that Perennial code. |
 | `*PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
 | `*TIMEOUT_CODES` | An attempt that ran longer than its `timeout`: `TASK_TIMEOUT` and `TASK_STUCK`. |
 
 A body that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. So a policy with `on=(BuiltInCode.TASK_TIMEOUT,)` alone does not retry it. Write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 
-A body that returned does not run again after a timeout code. When the work of horsies after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
+A body that returned does not run again after a timeout code. When the work of Perennial after the return stops, the attempt ends with `TASK_STUCK_AFTER_RETURN`. A policy retries it only when `on=` names `BuiltInCode.TASK_STUCK_AFTER_RETURN`. Name it only for a body that can run twice: its effects already happened once.
 
-A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
+A retry after a code of a dead or stuck child process runs in an isolated child process: `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` and `TASK_STUCK_AFTER_RETURN`. A worker with shared groups only starts one isolated child process for such a retry, in the place of one shared seat. See [Where the Next Attempt Runs](/perennial/workers/execution-modes/#where-the-next-attempt-runs).
 
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `Maybe...` outcome unlooked-at may have written, and a retry could write twice. A policy that lists it is refused with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
-`AsyncHorsies.create` and `horsies check` also refuse these policies:
+`AsyncPerennial.create` and `perennial check` also refuse these policies:
 
 - A policy that names `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` or `SIGNAL_WAIT_TIMED_OUT` (`RETRY_CODE_NOT_DECLARED_BY_TASK`). A task retry policy never retries these ends.
 - A policy that names `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` without every code of `PROCESS_LOSS_CODES` (`CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`).
@@ -273,7 +273,7 @@ A retry after a code of a dead or stuck child process runs in an isolated child 
 A retry runs the body again, after a failure that may have happened in the middle of a side effect. Two facts make the repeat safe:
 
 - `attempt.operation_key` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key: the system then does one effect for the run and all its reruns.
-- `attempt.fencing_token` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/horsies/concepts/fencing-token/).
+- `attempt.fencing_token` grows with every attempt. A store that refuses a write with a lower token stops an old attempt from overwriting the work of a newer one. See [Fencing Token](/perennial/concepts/fencing-token/).
 
 A task with process-loss codes in `on` is only correct when its outside effects use these two facts.
 
@@ -283,6 +283,6 @@ A task with process-loss codes in `on` is only correct when its outside effects 
 
 ## Next Steps
 
-- [Error Handling](/horsies/tasks/error-handling/)
-- [Fencing Token](/horsies/concepts/fencing-token/)
-- [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/)
+- [Error Handling](/perennial/tasks/error-handling/)
+- [Fencing Token](/perennial/concepts/fencing-token/)
+- [Heartbeats and Recovery](/perennial/workers/heartbeats-recovery/)

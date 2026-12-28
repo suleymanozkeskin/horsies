@@ -193,8 +193,8 @@ impl OnePermit {
             .database
             .client()
             .query_one(
-                "SELECT h.ended_at, w.claimed_at FROM horsies.horsies_task_run_ends h, \
-                 horsies.horsies_task_run_ends w WHERE h.task_run_id = $1 AND w.task_run_id = $2",
+                "SELECT h.ended_at, w.claimed_at FROM perennial.perennial_task_run_ends h, \
+                 perennial.perennial_task_run_ends w WHERE h.task_run_id = $1 AND w.task_run_id = $2",
                 &[&holder, &waiting],
             )
             .await
@@ -215,7 +215,7 @@ impl OnePermit {
             .database
             .client()
             .query_one(
-                "SELECT retention_class_id FROM horsies.horsies_retention_classes WHERE family = 2",
+                "SELECT retention_class_id FROM perennial.perennial_retention_classes WHERE family = 2",
                 &[],
             )
             .await
@@ -230,9 +230,9 @@ impl OnePermit {
             .database
             .client()
             .query_one(
-                "SELECT (SELECT ended_at FROM horsies.horsies_workflow_run_wake_ups \
+                "SELECT (SELECT ended_at FROM perennial.perennial_workflow_run_wake_ups \
                          WHERE workflow_run_id = $1 ORDER BY ended_at LIMIT 1), \
-                        (SELECT claimed_at FROM horsies.horsies_task_run_ends \
+                        (SELECT claimed_at FROM perennial.perennial_task_run_ends \
                          WHERE task_run_id = $2)",
                 &[&run, &waiting],
             )
@@ -249,7 +249,7 @@ impl OnePermit {
                     .database
                     .client()
                     .query_opt(
-                        "SELECT 1 FROM horsies.horsies_wake_up_queue \
+                        "SELECT 1 FROM perennial.perennial_wake_up_queue \
                          WHERE workflow_run_id = $1 AND queue_stripe IS NOT NULL",
                         &[&run],
                     )
@@ -272,7 +272,7 @@ impl OnePermit {
         let holder = client.transaction().await.expect("begin");
         let free: i32 = holder
             .query_one(
-                "SELECT free FROM horsies.horsies_queue_permit_stripes FOR UPDATE",
+                "SELECT free FROM perennial.perennial_queue_permit_stripes FOR UPDATE",
                 &[],
             )
             .await
@@ -292,7 +292,7 @@ impl OnePermit {
             .database
             .client()
             .query_one(
-                "SELECT claimed_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+                "SELECT claimed_at FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
                 &[&waiting],
             )
             .await

@@ -9,32 +9,32 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use horsies::{
-    Client, RunEndKind, RunId, SignalOutcome, StartOutcome, StepFacts, StepKind, WakeUpEndCode,
-    WorkflowRef, WorkflowRunEvent,
-};
-use horsies_e2e::harness::{
-    Scenario, WorkerExit, producer, serving_worker_id, wait_for_workers, wait_until,
-    when_range_open,
-};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, completed_text};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::obs_ver_helpers::{
-    AttributeValue, CollectedSpan, Collector, check_fresh_app_reads, start_collector,
-};
-use horsies_e2e::programs::fulfilment::{
-    self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE, Prices,
-    UNIT_PRICE_CENTS, order_input,
-};
-use horsies_e2e::programs::observed_fulfilment::{self, OTLP_ENDPOINT_VARIABLE};
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use opentelemetry::propagation::text_map_propagator::FieldIter;
 use opentelemetry::propagation::{Extractor, Injector, TextMapPropagator};
 use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
 use opentelemetry::{Context as OtelContext, global};
+use perennial::{
+    Client, RunEndKind, RunId, SignalOutcome, StartOutcome, StepFacts, StepKind, WakeUpEndCode,
+    WorkflowRef, WorkflowRunEvent,
+};
+use perennial_e2e::harness::{
+    Scenario, WorkerExit, producer, serving_worker_id, wait_for_workers, wait_until,
+    when_range_open,
+};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress, completed_text};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::obs_ver_helpers::{
+    AttributeValue, CollectedSpan, Collector, check_fresh_app_reads, start_collector,
+};
+use perennial_e2e::programs::fulfilment::{
+    self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE, Prices,
+    UNIT_PRICE_CENTS, order_input,
+};
+use perennial_e2e::programs::observed_fulfilment::{self, OTLP_ENDPOINT_VARIABLE};
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "obs03approver7f3a";
@@ -111,40 +111,40 @@ const EXPECTED_SPAN_COUNTS: [(&str, usize); 6] = [
 const EXPECTED_SPAN_COUNT: usize = 18;
 
 const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
-    "horsies.task.id",
-    "horsies.task.name",
-    "horsies.queue.name",
-    "horsies.attempt",
-    "horsies.worker.id",
-    "horsies.execution",
-    "horsies.workflow.id",
-    "horsies.step.seq",
-    "horsies.workflow.root_id",
-    "horsies.seat_end",
+    "perennial.task.id",
+    "perennial.task.name",
+    "perennial.queue.name",
+    "perennial.attempt",
+    "perennial.worker.id",
+    "perennial.execution",
+    "perennial.workflow.id",
+    "perennial.step.seq",
+    "perennial.workflow.root_id",
+    "perennial.seat_end",
     "error.type",
-    "horsies.attempt.end",
+    "perennial.attempt.end",
 ];
 
 const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
 
 const TREE_ATTRIBUTE_KEYS: [&str; 18] = [
-    "horsies.workflow.id",
-    "horsies.workflow.name",
-    "horsies.workflow.form",
-    "horsies.workflow.version",
-    "horsies.workflow.root_id",
-    "horsies.workflow.depth",
-    "horsies.workflow.origin",
-    "horsies.workflow.end",
-    "horsies.wake_up.generation",
-    "horsies.worker.id",
-    "horsies.wake_up.end",
-    "horsies.wake_up.steps_recorded",
-    "horsies.step.seq",
-    "horsies.step.kind",
-    "horsies.step.end",
-    "horsies.wait.kind",
-    "horsies.wait.outcome",
+    "perennial.workflow.id",
+    "perennial.workflow.name",
+    "perennial.workflow.form",
+    "perennial.workflow.version",
+    "perennial.workflow.root_id",
+    "perennial.workflow.depth",
+    "perennial.workflow.origin",
+    "perennial.workflow.end",
+    "perennial.wake_up.generation",
+    "perennial.worker.id",
+    "perennial.wake_up.end",
+    "perennial.wake_up.steps_recorded",
+    "perennial.step.seq",
+    "perennial.step.kind",
+    "perennial.step.end",
+    "perennial.wait.kind",
+    "perennial.wait.outcome",
     "error.type",
 ];
 
@@ -426,32 +426,32 @@ fn check_tree_links(result: &RunResult) {
     let by_id: BTreeMap<&str, &CollectedSpan> = result
         .spans
         .iter()
-        .filter(|span| !span.attributes.contains_key("horsies.task.name"))
+        .filter(|span| !span.attributes.contains_key("perennial.task.name"))
         .map(|span| (span.span_id.as_str(), span))
         .collect();
     let step_of = |span: &CollectedSpan| {
         (
-            attribute_text(span, "horsies.workflow.id"),
-            attribute_text(span, "horsies.step.seq"),
+            attribute_text(span, "perennial.workflow.id"),
+            attribute_text(span, "perennial.step.seq"),
         )
     };
     let text_of = |at: &(String, u32)| (at.0.clone(), at.1.to_string());
 
     // Every id on a span is in the API text form, as `to_string()` of the id gives it.
     for span in &result.spans {
-        if span.attributes.contains_key("horsies.workflow.root_id") {
+        if span.attributes.contains_key("perennial.workflow.root_id") {
             // guarantee: E09p
             assert_eq!(
-                attribute_text(span, "horsies.workflow.root_id"),
+                attribute_text(span, "perennial.workflow.root_id"),
                 result.root_run_text,
                 "{}",
                 span.name
             );
         }
-        if span.attributes.contains_key("horsies.worker.id") {
+        if span.attributes.contains_key("perennial.worker.id") {
             // guarantee: E09p
             assert_eq!(
-                attribute_text(span, "horsies.worker.id"),
+                attribute_text(span, "perennial.worker.id"),
                 result.worker,
                 "worker of the wake-up span: {}",
                 span.name
@@ -462,10 +462,10 @@ fn check_tree_links(result: &RunResult) {
     for span in result
         .spans
         .iter()
-        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+        .filter(|span| span.attributes.contains_key("perennial.task.name"))
     {
         let step_span = parent_of(span, &by_id);
-        let made = &result.steps.of_task_run[&attribute_text(span, "horsies.task.id")];
+        let made = &result.steps.of_task_run[&attribute_text(span, "perennial.task.id")];
         // guarantee: E09p
         assert_eq!(
             step_of(step_span),
@@ -476,7 +476,7 @@ fn check_tree_links(result: &RunResult) {
         let step_number = |found: &CollectedSpan| {
             found
                 .attributes
-                .get("horsies.step.seq")
+                .get("perennial.step.seq")
                 .map(AttributeValue::text)
         };
         // guarantee: E09p
@@ -489,9 +489,9 @@ fn check_tree_links(result: &RunResult) {
     }
     for span in by_id
         .values()
-        .filter(|span| span.name.starts_with("horsies.workflow."))
+        .filter(|span| span.name.starts_with("perennial.workflow."))
     {
-        let uuid = attribute_text(span, "horsies.workflow.id");
+        let uuid = attribute_text(span, "perennial.workflow.id");
         if uuid == result.root_run_text {
             continue;
         }
@@ -505,17 +505,17 @@ fn check_tree_links(result: &RunResult) {
         );
     }
     for span in by_id.values().filter(|span| {
-        span.name.starts_with("horsies.wait.")
+        span.name.starts_with("perennial.wait.")
             && span
                 .events
                 .iter()
-                .any(|event| event.name == "horsies.signal.consumed")
+                .any(|event| event.name == "perennial.signal.consumed")
     }) {
         let opener = parent_of(span, &by_id);
-        let opened_in = &result.wait_opened_in[&attribute_text(opener, "horsies.workflow.id")];
+        let opened_in = &result.wait_opened_in[&attribute_text(opener, "perennial.workflow.id")];
         // guarantee: E09p
         assert_eq!(
-            &attribute_text(opener, "horsies.wake_up.generation"),
+            &attribute_text(opener, "perennial.wake_up.generation"),
             opened_in,
             "generation of the wake-up that opened the wait: {}",
             span.name
@@ -540,13 +540,13 @@ async fn wait_for_trace_ready(collector: &Collector, root_run_text: &str) -> Vec
             let spans = collector.spans();
             let attempts = spans
                 .iter()
-                .filter(|span| span.attributes.contains_key("horsies.task.name"))
+                .filter(|span| span.attributes.contains_key("perennial.task.name"))
                 .count();
             let root_seen = spans.iter().any(|span| {
-                span.name.starts_with("horsies.workflow.")
+                span.name.starts_with("perennial.workflow.")
                     && span
                         .attributes
-                        .get("horsies.workflow.id")
+                        .get("perennial.workflow.id")
                         .map(AttributeValue::text)
                         .as_deref()
                         == Some(root_run_text)
@@ -740,13 +740,13 @@ fn check_wake_up_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedS
         .copied()
         .unwrap_or_else(|| panic!("wake-up span {} has no parent in the tree", span.name));
     assert!(
-        parent.name.starts_with("horsies.workflow."),
+        parent.name.starts_with("perennial.workflow."),
         "wake-up span {} is not under a run span",
         span.name
     );
     assert_eq!(
-        attribute_text(parent, "horsies.workflow.id"),
-        attribute_text(span, "horsies.workflow.id")
+        attribute_text(parent, "perennial.workflow.id"),
+        attribute_text(span, "perennial.workflow.id")
     );
 }
 
@@ -756,13 +756,13 @@ fn check_step_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedSpan
         .copied()
         .unwrap_or_else(|| panic!("span {} has no parent in the tree", span.name));
     assert!(
-        parent.name.starts_with("horsies.wake_up."),
+        parent.name.starts_with("perennial.wake_up."),
         "step span {} is not under a wake-up span",
         span.name
     );
     assert_eq!(
-        attribute_text(parent, "horsies.workflow.id"),
-        attribute_text(span, "horsies.workflow.id")
+        attribute_text(parent, "perennial.workflow.id"),
+        attribute_text(span, "perennial.workflow.id")
     );
 }
 
@@ -772,20 +772,20 @@ fn check_attempt_parent(span: &CollectedSpan, by_id: &BTreeMap<&str, &CollectedS
         .copied()
         .unwrap_or_else(|| panic!("attempt span {} has no parent in the tree", span.name));
     assert!(
-        parent.name.starts_with("horsies.step."),
+        parent.name.starts_with("perennial.step."),
         "attempt span {} is not under a step span",
         span.name
     );
     assert_eq!(
-        attribute_text(parent, "horsies.workflow.id"),
-        attribute_text(span, "horsies.workflow.id")
+        attribute_text(parent, "perennial.workflow.id"),
+        attribute_text(span, "perennial.workflow.id")
     );
 }
 
 fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &str) {
     let tree: Vec<&CollectedSpan> = spans
         .iter()
-        .filter(|span| !span.attributes.contains_key("horsies.task.name"))
+        .filter(|span| !span.attributes.contains_key("perennial.task.name"))
         .collect();
     assert!(
         !tree.is_empty(),
@@ -813,27 +813,27 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
     assert_eq!(by_id.len(), tree.len(), "duplicate span ids in the tree");
     let attempts: Vec<&CollectedSpan> = spans
         .iter()
-        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+        .filter(|span| span.attributes.contains_key("perennial.task.name"))
         .collect();
     let run_spans: Vec<&CollectedSpan> = tree
         .iter()
         .copied()
-        .filter(|span| span.name.starts_with("horsies.workflow."))
+        .filter(|span| span.name.starts_with("perennial.workflow."))
         .collect();
     let wake_spans: Vec<&CollectedSpan> = tree
         .iter()
         .copied()
-        .filter(|span| span.name.starts_with("horsies.wake_up."))
+        .filter(|span| span.name.starts_with("perennial.wake_up."))
         .collect();
     let step_spans: Vec<&CollectedSpan> = tree
         .iter()
         .copied()
-        .filter(|span| span.name.starts_with("horsies.step."))
+        .filter(|span| span.name.starts_with("perennial.step."))
         .collect();
     let wait_spans: Vec<&CollectedSpan> = tree
         .iter()
         .copied()
-        .filter(|span| span.name.starts_with("horsies.wait."))
+        .filter(|span| span.name.starts_with("perennial.wait."))
         .collect();
     assert!(
         !run_spans.is_empty()
@@ -857,9 +857,9 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         roots.len()
     );
     let root = roots[0];
-    assert_eq!(root.name, "horsies.workflow.cmp01_fulfil_batch");
+    assert_eq!(root.name, "perennial.workflow.cmp01_fulfil_batch");
     assert_eq!(root.parent_span_id, CALLER_SPAN_ID_TEXT);
-    assert_eq!(attribute_text(root, "horsies.workflow.id"), root_run_text);
+    assert_eq!(attribute_text(root, "perennial.workflow.id"), root_run_text);
     for span in &tree {
         let unknown: Vec<&String> = span
             .attributes
@@ -882,7 +882,7 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
             .copied()
             .unwrap_or_else(|| panic!("child run span {} has no parent in the tree", span.name));
         assert!(
-            parent.name.starts_with("horsies.step."),
+            parent.name.starts_with("perennial.step."),
             "child run span {} is not under a parent step span",
             span.name
         );
@@ -899,7 +899,7 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
     let price_attempts: Vec<&CollectedSpan> = attempts
         .iter()
         .copied()
-        .filter(|span| attribute_text(span, "horsies.task.name") == "cmp01_price_batch")
+        .filter(|span| attribute_text(span, "perennial.task.name") == "cmp01_price_batch")
         .collect();
     assert_eq!(price_attempts.len(), 2);
     let price_parents: HashSet<&str> = price_attempts
@@ -916,7 +916,7 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         .filter(|span| {
             span.events
                 .iter()
-                .any(|event| event.name == "horsies.signal.consumed")
+                .any(|event| event.name == "perennial.signal.consumed")
         })
         .count();
     assert_eq!(waits_with_signal, 2);
@@ -926,7 +926,7 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         .filter(|span| {
             span.events
                 .iter()
-                .any(|event| event.name == "horsies.signal.accepted")
+                .any(|event| event.name == "perennial.signal.accepted")
         })
         .collect();
     assert_eq!(runs_with_signal.len(), 2);
@@ -934,12 +934,12 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         let accepted = span
             .events
             .iter()
-            .filter(|event| event.name == "horsies.signal.accepted")
+            .filter(|event| event.name == "perennial.signal.accepted")
             .count();
         let consumed = span
             .events
             .iter()
-            .filter(|event| event.name == "horsies.signal.consumed")
+            .filter(|event| event.name == "perennial.signal.consumed")
             .count();
         assert_eq!(accepted, 1, "{}: signal accepted count", span.name);
         assert_eq!(consumed, 1, "{}: signal consumed count", span.name);
@@ -948,8 +948,8 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         .iter()
         .map(|span| {
             (
-                attribute_text(span, "horsies.task.id"),
-                attribute_text(span, "horsies.attempt"),
+                attribute_text(span, "perennial.task.id"),
+                attribute_text(span, "perennial.attempt"),
                 span.parent_span_id.clone(),
             )
         })
@@ -959,8 +959,8 @@ fn check_trace_tree(spans: &[CollectedSpan], root_trace: &str, root_run_text: &s
         .iter()
         .map(|span| {
             (
-                attribute_text(span, "horsies.workflow.id"),
-                attribute_text(span, "horsies.wake_up.generation"),
+                attribute_text(span, "perennial.workflow.id"),
+                attribute_text(span, "perennial.wake_up.generation"),
             )
         })
         .collect();
@@ -993,7 +993,7 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
     let spans: Vec<CollectedSpan> = result
         .spans
         .iter()
-        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+        .filter(|span| span.attributes.contains_key("perennial.task.name"))
         .cloned()
         .collect();
     assert_eq!(
@@ -1005,9 +1005,9 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
     );
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
     for span in &spans {
-        let task_name = match span.attributes.get("horsies.task.name") {
+        let task_name = match span.attributes.get("perennial.task.name") {
             Some(AttributeValue::Text(text)) => text.clone(),
-            other => panic!("{}: no horsies.task.name {other:?}", span.name),
+            other => panic!("{}: no perennial.task.name {other:?}", span.name),
         };
         *names.entry(task_name).or_insert(0) += 1;
     }
@@ -1017,11 +1017,11 @@ async fn obs_03_exports_attempt_spans_without_payloads() {
         .collect();
     assert_eq!(names, expected_counts);
     for span in &spans {
-        let task_name = match span.attributes.get("horsies.task.name") {
+        let task_name = match span.attributes.get("perennial.task.name") {
             Some(AttributeValue::Text(text)) => text.clone(),
-            other => panic!("{}: no horsies.task.name {other:?}", span.name),
+            other => panic!("{}: no perennial.task.name {other:?}", span.name),
         };
-        assert_eq!(span.name, format!("horsies.task.{task_name}"));
+        assert_eq!(span.name, format!("perennial.task.{task_name}"));
         assert!(hex_32(&span.trace_id), "{}", span.trace_id);
         assert!(hex_16(&span.span_id), "{}", span.span_id);
         let unknown: Vec<&String> = span
@@ -1141,7 +1141,7 @@ async fn obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same_run()
                 span.name.starts_with(prefix)
                     && span
                         .attributes
-                        .get("horsies.workflow.id")
+                        .get("perennial.workflow.id")
                         .map(AttributeValue::text)
                         .as_deref()
                         == Some(uuid.as_str())
@@ -1149,18 +1149,20 @@ async fn obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same_run()
             .collect()
     };
     let moved = || -> Vec<CollectedSpan> {
-        of_the_run("horsies.wake_up.")
+        of_the_run("perennial.wake_up.")
             .into_iter()
-            .filter(|span| attribute_text(span, "horsies.worker.id") == second_text)
+            .filter(|span| attribute_text(span, "perennial.worker.id") == second_text)
             .collect()
     };
     wait_until(
-        async || (!moved().is_empty() && !of_the_run("horsies.workflow.").is_empty()).then_some(()),
+        async || {
+            (!moved().is_empty() && !of_the_run("perennial.workflow.").is_empty()).then_some(())
+        },
         STEP_BOUND,
         "the run span and a wake-up span of the second worker",
     )
     .await;
-    let run_spans = of_the_run("horsies.workflow.");
+    let run_spans = of_the_run("perennial.workflow.");
     assert_eq!(run_spans.len(), 1, "{run_spans:?}");
     let run_span = &run_spans[0];
     // guarantee: E09p

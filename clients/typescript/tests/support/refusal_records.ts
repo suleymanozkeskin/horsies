@@ -1,8 +1,8 @@
 // Refusal records for tests, in the form that the core writes (`core/src/operations/wire/refusal_record.rs`). Each one goes
 // through the decoder of the client, so a test holds no record that the client cannot get.
 
-import { decodeRefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
-import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
+import { decodeRefusalRecord } from "../../perennial/src/_catalog/wire_common.ts";
+import type { RefusalRecord, WireJsonObject } from "../../perennial/src/_catalog/wire_common.ts";
 
 /** What a test says about a refusal of the core. */
 export interface RefusalOfCore {

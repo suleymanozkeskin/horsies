@@ -1,22 +1,22 @@
-//! The binary `horsies-contract-snapshot` fails closed: a missing file, an
+//! The binary `perennial-contract-snapshot` fails closed: a missing file, an
 //! unreadable file, an unreachable database and a malformed argument each
 //! end the command with exit code 1 and a message that names the subject.
 //! Their unreachable address is a closed port on the loopback interface.
 //!
 //! One test compares with the schema of this build. It needs a PostgreSQL
-//! server: `HORSIES_TEST_DATABASE_URL` names a database of it, and the test
+//! server: `PERENNIAL_TEST_DATABASE_URL` names a database of it, and the test
 //! creates and drops two databases beside that one.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_horsies-contract-snapshot");
+const BINARY: &str = env!("CARGO_BIN_EXE_perennial-contract-snapshot");
 
 /// A closed port of the loopback interface: the connection is refused.
 const UNREACHABLE_URL: &str = "postgresql://nobody:nothing@127.0.0.1:1/unreachable";
 
 /// The variable that names a database of the server for the test databases.
-const SERVER_URL_VARIABLE: &str = "HORSIES_TEST_DATABASE_URL";
+const SERVER_URL_VARIABLE: &str = "PERENNIAL_TEST_DATABASE_URL";
 
 /// The snapshot that the repository holds.
 const COMMITTED_SNAPSHOT: &str = include_str!("../../../core/contract/contract.snapshot");
@@ -30,7 +30,7 @@ struct Scratch {
 impl Scratch {
     fn new(name: &str) -> Self {
         let directory = std::env::temp_dir().join(format!(
-            "horsies_contract_check_{name}_{}",
+            "perennial_contract_check_{name}_{}",
             std::process::id()
         ));
         std::fs::create_dir_all(&directory).expect("create the scratch directory");
@@ -58,9 +58,9 @@ fn run(arguments: &[&str], database_url: Option<&str>) -> Output {
     let mut command = Command::new(BINARY);
     command
         .args(arguments)
-        .env_remove("HORSIES_CONTRACT_DATABASE_URL");
+        .env_remove("PERENNIAL_CONTRACT_DATABASE_URL");
     if let Some(url) = database_url {
-        command.env("HORSIES_CONTRACT_DATABASE_URL", url);
+        command.env("PERENNIAL_CONTRACT_DATABASE_URL", url);
     }
     command.output().expect("run the binary")
 }
@@ -108,7 +108,7 @@ fn an_unset_database_url_fails_the_check() {
     let scratch = Scratch::new("no_url");
     let snapshot = scratch.file("contract.snapshot", SNAPSHOT_TEXT);
     let arguments = check_arguments(&snapshot);
-    assert_fails_with(&run(&arguments, None), "HORSIES_CONTRACT_DATABASE_URL");
+    assert_fails_with(&run(&arguments, None), "PERENNIAL_CONTRACT_DATABASE_URL");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn with_database(url: &str, database: &str) -> String {
 /// The output of a check of `snapshot` against the schema of this build, in a
 /// new database that is dropped at the end.
 fn check_in_a_new_database(server_url: &str, name: &str, snapshot: &Path) -> Output {
-    let database = format!("horsies_contract_{name}_{}", std::process::id());
+    let database = format!("perennial_contract_{name}_{}", std::process::id());
     execute(server_url, &format!("CREATE DATABASE {database}"));
     let output = run(
         &check_arguments(snapshot),

@@ -6,7 +6,7 @@ import inspect
 from datetime import timedelta
 from pathlib import Path
 
-import horsies
+import perennial
 from tests.flow_support import ok_task
 
 
@@ -18,22 +18,22 @@ def test_a_definition_problem_carries_the_task_decorator_file_line_and_column() 
     frame = inspect.currentframe()
     assert frame is not None
     definition_line = frame.f_lineno + 1
-    @horsies.task(
+    @perennial.task(
         'captured_timeout',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=0),
-        queue=horsies.Queue('captured_q', priority=1),
+        queue=perennial.Queue('captured_q', priority=1),
     )
-    async def captured_timeout(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+    async def captured_timeout(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    answer = horsies.check(horsies.Definitions(tasks=(captured_timeout,)))
-    assert isinstance(answer, horsies.Err), answer
-    assert isinstance(answer.error, horsies.InvalidConfig)
+    answer = perennial.check(perennial.Definitions(tasks=(captured_timeout,)))
+    assert isinstance(answer, perennial.Err), answer
+    assert isinstance(answer.error, perennial.InvalidConfig)
     problem = answer.error.problems[0]
-    assert problem.code is horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
-    assert isinstance(problem.location, horsies.SourceLocation)
+    assert problem.code is perennial.CheckProblemCode.DURATION_NOT_ABOVE_ZERO
+    assert isinstance(problem.location, perennial.SourceLocation)
     assert problem.location.file == _relative_this_file()
     assert problem.location.line == definition_line
     assert problem.location.column == 5
@@ -43,18 +43,18 @@ def test_a_configuration_problem_carries_the_worker_constructor_file_line_and_co
     frame = inspect.currentframe()
     assert frame is not None
     worker_line = frame.f_lineno + 1
-    worker = horsies.Worker('captured_worker')
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)),
-        database=horsies.Database(url='postgresql://u@h/d'),
+    worker = perennial.Worker('captured_worker')
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(ok_task,)),
+        database=perennial.Database(url='postgresql://u@h/d'),
         worker=worker,
     )
-    assert isinstance(created, horsies.Err), created
-    assert isinstance(created.error, horsies.InvalidConfig)
+    assert isinstance(created, perennial.Err), created
+    assert isinstance(created.error, perennial.InvalidConfig)
     problem = next(
-        p for p in created.error.problems if p.code is horsies.CheckProblemCode.WORKER_HAS_NO_CHILD_PROCESSES
+        p for p in created.error.problems if p.code is perennial.CheckProblemCode.WORKER_HAS_NO_CHILD_PROCESSES
     )
-    assert isinstance(problem.location, horsies.SourceLocation)
+    assert isinstance(problem.location, perennial.SourceLocation)
     assert problem.location.file == _relative_this_file()
     assert problem.location.line == worker_line
     assert problem.location.column == 14

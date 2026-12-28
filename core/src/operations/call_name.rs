@@ -15,7 +15,7 @@
 )]
 
 /// The name of a call of the public API (the closed set of the v9 clients).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "operations", values = "equal_text")]
 pub enum CallName {
     /// The call `SEND`.

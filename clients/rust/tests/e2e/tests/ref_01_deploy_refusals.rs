@@ -4,16 +4,16 @@
 use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     CommandOutcome, LimitSetMaxOpenOutcome, PageRequest, Reason, ReasonCode, Schedule,
     ScheduleCreateOutcome, SendOutcome, StartOutcome,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::programs::deploy_refusals as program;
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_e2e::ledger;
+use perennial_e2e::programs::deploy_refusals as program;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SUBSET_LOCATOR: &str = "deploy_refusals_subset";
@@ -22,17 +22,17 @@ const DEPLOYMENT_PROBLEM_EXIT_CODE: i32 = 3;
 
 async fn counts(url: &str) -> BTreeMap<String, i64> {
     let tables = [
-        "horsies_task_runs",
-        "horsies_workflow_runs",
-        "horsies_schedule_definitions",
-        "horsies_schedule_names",
-        "horsies_workers",
+        "perennial_task_runs",
+        "perennial_workflow_runs",
+        "perennial_schedule_definitions",
+        "perennial_schedule_names",
+        "perennial_workers",
     ];
     let client = ledger::connect(url).await.expect("connect for the counts");
     let mut result = BTreeMap::new();
     for table in tables {
         let row = client
-            .query_one(&format!("SELECT count(*) FROM horsies.{table}"), &[])
+            .query_one(&format!("SELECT count(*) FROM perennial.{table}"), &[])
             .await
             .expect("count a table");
         let count: i64 = row.get(0);
@@ -196,7 +196,7 @@ async fn ref_01_calls_to_unregistered_targets_answer_their_exact_code_and_write_
         .limits()
         .list_runs(
             program::ABSENT_LIMIT,
-            horsies::LimitKey::All,
+            perennial::LimitKey::All,
             None,
             PageRequest::first(10),
         )

@@ -5,9 +5,9 @@
 //! level broker handles:
 //! - [`ensure_partition_coverage`]: aligned fact-table leaf creation and
 //!   non-blocking attach (`SHARE UPDATE EXCLUSIVE`), forever class leaves,
-//!   `horsies_partition_ranges` catalog rows, and `horsies_feed_make_leaf`.
+//!   `perennial_partition_ranges` catalog rows, and `perennial_feed_make_leaf`.
 //! - [`admit_id_ranges`] / [`lookup_range_for_id`] / [`range_absence_reason`]:
-//!   creator range admission (`horsies_id_range_admit`) and absence attribution.
+//!   creator range admission (`perennial_id_range_admit`) and absence attribution.
 //! - [`close_eligible_ranges`]: zero-wait tried advisory lock close
 //!   (`pg_try_advisory_xact_lock`) with single post-lock probe statement.
 //! - [`drop_expired_ranges`] / [`drop_expired_feed_leaves`]: concurrent detach
@@ -43,7 +43,7 @@ mod range_lifetime_tests;
 mod tests;
 
 /// Runs one partition coverage pass on `pool` (aligned period leaves, forever
-/// class leaves, catalog rows, and feed leaves when `horsies_feed_counter` is
+/// class leaves, catalog rows, and feed leaves when `perennial_feed_counter` is
 /// initialized).
 pub async fn ensure_partition_coverage(
     pool: &CorePool,
@@ -66,7 +66,7 @@ pub async fn ensure_partition_coverage_at_boot(
 
 #[cfg(test)]
 /// Admits one or more `range_id` values inside `tx` via
-/// `horsies_id_range_admit($1::integer[])`, returning any ranges not in
+/// `perennial_id_range_admit($1::integer[])`, returning any ranges not in
 /// `state = 1`.
 pub async fn admit_id_ranges(
     tx: &mut Transaction<'_>,
@@ -78,7 +78,7 @@ pub async fn admit_id_ranges(
 }
 
 #[cfg(test)]
-/// Looks up the `horsies_partition_ranges` row covering `(retention_class_id, id)`.
+/// Looks up the `perennial_partition_ranges` row covering `(retention_class_id, id)`.
 pub async fn lookup_range_for_id(
     pool: &CorePool,
     log: StatementLog,

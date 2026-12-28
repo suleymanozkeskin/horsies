@@ -98,7 +98,7 @@ pub use signal_or_start::{
     RecordedStartWithSignalRefusal,
 };
 
-const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"horsies:0.9:recorded_command_id";
+const DOMAIN_RECORDED_COMMAND_ID: &[u8] = b"perennial:0.9:recorded_command_id";
 
 static RECORDED_CALL_CHECKOUT: TypedStatement =
     TypedStatement::new("durable_recorded_call_checkout", "SELECT 1", &[]);
@@ -301,7 +301,7 @@ pub enum RecordedEndRequest {
     Absent(WorkflowAbsenceReason),
 }
 
-/// The closed codes of recorded refusals (`horsies_error_codes`).
+/// The closed codes of recorded refusals (`perennial_error_codes`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RecordedRefusalCode {
     SignalRefused,
@@ -542,11 +542,11 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let step_sql = format!(
-            "INSERT INTO horsies.{} ( \
+            "INSERT INTO perennial.{} ( \
                  workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
                  target_workflow_run_id, started_at, ended_at, recorded_at, ended_rank, static_input, task_run_id, \
                  wake_up_span_id \
-             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13)",
+             ) VALUES ($1, $2, $3, perennial.perennial_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, $13)",
             self.leaves.steps_leaf
         );
         query_unnamed_in(
@@ -601,7 +601,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let sql = format!(
-            "INSERT INTO horsies.{} ( \
+            "INSERT INTO perennial.{} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, outcome_kind, \
                  retention_class_id, envelope \
              ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)",
@@ -654,7 +654,7 @@ impl DurableContext {
             .await?;
         let failed_steps = self.failed_steps + i32::from(failed);
         let sql = format!(
-            "UPDATE horsies.{} SET next_ended_rank = $3, failed_steps = $4 WHERE id = $1 AND retention_class_id = $2",
+            "UPDATE perennial.{} SET next_ended_rank = $3, failed_steps = $4 WHERE id = $1 AND retention_class_id = $2",
             self.leaves.run_leaf
         );
         crate::broker::core_rows::execute_unnamed_in(
@@ -789,7 +789,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -1057,7 +1057,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let stored_value = self.stored_reply_value(step_seq, plain_value)?;
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -1158,7 +1158,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<Option<WorkflowRunLocation>, DurableBodyError> {
         let sql = format!(
-            "SELECT sent_by_workflow_run_id FROM horsies.{} \
+            "SELECT sent_by_workflow_run_id FROM perennial.{} \
              WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
             self.leaves.signals_leaf
         );
@@ -1214,13 +1214,13 @@ impl DurableContext {
     ) -> Result<ReplyRow, DurableBodyError> {
         let sql = format!(
             "WITH ins AS ( \
-                 INSERT INTO horsies.{replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
+                 INSERT INTO perennial.{replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
                                         retention_class_id) \
                  VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING step_seq \
              ) \
              SELECT (SELECT step_seq FROM ins) AS inserted_step, \
-                    (SELECT count(horsies.horsies_owe_notice($7, $1::text)) FROM ins) AS owed, \
-                    (SELECT replied_at FROM horsies.{replies} \
+                    (SELECT count(perennial.perennial_owe_notice($7, $1::text)) FROM ins) AS owed, \
+                    (SELECT replied_at FROM perennial.{replies} \
                      WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $6) AS earlier_at",
             replies = self.leaves.replies_leaf
         );
@@ -1328,10 +1328,10 @@ impl DurableContext {
 
 static REPLY_ITEM: TypedStatement = TypedStatement::new(
     "durable_reply_insert_requester_item",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
+    "INSERT INTO perennial.perennial_workflow_run_inbox ( \
          workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
          kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), $2, $3, NULL, \
+     ) VALUES ($1, nextval('perennial.perennial_workflow_run_inbox_seq'), $2, $3, NULL, \
                6::smallint, NULL, NULL, NULL, NULL)",
     &[
         ParameterType::Uuid,
@@ -1393,7 +1393,7 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -1515,7 +1515,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let sql = format!(
-            "SELECT 1 AS locked FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+            "SELECT 1 AS locked FROM perennial.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
             self.leaves.run_leaf
         );
         let _locked = query_unnamed_in(

@@ -3,20 +3,20 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     DurableFunction, NotCompleted, PublishedReadAnswer, ReplyWaitAnswer, RunningSteps, WaitError,
     WorkflowRunState, sets::DurableRunEndReason,
 };
-use horsies_test_support::poll;
-use horsies_test_worker::harness::{Must, Suite, failed, succeeded};
-use horsies_test_worker::instance::{Instance, Profile};
-use horsies_test_worker::tasks::workflow::{
+use perennial_test_support::poll;
+use perennial_test_worker::harness::{Must, Suite, failed, succeeded};
+use perennial_test_worker::instance::{Instance, Profile};
+use perennial_test_worker::tasks::workflow::{
     ApprovalMsg, DurableApprovalInput, DurableApprovalWf, WF_APPROVAL, WF_STAGE, WfCode,
 };
 use serial_test::serial;
 use uuid::Uuid;
 
-const BIN: &str = env!("CARGO_BIN_EXE_horsies-test-worker");
+const BIN: &str = env!("CARGO_BIN_EXE_perennial-test-worker");
 const RESULT_WAIT: Duration = Duration::from_secs(30);
 
 #[tokio::test]

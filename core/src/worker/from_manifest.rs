@@ -21,7 +21,7 @@
 //!    pools, outboxes and wakes;
 //! 9. the subscriptions of the process listener: the doorbell of each
 //!    served claim route and the queue pause notice (the claim wakes), the
-//!    stop notices, and the relay notice of the horsies database;
+//!    stop notices, and the relay notice of the Perennial database;
 //! 10. the child pools of the profile and the wait for their first
 //!     generation, then the stop notice router;
 //! 11. the coordinator: the held ends of the profile, one end batcher for
@@ -33,7 +33,7 @@
 //! the tasks; woken by a doorbell, a freed seat, a ready child or the safety
 //! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
 //! grow and idle key passes, the partition maintenance, the relay of the
-//! held commands of the horsies database, the change-waiter pass), the
+//! held commands of the Perennial database, the change-waiter pass), the
 //! registry refresh (the newest live worker writes its declaration again when
 //! the last writer of the registry is gone), the relay of the held commands
 //! at each relay notice, the
@@ -240,7 +240,7 @@ use crate::worker_manifest::WorkerManifest;
 use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
 /// The log target of the boot step records: the worker logger of the clients.
-pub const WORKER_BOOT: &str = "horsies.worker";
+pub const WORKER_BOOT: &str = "perennial.worker";
 
 /// The app's definitions that a worker registers, besides its served
 /// queues and its process: the registration input. The client bridges
@@ -430,7 +430,7 @@ pub enum WorkerStartRefused {
     #[error("{0}")]
     WakeUpPolicy(WakeUpPolicyRefused),
     /// The cluster settings of the definitions name a stored value limit
-    /// outside the bounds of `horsies_cluster_settings.stored_value_limit`.
+    /// outside the bounds of `perennial_cluster_settings.stored_value_limit`.
     #[error(
         "the stored value limit {bytes} of the cluster settings is outside {}..={} bytes",
         crate::broker::registries::STORED_VALUE_MIN_BYTES,
@@ -458,15 +458,15 @@ pub enum WorkerStartRefused {
     /// The relay of a separate app database did not start.
     #[error("{0}")]
     AppOutboxRelays(StartRelaysRefused),
-    /// A separate app database of the manifest is the horsies database itself.
+    /// A separate app database of the manifest is the Perennial database itself.
     #[error(
-        "separate app database {database} is the horsies database itself (installation {installation_id})"
+        "separate app database {database} is the Perennial database itself (installation {installation_id})"
     )]
-    SeparateAppDatabaseIsHorsiesDatabase {
+    SeparateAppDatabaseIsEngineDatabase {
         database: crate::core::config::app_databases::AppDatabaseName,
         installation_id: InstallationId,
     },
-    /// The outbox table of a separate app database belongs to another horsies
+    /// The outbox table of a separate app database belongs to another Perennial
     /// installation: a relay of this worker would refuse and delete its calls.
     #[error("app database {database}: {detail}")]
     AppOutboxOfAnotherInstallation {
@@ -609,7 +609,7 @@ pub enum WorkerRunEnd {
 ///   registration, the worker row stays registered with no beat, and a
 ///   peer's reaper declares it dead.
 ///
-/// Side effects: it connects to the horsies database (and to each declared
+/// Side effects: it connects to the Perennial database (and to each declared
 /// separate app database), may install the schema, registers the worker,
 /// its definitions and its served queues, writes the beats of the worker
 /// row, spawns and replaces child processes, claims and runs task attempts

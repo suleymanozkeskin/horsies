@@ -16,7 +16,7 @@ use crate::core::history::identity::uuid7::MAX_UNIX_MILLISECONDS;
 
 pub const MIN_RETENTION_DAYS: u16 = 1;
 /// Fifty years, the upper bound of a finite retention class. The baseline
-/// CHECK `horsies_retention_classes_shape_by_kind` holds the same bound.
+/// CHECK `perennial_retention_classes_shape_by_kind` holds the same bound.
 pub const MAX_RETENTION_DAYS: u16 = RETENTION_PERIOD_MAXIMUM_DAYS;
 /// Prefix of every finite period retention class key (`standard_<days>d`).
 pub const PERIOD_CLASS_PREFIX: &str = "standard_";
@@ -102,12 +102,12 @@ impl RetentionDays {
 
     /// Width of one aligned leaf partition for this retention class in whole
     /// days: `max(1, ceil(period_days / 16))`, matching the schema CHECK
-    /// `horsies_retention_classes_shape_by_kind`.
+    /// `perennial_retention_classes_shape_by_kind`.
     pub fn leaf_days(self) -> u16 {
         self.days().div_ceil(LEAVES_PER_PERIOD).max(1)
     }
 
-    /// The value written to `horsies_retention_classes.period_days`.
+    /// The value written to `perennial_retention_classes.period_days`.
     pub fn as_stored(self) -> i16 {
         // Lossless: the constant assertion above bounds every period.
         self.0 as i16
@@ -189,7 +189,7 @@ pub fn aligned_ranges_spanning(
 /// on `date`: the 48-bit big-endian Unix millisecond timestamp followed by ten
 /// zero bytes (`<12-hex-ms>-0000-0000-000000000000`).
 ///
-/// Matches `horsies_uuid_time(uuid)` and PostgreSQL bytewise `uuid` ordering:
+/// Matches `perennial_uuid_time(uuid)` and PostgreSQL bytewise `uuid` ordering:
 /// any UUIDv7 or engine UUIDv8 minted at or after `date 00:00:00Z` compares
 /// `>= boundary_uuid(date)`, and any UUID minted strictly before `date`
 /// compares `< boundary_uuid(date)`.
@@ -215,7 +215,7 @@ pub fn boundary_uuid_from_millis(millis: u64) -> Uuid {
 }
 
 /// The boundary UUID of the time `at`: exactly the ids below it have a time
-/// before `at` (`horsies_uuid_time(id) < at`), so a list in the order of the ids
+/// before `at` (`perennial_uuid_time(id) < at`), so a list in the order of the ids
 /// takes a time bound as an id. The time of an id is in whole milliseconds, so a
 /// part of a millisecond counts up. A time before 1970 gives the lowest id, and a
 /// time that no id can hold the highest one. Pure.

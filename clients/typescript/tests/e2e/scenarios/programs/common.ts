@@ -12,19 +12,19 @@ import {
   type JoinMembers,
   type RetryableBuiltInCode,
   type Worker,
-} from "../../../../horsies/src/index.ts";
-import { parseWithAcorn } from "../../../../horsies/src/check/acorn_parser.ts";
-import { targetKindOf } from "../../../../horsies/src/check/body_rules.ts";
-import { scanBody } from "../../../../horsies/src/check/body_scan.ts";
-import type { SourceSite } from "../../../../horsies/src/engine/caller_site.ts";
-import { readSourceFile } from "../../../../horsies/src/engine/source_text.ts";
+} from "../../../../perennial/src/index.ts";
+import { parseWithAcorn } from "../../../../perennial/src/check/acorn_parser.ts";
+import { targetKindOf } from "../../../../perennial/src/check/body_rules.ts";
+import { scanBody } from "../../../../perennial/src/check/body_scan.ts";
+import type { SourceSite } from "../../../../perennial/src/engine/caller_site.ts";
+import { readSourceFile } from "../../../../perennial/src/engine/source_text.ts";
 import {
   matchCall,
   targetCandidates,
   hiddenCalls,
   unresolvedCalls,
   type SeenCallSites,
-} from "../../../../horsies/src/engine/wait_targets.ts";
+} from "../../../../perennial/src/engine/wait_targets.ts";
 
 import type { AttemptFacts } from "../ledger.ts";
 import * as ledger from "../ledger.ts";
@@ -60,7 +60,7 @@ export function sharedExecutionOf(mode: Mode): ExecutionKind {
 }
 
 /** The process-loss codes that a step retries when the scenario retries a loss: the whole crash family, as the Python
- * scenario `LOSS_CODES` and `horsies check` require of a policy that retries a crash. */
+ * scenario `LOSS_CODES` and `perennial check` require of a policy that retries a crash. */
 export const LOSS_CODES: readonly RetryableBuiltInCode[] = Object.freeze([
   ...PROCESS_LOSS_CODES,
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",

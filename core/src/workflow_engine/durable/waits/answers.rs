@@ -1,5 +1,5 @@
 //! The stored answers of the other-run members of an open wait for all
-//! (`horsies_workflow_run_wait_answers`).
+//! (`perennial_workflow_run_wait_answers`).
 //!
 //! - Writers: the transaction that answers a member inserts its row (the
 //!   frontier that records the wait, when the fact is past the member's token
@@ -44,7 +44,7 @@ use crate::workflow_engine::signals::LeftInDatabase;
 
 static INSERT_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_insert_member_answers",
-    "INSERT INTO horsies.horsies_workflow_run_wait_answers \
+    "INSERT INTO perennial.perennial_workflow_run_wait_answers \
          (workflow_run_id, answered_at, step_seq, member, answer) \
      SELECT $1, $2, $3, u.member, u.answer \
      FROM unnest($4::int2[], $5::bytea[]) AS u(member, answer)",
@@ -67,7 +67,7 @@ const INSERT_BYTES_MAXIMUM: usize = DEFAULT_STORED_VALUE_LIMIT_BYTES as usize;
 
 static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answers",
-    "SELECT member, answer FROM horsies.horsies_workflow_run_wait_answers \
+    "SELECT member, answer FROM perennial.perennial_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = $2 ORDER BY member",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
@@ -75,14 +75,14 @@ static LOAD_WAIT_ANSWERS: TypedStatement = TypedStatement::new(
 static LOAD_WAIT_ANSWER_SIZES: TypedStatement = TypedStatement::new(
     "durable_waits_load_member_answer_sizes",
     "SELECT member, octet_length(answer) AS stored_bytes \
-     FROM horsies.horsies_workflow_run_wait_answers \
+     FROM perennial.perennial_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = $2",
     &[ParameterType::Uuid, ParameterType::Int4],
 );
 
 static DELETE_WAIT_ANSWERS_OF_STEPS: TypedStatement = TypedStatement::new(
     "durable_waits_delete_member_answers",
-    "DELETE FROM horsies.horsies_workflow_run_wait_answers \
+    "DELETE FROM perennial.perennial_workflow_run_wait_answers \
      WHERE workflow_run_id = $1 AND step_seq = ANY($2::int4[])",
     &[ParameterType::Uuid, ParameterType::Int4Array],
 );
@@ -391,12 +391,12 @@ pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
         .map(|reply| reply.up_to_its_value.as_slice())
         .collect();
     let sql = format!(
-        "INSERT INTO horsies.horsies_workflow_run_wait_answers \
+        "INSERT INTO perennial.perennial_workflow_run_wait_answers \
              (workflow_run_id, answered_at, step_seq, member, answer) \
          SELECT $1, $2, $3, u.member, u.up_to_its_value || o.envelope \
          FROM unnest($6::int2[], $7::int4[], $8::bytea[]) AS u(member, reply_step, up_to_its_value) \
          CROSS JOIN LATERAL ( \
-             SELECT e.envelope FROM horsies.{outcomes_leaf} e \
+             SELECT e.envelope FROM perennial.{outcomes_leaf} e \
              WHERE e.workflow_run_id = $4 AND e.step_seq = u.reply_step \
                AND e.retention_class_id = $5 \
              OFFSET 0 \

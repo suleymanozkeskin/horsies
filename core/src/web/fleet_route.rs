@@ -7,7 +7,7 @@
 //!   scrapes that arrive meanwhile wait for it: one read at a time. The page
 //!   (`GET /api/fleet`) uses the same kept read.
 //! - A query that fails or passes its time limit fails alone
-//!   (`horsies_fleet_query_failed{query} 1`); the route answers 200 with the
+//!   (`perennial_fleet_query_failed{query} 1`); the route answers 200 with the
 //!   queries that answered. The route answers 503 only when the schema gate
 //!   or the pools refuse.
 //! - The worker metrics are not here: each worker serves its own.

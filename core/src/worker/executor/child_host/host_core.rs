@@ -196,7 +196,7 @@ mod tests {
 
     fn stop() -> HostCoreStop {
         HostCoreStop {
-            subject: "thread horsies-log-forwarder".to_owned(),
+            subject: "thread perennial-log-forwarder".to_owned(),
             cause: "planned panic (at forwarder.rs:9)".to_owned(),
         }
     }
@@ -212,7 +212,7 @@ mod tests {
             end.line(),
             format!(
                 "At the start of task {task_id}: the core of this child stopped after a panic in \
-                 a core background task (thread horsies-log-forwarder: planned panic (at \
+                 a core background task (thread perennial-log-forwarder: planned panic (at \
                  forwarder.rs:9)); the child ends itself with exit code 80"
             )
         );

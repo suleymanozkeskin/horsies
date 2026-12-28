@@ -84,7 +84,7 @@ use crate::worker::probation::{
     ChildOccupantFacts,
 };
 use crate::worker::relay::{
-    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, PassPosition,
+    apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_app_outbox, PassPosition,
 };
 
 /// Exact PostgreSQL wire-protocol v3 `CommandComplete("COMMIT")` frame:
@@ -616,7 +616,7 @@ async fn seed_all_builtin_error_codes(fx: &TaskSendFixture) {
     for (idx, code) in codes.iter().enumerate() {
         let id = 4000 + idx as i32;
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -634,7 +634,7 @@ async fn route_for_queue_mode(
 ) -> (i32, i16) {
     let queue_id = fx.ids.queues[queue_name];
     let route_id: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
     )
     .bind(queue_id)
@@ -872,7 +872,7 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
             Option<chrono::DateTime<chrono::Utc>>,
         ) = sql::query_as(
             "SELECT state, worker_id, claim_generation, claims, begun_at \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(item.task_run_id)
         .fetch_one(&fx.pool)
@@ -938,10 +938,11 @@ async fn fault_lost_begin_reply_reset_peer_reconciles_without_duplicates() {
         .iter()
         .all(|(_, o)| matches!(o, EndTaskRunItemOutcome::Applied { .. })));
 
-    let end_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_ends")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count ends");
+    let end_count: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_run_ends")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count ends");
     assert_eq!(end_count, 2);
     proxy_pool.close();
 }
@@ -1010,9 +1011,9 @@ async fn claim_one_live_and_one_expired_attempt(
     };
     let (live, expired) = (take(sent_ids[0]), take(sent_ids[1]));
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
-         SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
-             lease_until = horsies.horsies_now() - interval '1 second' \
+        "UPDATE perennial.perennial_attempt_queue \
+         SET claimed_at = perennial.perennial_now() - interval '10 seconds', \
+             lease_until = perennial.perennial_now() - interval '1 second' \
          WHERE task_run_id = $1",
     )
     .bind(expired.task_run_id)
@@ -1023,7 +1024,7 @@ async fn claim_one_live_and_one_expired_attempt(
 }
 
 async fn attempt_queue_state(fx: &TaskSendFixture, task_run_id: Uuid) -> i16 {
-    sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
+    sql::query_scalar("SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1")
         .bind(task_run_id)
         .fetch_one(&fx.pool)
         .await
@@ -1275,7 +1276,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     let (first, second) = (sent_ids[0], sent_ids[1]);
     let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET origin = 4, workflow_run_id = $1, step_seq = 1 \
          WHERE task_run_id = $2",
     )
@@ -1359,8 +1360,8 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     let capped_queue_id = fx.ids.queues["capped"];
     let free_permits_before: i64 = sql::query_scalar(
         "SELECT coalesce(sum(s.free), 0)::bigint \
-         FROM horsies.horsies_queue_permit_stripes s \
-         JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+         FROM perennial.perennial_queue_permit_stripes s \
+         JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
          WHERE p.kind = 1 AND p.queue_id = $1",
     )
     .bind(capped_queue_id)
@@ -1451,8 +1452,8 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     // Verify 2 permits were taken from capped queue.
     let free_permits_during: i64 = sql::query_scalar(
         "SELECT coalesce(sum(s.free), 0)::bigint \
-         FROM horsies.horsies_queue_permit_stripes s \
-         JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+         FROM perennial.perennial_queue_permit_stripes s \
+         JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
          WHERE p.kind = 1 AND p.queue_id = $1",
     )
     .bind(capped_queue_id)
@@ -1612,7 +1613,7 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
     // Resend the EXACT same 64-item end batch -> every item must reconcile AlreadyApplied
-    // with horsies_commit_waits_for_replication() invoked.
+    // with perennial_commit_waits_for_replication() invoked.
     let replay = end_task_run_batch(
         &fx.core,
         StatementLog::Off,
@@ -1634,12 +1635,13 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     }
 
     // Zero duplicate end or superseded rows.
-    let ends_count: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_ends")
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count ends");
+    let ends_count: i64 =
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_run_ends")
+            .fetch_one(&fx.pool)
+            .await
+            .expect("count ends");
     let sup_count: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts")
             .fetch_one(&fx.pool)
             .await
             .expect("count superseded");
@@ -1649,8 +1651,8 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     // Queue permits returned EXACTLY ONCE (not double-returned on replay).
     let free_permits_after: i64 = sql::query_scalar(
         "SELECT coalesce(sum(s.free), 0)::bigint \
-         FROM horsies.horsies_queue_permit_stripes s \
-         JOIN horsies.horsies_queue_permit_pools p ON p.pool_id = s.pool_id \
+         FROM perennial.perennial_queue_permit_stripes s \
+         JOIN perennial.perennial_queue_permit_pools p ON p.pool_id = s.pool_id \
          WHERE p.kind = 1 AND p.queue_id = $1",
     )
     .bind(capped_queue_id)
@@ -1660,16 +1662,17 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
     assert_eq!(free_permits_after, free_permits_before);
 
     // Run-limit waiter (limited_ids[2]) promoted EXACTLY ONCE to state = 1, holders = 1.
-    let waiter_state: i16 =
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(limited_ids[2])
-            .fetch_one(&fx.pool)
-            .await
-            .expect("read promoted waiter state");
+    let waiter_state: i16 = sql::query_scalar(
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(limited_ids[2])
+    .fetch_one(&fx.pool)
+    .await
+    .expect("read promoted waiter state");
     assert_eq!(waiter_state, 1);
 
     let (holders, waiters, places): (i32, i32, i32) = sql::query_as(
-        "SELECT holders, waiters, places FROM horsies.horsies_run_limit_keys WHERE run_limit_id = $1",
+        "SELECT holders, waiters, places FROM perennial.perennial_run_limit_keys WHERE run_limit_id = $1",
     )
     .bind(fx.ids.run_limits["wait_whole"])
     .fetch_one(&fx.pool)
@@ -1802,7 +1805,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     .expect("record shared child incident");
 
     let inc_suspects: i16 = sql::query_scalar(
-        "SELECT suspect_count FROM horsies.horsies_child_process_incidents WHERE incident_id = $1",
+        "SELECT suspect_count FROM perennial.perennial_child_process_incidents WHERE incident_id = $1",
     )
     .bind(recorded.incident_id)
     .fetch_one(&fx.pool)
@@ -1812,7 +1815,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
 
     // Feed pending row contains kind-9 packed incident event (bytes 0..2 big-endian int2 = 9).
     let kind9_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_feed_pending \
+        "SELECT count(*) FROM perennial.perennial_feed_pending \
          WHERE get_byte(events, 0) = 0 AND get_byte(events, 1) = 9",
     )
     .fetch_one(&fx.pool)
@@ -2115,7 +2118,7 @@ async fn fault_solo_at_once_shared_child_death_and_reused_fresh_process_confirma
     ));
 
     let (ended_how, final_attempt, outcome): (i16, i16, i16) = sql::query_as(
-        "SELECT ended_how, final_attempt, outcome FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+        "SELECT ended_how, final_attempt, outcome FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
     )
     .bind(c3.task_run_id)
     .fetch_one(&fx.pool)
@@ -2144,10 +2147,10 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 
     ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
         .await
-        .expect("install horsies_app_outbox");
+        .expect("install perennial_app_outbox");
     verify_separate_app_database(&fx.core, &app_pool, &outbox, StatementLog::Off)
         .await
-        .expect("app DB is distinct from horsies DB");
+        .expect("app DB is distinct from perennial DB");
 
     let prepared = prepare_plain_send(
         &fx,
@@ -2181,7 +2184,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         deadline,
     )
     .await
-    .expect("insert row into horsies_app_outbox");
+    .expect("insert row into perennial_app_outbox");
 
     // While caller tx is STILL OPEN: call_answer_outbox MUST return NotCommittedYet without blocking!
     let probe_start = Instant::now();
@@ -2204,10 +2207,10 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         .expect("probe committed outbox before relay");
     assert_eq!(pre_relay, CallAnswerOutcome::NotYetApplied);
 
-    // Simulate worker crash RIGHT AFTER committing horsies_caller_commands (state = 2)
-    // on the horsies DB and BEFORE deleting the row from app-DB horsies_app_outbox.
+    // Simulate worker crash RIGHT AFTER committing perennial_caller_commands (state = 2)
+    // on the Perennial DB and BEFORE deleting the row from app-DB perennial_app_outbox.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
-    let proxy_horsies = proxy.open_warm_pool(fx.pool.url()).await;
+    let proxy_perennial = proxy.open_warm_pool(fx.pool.url()).await;
 
     let pending_rows = fetch_app_outbox_page(
         &app_pool,
@@ -2222,8 +2225,8 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     assert_eq!(pending_rows.len(), 1);
 
     proxy.arm_reset_next_commit_reply();
-    let crashed = apply_outbox_row_to_horsies(
-        &proxy_horsies,
+    let crashed = apply_outbox_row_to_perennial(
+        &proxy_perennial,
         (&app_pool, &outbox),
         StatementLog::Off,
         None,
@@ -2231,7 +2234,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         &pending_rows[0],
     )
     .await
-    .expect_err("simulated crash after horsies commit must fail with OutcomeUnknown");
+    .expect_err("simulated crash after Perennial commit must fail with OutcomeUnknown");
     assert!(
         matches!(
             &crashed,
@@ -2242,10 +2245,10 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     );
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
-    // Verify crash state: horsies DB already committed state = 2 + 1 task run,
-    // while app DB STILL holds the undeleted horsies_app_outbox row!
+    // Verify crash state: Perennial DB already committed state = 2 + 1 task run,
+    // while app DB STILL holds the undeleted perennial_app_outbox row!
     let cmd_state: i16 = sql::query_scalar(
-        "SELECT state FROM horsies.horsies_caller_commands WHERE command_id = $1",
+        "SELECT state FROM perennial.perennial_caller_commands WHERE command_id = $1",
     )
     .bind(deferred.command_id)
     .fetch_one(&fx.pool)
@@ -2255,13 +2258,13 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 
     let still_in_app_outbox: i64 = app_db
         .client()
-        .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
+        .query_one("SELECT count(*) FROM perennial_app_outbox", &[])
         .await
         .expect("count app outbox")
         .get(0);
     assert_eq!(still_in_app_outbox, 1);
 
-    // Second relay run recovers cleanly: sees state = 2 on horsies DB, deletes app-DB row
+    // Second relay run recovers cleanly: sees state = 2 on Perennial DB, deletes app-DB row
     // idempotently, and creates ZERO duplicate task runs!
     let recovery_report = relay_app_outbox(
         &fx.core,
@@ -2279,14 +2282,14 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 
     let remaining_app_outbox: i64 = app_db
         .client()
-        .query_one("SELECT count(*) FROM horsies_app_outbox", &[])
+        .query_one("SELECT count(*) FROM perennial_app_outbox", &[])
         .await
         .expect("count app outbox after recovery")
         .get(0);
     assert_eq!(remaining_app_outbox, 0);
 
     let task_run_count: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(expected_run_id)
             .fetch_one(&fx.pool)
             .await
@@ -2304,7 +2307,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
         })
     );
 
-    proxy_horsies.close();
+    proxy_perennial.close();
     app_pool.close();
     app_db.drop().await;
 }
@@ -2602,12 +2605,13 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert_eq!(admitted_refuse, 1);
     assert_eq!(refused_full, 7);
 
-    let refuse_rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE task_name_id = $1")
-            .bind(fx.ids.task_names["refuse_whole_task"])
-            .fetch_one(&fx.pool)
-            .await
-            .expect("count refuse_whole task runs");
+    let refuse_rows: i64 = sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE task_name_id = $1",
+    )
+    .bind(fx.ids.task_names["refuse_whole_task"])
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count refuse_whole task runs");
     assert_eq!(refuse_rows, 1, "refused sends must write zero rows");
 
     // Part B: 6 concurrent sends against `wait_whole` (max_open = 2, WAIT).
@@ -2663,7 +2667,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
 
     // Record FIFO waiter arrival order before growing.
     let fifo_waiters: Vec<Uuid> = sql::query_scalar(
-        "SELECT subject_id FROM horsies.horsies_run_limit_waiters \
+        "SELECT subject_id FROM perennial.perennial_run_limit_waiters \
          WHERE run_limit_id = $1 ORDER BY arrival_seq ASC",
     )
     .bind(fx.ids.run_limits["wait_whole"])
@@ -2673,7 +2677,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert_eq!(fifo_waiters.len(), 4);
 
     // Part C: Delayed `refuse_delayed_task` (max_open = 1) enters state = 7, then settles via
-    // `run_arrival_pass` (1 admitted -> state 1, 1 refused -> ended via horsies_end_task_run!).
+    // `run_arrival_pass` (1 admitted -> state 1, 1 refused -> ended via perennial_end_task_run!).
     let due_future = fx.db_now().await + ChronoDuration::seconds(5);
     let mut delayed_ids = Vec::new();
     for i in 0..2 {
@@ -2706,7 +2710,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
         }
     }
     let state7_count: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1) AND state = 7",
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = ANY($1) AND state = 7",
     )
     .bind(&delayed_ids[..])
     .fetch_one(&fx.pool)
@@ -2722,7 +2726,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     assert_eq!(arrival_report.refused_ended, 1);
 
     let (refused_outcome, refused_by): (i16, i16) = sql::query_as(
-        "SELECT outcome, ended_by FROM horsies.horsies_task_run_ends WHERE task_run_id = ANY($1)",
+        "SELECT outcome, ended_by FROM perennial.perennial_task_run_ends WHERE task_run_id = ANY($1)",
     )
     .bind(&delayed_ids[..])
     .fetch_one(&fx.pool)
@@ -2777,7 +2781,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     // Oldest 2 FIFO waiters promoted to state = 1; newer 2 remain state = 6!
     for promoted_id in &fifo_waiters[..2] {
         let st: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(*promoted_id)
         .fetch_one(&fx.pool)
@@ -2790,7 +2794,7 @@ async fn fault_run_limit_wait_refuse_concurrency_state7_arrival_and_grow_pass() 
     }
     for still_waiting_id in &fifo_waiters[2..] {
         let st: i16 = sql::query_scalar(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
         )
         .bind(*still_waiting_id)
         .fetch_one(&fx.pool)
@@ -2839,8 +2843,8 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
 
     let (schedule_name_id, slot1_time): (i32, chrono::DateTime<chrono::Utc>) = sql::query_as(
         "SELECT s.schedule_name_id, s.next_fire_at \
-         FROM horsies.horsies_schedule_state s \
-         JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
+         FROM perennial.perennial_schedule_state s \
+         JOIN perennial.perennial_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
          WHERE n.name = 'fault.every_minute'",
     )
     .fetch_one(&fx.pool)
@@ -2911,7 +2915,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     ));
 
     let runs_after_auto: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE schedule_name_id = $1",
     )
     .bind(schedule_name_id)
     .fetch_one(&fx.pool)
@@ -2971,7 +2975,7 @@ async fn fault_multi_scheduler_lost_commit_repeat_slot_and_manual_fire() {
     ));
 
     let total_sched_runs: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_runs WHERE schedule_name_id = $1",
+        "SELECT count(*) FROM perennial.perennial_task_runs WHERE schedule_name_id = $1",
     )
     .bind(schedule_name_id)
     .fetch_one(&fx.pool)
@@ -3113,7 +3117,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
 
     // Confirm PG rolled back the uncommitted row before repeat runs.
     let pre_repeat_exists: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(expected_id_b)
             .fetch_one(&fx.pool)
             .await
@@ -3231,7 +3235,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     }
 
     let batch_rows: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1)")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1)")
             .bind(&batch_ids[..])
             .fetch_one(&fx.pool)
             .await
@@ -3287,7 +3291,7 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
     assert!(replayed_ids.iter().all(|id| *id == sent_ids[0]));
 
     let key_run_count: i64 =
-        sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1")
+        sql::query_scalar("SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1")
             .bind(sent_ids[0])
             .fetch_one(&fx.pool)
             .await
@@ -3402,11 +3406,13 @@ async fn begun_through(
 
 /// The end rows of a task run.
 async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1")
-        .bind(task_run_id)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("count the end rows")
+    sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("count the end rows")
 }
 
 /// The end that the worker owes `attempt`, whose input is not text.
@@ -3571,8 +3577,8 @@ async fn end_facts(
 ) -> (i16, Option<i16>, Option<i32>, String) {
     sql::query_as(
         "SELECT e.ended_how, e.exit_kind, e.exit_value, c.code \
-         FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         FROM perennial.perennial_task_run_ends e \
+         JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1",
     )
     .bind(task_run_id)

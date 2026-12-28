@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "bun:test";
 
-import { taskRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import { taskRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -17,7 +17,7 @@ const HELD_LOCATOR = "observed_logs:isolated";
 const QUIET_LOCATOR = "observed_quiet_logs:shared_async";
 const LABEL = "e13p";
 const CLEAN_EXIT = 0;
-const WORKER_LOGGER = "horsies.worker";
+const WORKER_LOGGER = "perennial.worker";
 const BOOT_LINE_START = "worker boot: ";
 
 /** The boot line that is no step: it names the stop grace that the process supervisor has to give. */

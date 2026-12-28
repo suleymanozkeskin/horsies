@@ -37,7 +37,7 @@ use crate::host::hosted_steps::{
 use crate::host::step_statements::{StepStatement, StepStatementOutcome};
 use crate::operations::wire::WireCall;
 use crate::own_frame::in_own_frame;
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
@@ -210,11 +210,11 @@ pub enum ContextReply {
     /// the run.
     Failed(DurableBodyError),
     /// Another call was in flight: the host raises the defect in the body.
-    Defect(HorsiesDefect),
+    Defect(PerennialDefect),
 }
 
 /// Runs `call` over the context behind its lock. The whole call is a database
-/// call of horsies, its waits for a connection and for a lock included; the
+/// call of Perennial, its waits for a connection and for a lock included; the
 /// body of an inline step or of a database step enters its own phase.
 #[expect(
     clippy::too_many_lines,
@@ -357,7 +357,7 @@ pub(crate) fn reply_of(result: Result<ContextAnswer, CallError>) -> ContextReply
         Err(CallError::AnotherCallRuns) => {
             ContextReply::Defect(crate::host::CallWhileAnotherRuns.defect())
         }
-        Err(CallError::ClientClosed) => ContextReply::Defect(HorsiesDefect {
+        Err(CallError::ClientClosed) => ContextReply::Defect(PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::DurableContext),
             cause: DefectCause::ClientClosedDuringCall,
         }),

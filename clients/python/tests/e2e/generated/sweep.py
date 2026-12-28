@@ -3,7 +3,7 @@
 
 `.venv/bin/python -m tests.e2e.generated.sweep FIRST LAST [--times K]` runs the seeds `FIRST` to `LAST - 1`. A seed that runs
 more than once is a determinism probe: the verdicts of its runs are compared (`bulk.repeat_difference`). One line per
-finding, one line per seed. It needs `HORSIES_TEST_DATABASE_URL` and `HORSIES_TEST_DATABASE_PREFIX`. Use one process per
+finding, one line per seed. It needs `PERENNIAL_TEST_DATABASE_URL` and `PERENNIAL_TEST_DATABASE_PREFIX`. Use one process per
 block of seeds to run blocks side by side: each case has its own database.
 """
 

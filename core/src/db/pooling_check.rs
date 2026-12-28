@@ -68,7 +68,7 @@ pub(crate) async fn run_pooling_check(
         PoolingVerdict::StatementPooled(server_error) => {
             connection.discard();
             tracing::warn!(
-                target: "horsies.db",
+                target: "perennial.db",
                 url = %connect.masked_url(),
                 server_error = %DbErrorText(&server_error),
                 "the {role} pool's URL does not keep a transaction (statement pooling)",

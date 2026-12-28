@@ -45,7 +45,7 @@ async fn receiver_of(h: &GraphTestHarness, signals: i32) -> WorkflowRunLocation 
     let _written =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_workflow_run_signals \
+                "INSERT INTO perennial.perennial_workflow_run_signals \
                      (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, \
                       arrived_at, signal_name_id, retention_class_id, accept_answer, payload) \
                  SELECT $1, lpad(to_hex(n), 32, '0')::uuid, gen_random_uuid(), \
@@ -73,12 +73,12 @@ async fn reply_to(h: &GraphTestHarness, receiver: WorkflowRunLocation, signals: 
                      SELECT n, place::integer FROM unnest($3::integer[]) \
                          WITH ORDINALITY AS u(n, place) \
                  ), replied AS ( \
-                     INSERT INTO horsies.horsies_workflow_run_signal_replies \
+                     INSERT INTO perennial.perennial_workflow_run_signal_replies \
                          (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
                           retention_class_id) \
                      SELECT $1, lpad(to_hex(n), 32, '0')::uuid, n, now(), place, $2 FROM reply \
                  ) \
-                 INSERT INTO horsies.horsies_workflow_run_step_outcomes \
+                 INSERT INTO perennial.perennial_workflow_run_step_outcomes \
                      (workflow_run_id, recorded_at, step_seq, outcome_kind, retention_class_id, \
                       envelope) \
                  SELECT $1, now(), place, 1::smallint, $2, \

@@ -2,7 +2,7 @@
 //! catalog names.
 //!
 //! A defect is never returned. The core raises it as a panic payload
-//! ([`HorsiesDefect::raise`]), and a binding converts the payload at its one
+//! ([`PerennialDefect::raise`]), and a binding converts the payload at its one
 //! edge ([`defect_of_panic`]). Each cause is a variant of the closed
 //! [`DefectCause`], so a host renders the generated text and holds no copy of it.
 
@@ -58,7 +58,7 @@ pub enum DefectSubject {
 }
 
 impl DefectSubject {
-    /// The text of the subject, as v9 `HorsiesDefect.subject`. Pure.
+    /// The text of the subject, as v9 `PerennialDefect.subject`. Pure.
     pub fn text(&self) -> String {
         match self {
             Self::Call(call) => call.wire_value().to_owned(),
@@ -306,7 +306,7 @@ impl AbortNotConfirmed {
 /// A programmer defect or a failure that no catalog names. Never returned:
 /// raised as a panic payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HorsiesDefect {
+pub struct PerennialDefect {
     pub subject: DefectSubject,
     pub cause: DefectCause,
 }
@@ -324,7 +324,7 @@ pub enum DefectCause {
     ClientUsedAfterClose,
     /// The client was closed while a call was in flight.
     ClientClosedDuringCall,
-    /// The database answered with a SQLSTATE that horsies does not classify.
+    /// The database answered with a SQLSTATE that Perennial does not classify.
     UnrecognizedSqlState { sqlstate: UnclassifiedSqlState },
     /// A stored value or a row broke the contract that the core reads it with.
     StoredValueCorrupt { what: StoredWhat },
@@ -361,7 +361,7 @@ pub enum DefectCause {
     HostCallbackTimedOut,
     /// The test runtime could not recover after a crash.
     TestRuntimeRecoveryFailed,
-    /// The core panicked with a payload that is not a horsies defect.
+    /// The core panicked with a payload that is not a Perennial defect.
     CorePanicked { message: BoundedText },
     /// A failed call in the caller's transaction could not be made to leave
     /// the transaction able only to roll back: the commit of the caller could
@@ -384,7 +384,7 @@ pub enum DefectCause {
 
 /// The catalog of the defect causes, as the variant names of [`DefectCause`].
 /// The code generators render it for the hosts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, horsies_core_derive::CodeCatalog)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, perennial_core_derive::CodeCatalog)]
 #[code_catalog(module = "refusal", values = "equal_text")]
 pub enum DefectCauseCode {
     /// The app was called inside a worker child process; a body uses its attempt or its context.
@@ -397,7 +397,7 @@ pub enum DefectCauseCode {
     ClientUsedAfterClose,
     /// The client was closed while a call was in flight.
     ClientClosedDuringCall,
-    /// The database answered with a SQLSTATE that horsies does not classify.
+    /// The database answered with a SQLSTATE that Perennial does not classify.
     UnrecognizedSqlState,
     /// A stored value or a row broke the contract that the core reads it with.
     StoredValueCorrupt,
@@ -433,7 +433,7 @@ pub enum DefectCauseCode {
     HostCallbackTimedOut,
     /// The test runtime could not recover after a crash.
     TestRuntimeRecoveryFailed,
-    /// The core panicked with a payload that is not a horsies defect.
+    /// The core panicked with a payload that is not a Perennial defect.
     CorePanicked,
     /// A failed call in the caller's transaction could not be made to leave
     /// the transaction able only to roll back.
@@ -489,7 +489,7 @@ impl DefectCause {
         }
     }
 
-    /// The text of the cause, as v9 `HorsiesDefect.cause`. Pure.
+    /// The text of the cause, as v9 `PerennialDefect.cause`. Pure.
     pub fn text(&self) -> String {
         match self {
             Self::AppCallInsideWorkerChildProcess => "the app was called inside a worker child process; a body uses its attempt or its context".to_owned(),
@@ -497,7 +497,7 @@ impl DefectCause {
             Self::ClientCallInsideHostCallback => "a client call was made inside a host callback that the core waits for; the call could wait for itself".to_owned(),
             Self::ClientUsedAfterClose => "the client was used after it was closed".to_owned(),
             Self::ClientClosedDuringCall => "the client was closed while a call was in flight".to_owned(),
-            Self::UnrecognizedSqlState { sqlstate } => format!("the database answered with a SQLSTATE that horsies does not classify: {sqlstate}"),
+            Self::UnrecognizedSqlState { sqlstate } => format!("the database answered with a SQLSTATE that Perennial does not classify: {sqlstate}"),
             Self::StoredValueCorrupt { what } => format!("a stored value or a row broke the contract that the core reads it with: {what:?}"),
             Self::ContractBroken { what } => format!("a core invariant is broken: {what:?}"),
             Self::RefusalOutsideCallContract { code } => format!("a call answered a refusal that its v9 union does not hold: {code:?}"),
@@ -515,7 +515,7 @@ impl DefectCause {
             Self::DeclaredErrorNotInUnion => "a body returned a declared error that its error union does not hold".to_owned(),
             Self::HostCallbackTimedOut => "a host callback did not return within its bound".to_owned(),
             Self::TestRuntimeRecoveryFailed => "the test runtime could not recover after a crash".to_owned(),
-            Self::CorePanicked { message } => format!("the core panicked with a payload that is not a horsies defect: {}", message.as_str()),
+            Self::CorePanicked { message } => format!("the core panicked with a payload that is not a Perennial defect: {}", message.as_str()),
             Self::CallerTransactionNotAborted { cause } => format!("a failed call in the caller's transaction could not leave the transaction able only to roll back: {}", cause.words()),
             Self::WorkerStartRefused { refusal } => format!("the worker did not start: {}", refusal.as_str()),
             Self::CallerDriverFailed { message } => format!("the driver of the caller's transaction failed a statement by itself, not by an answer of the server: {}", message.as_str()),
@@ -524,20 +524,20 @@ impl DefectCause {
     }
 }
 
-impl fmt::Display for HorsiesDefect {
+impl fmt::Display for PerennialDefect {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "horsies defect at {}: {}",
+            "perennial defect at {}: {}",
             self.subject.text(),
             self.cause.text()
         )
     }
 }
 
-impl std::error::Error for HorsiesDefect {}
+impl std::error::Error for PerennialDefect {}
 
-impl HorsiesDefect {
+impl PerennialDefect {
     /// Raises the defect as a panic payload. A binding converts the payload
     /// with [`defect_of_panic`]; the Rust client lets it unwind. A process
     /// that has created a client or a worker prints the subject and cause of
@@ -548,12 +548,12 @@ impl HorsiesDefect {
 }
 
 /// The defect of a panic payload, at the edge of a binding. A
-/// [`HorsiesDefect`] payload is returned as it is; a text payload becomes
+/// [`PerennialDefect`] payload is returned as it is; a text payload becomes
 /// [`DefectCause::CorePanicked`] with the text cut to its bound; any other
 /// payload becomes one with a fixed text. `subject` is where the panic
 /// crossed the edge. Pure.
-pub fn defect_of_panic(payload: Box<dyn Any + Send>, subject: DefectSubject) -> HorsiesDefect {
-    let payload = match payload.downcast::<HorsiesDefect>() {
+pub fn defect_of_panic(payload: Box<dyn Any + Send>, subject: DefectSubject) -> PerennialDefect {
+    let payload = match payload.downcast::<PerennialDefect>() {
         Ok(defect) => return *defect,
         Err(other) => other,
     };
@@ -565,7 +565,7 @@ pub fn defect_of_panic(payload: Box<dyn Any + Send>, subject: DefectSubject) -> 
         (None, Some(text)) => BoundedText::new(text),
         (None, None) => BoundedText::new("the panic payload is not text"),
     };
-    HorsiesDefect {
+    PerennialDefect {
         subject,
         cause: DefectCause::CorePanicked { message },
     }

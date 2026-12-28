@@ -182,7 +182,7 @@ fn a_suspended_body_with_no_suspend_armed_raises_the_defect() {
     }));
     let defect = unwound
         .expect_err("the rule raises")
-        .downcast::<HorsiesDefect>()
+        .downcast::<PerennialDefect>()
         .expect("the payload is the defect");
     assert_eq!(defect.cause, DefectCause::SuspendTokenWithoutSuspend);
 }

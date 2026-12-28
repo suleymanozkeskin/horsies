@@ -1,34 +1,34 @@
 ---
 title: CLI Reference
 section: python
-summary: The commands of the horsies command line, their arguments, output, exit codes and signals.
+summary: The commands of the Perennial command line, their arguments, output, exit codes and signals.
 related: [quick-start/running-a-worker, scheduling/scheduler-overview, workers/heartbeats-recovery]
 tags: [cli, worker, check, installation, exit codes]
 ---
 
 # CLI Reference
 
-The package installs one command, `horsies`. It has five commands and the flag `--version`.
+The package installs one command, `perennial`. It has five commands and the flag `--version`.
 
 | Command | Does |
 |---------|------|
-| `horsies worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
-| `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
-| `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
-| `horsies skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/horsies/`. `--force` replaces a copy that differs. |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
-| `horsies --version` | Prints the version. |
+| `perennial worker <app>` | Runs the worker of an app until a stop. The scheduler of the app runs in the same process. |
+| `perennial check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
+| `perennial installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
+| `perennial skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/perennial/`. `--force` replaces a copy that differs. |
+| `perennial get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.perennial-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
+| `perennial --version` | Prints the version. |
 
 The exit codes of all commands are in [one table](#exit-codes).
 
-The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
+The commands of 0.8 `scheduler`, `web`, `metrics` and `upgrade`, and the flags `--profile` and `--log-level`, do not exist. A scheduler runs inside the worker. The web UI is an ASGI app that you mount (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)). Metrics come from `Telemetry(metrics=MetricsEndpoint(port=...))`.
 
 ## The App Locator
 
 Each command takes the locator of an app: `module:attribute`. The attribute is a variable of the module, or a dotted path to one. A locator with no colon (`app`) means the variable `app` of that module.
 
 - The current directory is put first in the import path.
-- The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
+- The variable is an `AsyncPerennial` or a `Perennial`. `check` also takes a `Definitions`, with no database check.
 - A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 6.
 
 ## Exit Codes
@@ -50,12 +50,12 @@ A number has one meaning, whichever command gives it. A supervisor or a CI job c
 | 70 | A defect ended the command. The traceback is on stderr. | `worker`, `check` |
 
 - `check` never exits with 1. Python itself exits with 1 after an error that nobody caught, so a CI job that accepts findings (7) does not accept such a crash.
-- Run `horsies worker` under a supervisor that starts it again after 4, 5 and 70. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
+- Run `perennial worker` under a supervisor that starts it again after 4, 5 and 70. See [Run the Worker under a Supervisor](/perennial/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
-## `horsies worker`
+## `perennial worker`
 
 ```bash
-horsies worker app:app
+perennial worker app:app
 ```
 
 The command gives the locator to each child process of the worker on its command line, and the child imports the same app. Then it runs `app.serve()`:
@@ -77,7 +77,7 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `WorkerExitCode` | Exit code | Output |
 |------------------|-----------|--------|
 | `STOPPED` | 0 | The line above on stdout. |
-| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncHorsies or Horsies app, got <type>`. |
+| `CONFIG_INVALID` | 1 | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncPerennial or Perennial app, got <type>`. |
 | `WORKER_CONFIG_MISSING` | 2 | `worker refused (<CODE>): <detail>` on stderr. |
 | `DEPLOYMENT_PROBLEM` | 3 | `worker refused (<CODE>): <detail>` on stderr. A stored schema that serves only newer builds, and child processes that cannot start, give it at start or while the worker runs. |
 | `DATABASE_UNREACHABLE` | 4 | `worker transient error (<CODE>): <detail>` on stderr. |
@@ -86,7 +86,7 @@ The [exit code](#exit-codes) comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMB
 | `USAGE_INVALID` | 64 | The reason on stderr. |
 | `WORKER_DEFECT` | 70 | The traceback, then `WORKER_DEFECT: <type>: <text>` on stderr. |
 
-A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+A panic in a background thread of the core is a defect of Perennial. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
 
 An example of exit 3:
 
@@ -116,11 +116,11 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 85 | A seat of a thread child was lost while holding runs. |
 | 173 | A child start hook failed or ran past its bound. |
 
-## `horsies check`
+## `perennial check`
 
 ```bash
-horsies check app:app
-horsies check app:app --live
+perennial check app:app
+perennial check app:app --live
 ```
 
 The static check validates the definitions with no database connection. It runs each graph builder on its `check_inputs`. It reports problems and findings. For an app it also reports the finding of the configuration, `WORKER_HAS_NO_SCHEDULER`: the definitions list a schedule, and the worker has no scheduler. The check of a `Definitions` value reads no configuration.
@@ -167,7 +167,7 @@ check passed: 2 definitions, 0 builders
 [WORKER] a lost worker is declared dead after 185 s (self_stop_after 120 s + beat_interval 30 s + kill of the children 5 s + liveness_margin 30 s); its running work is recovered within 310 s (+ beat_interval 30 s + kill of the children 5 s + 3 recovery turns of 30 s)
 ```
 
-The `[WORKER]` line gives the [death span](/horsies/workers/heartbeats-recovery/#the-reaper) of the worker, and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
+The `[WORKER]` line gives the [death span](/perennial/workers/heartbeats-recovery/#the-reaper) of the worker, and the longest time until its running work is recovered: an attempt ends `ATTEMPT_LOST_WITH_WORKER`, and its retry policy decides whether a new attempt follows. Both count from the last beat of the worker. A check of a `Definitions` value, and of an app with no `Worker`, has no such line.
 
 `--live` runs the static check first. If it finds a problem, the command stops with the exit code 8 and reads nothing from the database. Otherwise it prints **no** static `check passed:`, `[DEFAULT]` or `[WORKER]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` and the `[TRANSACTION]` line to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
 
@@ -182,26 +182,26 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 ```
 
-The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/horsies/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
+The `[TRANSACTION]` line is a fact, not a problem or a finding: it does not change the exit code. It names the oldest open transaction of the whole PostgreSQL server, also in another database, because an old transaction makes the claims slower. See [Old Transactions on the Same Server](/perennial/operations/autovacuum-tuning/#old-transactions-on-the-same-server). It has three other forms: `no other transaction is open on the server`, `the oldest open transaction of the server is not visible` for a database role that is no member of `pg_read_all_stats`, and `the oldest open transaction of the server could not be read` with the cause.
 
 A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 4, or `deploy error (<CODE>): <detail>` with the exit code 3.
 
 The [exit code](#exit-codes) says the worst entry: 0 for none, 7 for findings only, 8 for at least one problem. A `Definitions` object with `--live` gives 64. An exception that stops the check gives 70, with the traceback and `CHECK_CRASHED: <type>: <text>` on stderr.
 
-Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/horsies/tasks/errors/) lists them.
+Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/perennial/tasks/errors/) lists them.
 
-## `horsies installation reset`
+## `perennial installation reset`
 
 ```bash
-horsies installation reset app:app --current <installation-id>
+perennial installation reset app:app --current <installation-id>
 ```
 
-The installation id names one horsies database. Two databases that were restored from one dump share the id. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
+The installation id names one Perennial database. Two databases that were restored from one dump share the id. Run this command on the restored copy before a process of the copy starts. It writes only the installation row.
 
 Read the stored id with SQL:
 
 ```sql
-SELECT installation_id FROM horsies.horsies_installation;
+SELECT installation_id FROM perennial.perennial_installation;
 ```
 
 `--current` must be the id that the database stores now. A database that stores another id is not changed.
@@ -220,13 +220,13 @@ After an unknown outcome, read the stored id. An id other than `--current` means
 
 ## Signals
 
-| Signal | Effect on `horsies worker` |
+| Signal | Effect on `perennial worker` |
 |--------|----------------------------|
 | `SIGTERM` | A graceful stop. The cause is `STOP_SIGNAL`. |
 | `SIGINT` | A graceful stop. The cause is `STOP_SIGNAL`. |
 
-`horsies check` and `horsies installation reset` handle no signal: a signal ends them.
+`perennial check` and `perennial installation reset` handle no signal: a signal ends them.
 
 ## Module Entry
 
-`python -m horsies.core.cli` runs the same commands with the same exit codes. Use the `horsies` command in scripts and supervisors. A wrong argument gives the exit code 64 through both.
+`python -m perennial.core.cli` runs the same commands with the same exit codes. Use the `perennial` command in scripts and supervisors. A wrong argument gives the exit code 64 through both.

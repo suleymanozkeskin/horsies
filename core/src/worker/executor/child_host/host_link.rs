@@ -44,7 +44,7 @@ use crate::worker::executor::protocol::{
     RawFrame, MAX_SEATS_PER_SHARED_ASYNC_CHILD,
 };
 
-const HOST_LINK_THREAD_NAME: &str = "horsies-child-link";
+const HOST_LINK_THREAD_NAME: &str = "perennial-child-link";
 
 /// The frames the link holds for the host at most, before the init frame
 /// and in a task child: the mailbox bound of the largest shared child

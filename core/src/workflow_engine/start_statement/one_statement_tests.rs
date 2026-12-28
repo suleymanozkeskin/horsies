@@ -297,13 +297,13 @@ async fn rows_of(h: &GraphTestHarness, id: Uuid, way: Way) -> String {
                         'has_run_span', r.run_span_id IS NOT NULL), \
                 'entry', (SELECT to_jsonb(q) - '{workflow_run_id,due_at}'::text[] \
                             || jsonb_build_object('due_is_the_due_of_the_run', q.due_at = r.due_at) \
-                          FROM horsies.horsies_wake_up_queue q WHERE q.workflow_run_id = r.id), \
+                          FROM perennial.perennial_wake_up_queue q WHERE q.workflow_run_id = r.id), \
                 'key', (SELECT to_jsonb(k) - '{key_digest,subject_id,request_digest}'::text[] \
                             || jsonb_build_object('names_the_run', k.subject_id = r.id, \
                                                   'has_the_digest_of_the_run', k.request_digest = r.request_digest) \
-                        FROM horsies.horsies_idempotency_keys k WHERE k.key_digest = r.key_digest) \
+                        FROM perennial.perennial_idempotency_keys k WHERE k.key_digest = r.key_digest) \
              ))::text \
-             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+             FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
             &[&id, &way.tag()],
         )
         .await
@@ -316,14 +316,14 @@ async fn events_and_notices(h: &GraphTestHarness) -> (i64, i64, Vec<(String, Str
     let client = h.db.client();
     let row = client
         .query_one(
-            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM horsies.horsies_feed_pending",
+            "SELECT count(*), coalesce(sum(event_count), 0)::int8 FROM perennial.perennial_feed_pending",
             &[],
         )
         .await
         .expect("count the events");
     let notices = client
         .query(
-            "SELECT channel, payload FROM horsies.horsies_notice_outbox ORDER BY id",
+            "SELECT channel, payload FROM perennial.perennial_notice_outbox ORDER BY id",
             &[],
         )
         .await
@@ -389,14 +389,15 @@ async fn instants_of_the_row(
     h: &GraphTestHarness,
     id: Uuid,
 ) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
-    let row =
-        h.db.client()
-            .query_one(
-                "SELECT answer_due_at, deadline FROM horsies.horsies_workflow_runs WHERE id = $1",
-                &[&id],
-            )
-            .await
-            .expect("the instants of the run");
+    let row = h
+        .db
+        .client()
+        .query_one(
+            "SELECT answer_due_at, deadline FROM perennial.perennial_workflow_runs WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("the instants of the run");
     (row.get(0), row.get(1))
 }
 
@@ -525,7 +526,10 @@ async fn a_start_that_is_not_asked_sends_no_statement() {
 /// The count of the workflow runs of the database.
 async fn runs(h: &GraphTestHarness) -> i64 {
     h.db.client()
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .query_one(
+            "SELECT count(*) FROM perennial.perennial_workflow_runs",
+            &[],
+        )
         .await
         .expect("count the runs")
         .get(0)
@@ -718,8 +722,8 @@ async fn the_answer_of_the_statement_names_the_run_its_version_and_its_route() {
         .client()
         .query_one(
             "SELECT r.workflow_version_id, wv.version, r.form, r.due_at, r.deadline, r.answer_route_id \
-             FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_versions wv USING (workflow_version_id) WHERE r.id = $1",
+             FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_versions wv USING (workflow_version_id) WHERE r.id = $1",
             &[&start.workflow_run_id],
         )
         .await

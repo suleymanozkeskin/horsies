@@ -2,11 +2,11 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::wake_up_ended`] | `horsies.workflow.wake_ups{workflow, seat_end}`, `horsies.workflow.wake_ups.unwritten{cause}`, `horsies.workflow.wake_up.duration{workflow, execution}`, `horsies.workflow.steps.recorded` |
-//! | [`WorkerTelemetry::wake_up_exit_settled`] | `horsies.workflow.wake_ups{workflow, seat_end}`, `horsies.workflow.wake_ups.unwritten{cause}` |
-//! | [`WorkerTelemetry::recorded_steps_read`] | `horsies.workflow.steps.recorded` |
-//! | [`WorkerTelemetry::schedule_fire_refused`] | `horsies.schedule.fires.refused{schedule, cause}` |
-//! | [`WorkerTelemetry::relay_pass`] | `horsies.relay.commands{source, result}`, `horsies.held_calls.refused{call, code}` |
+//! | [`WorkerTelemetry::wake_up_ended`] | `perennial.workflow.wake_ups{workflow, seat_end}`, `perennial.workflow.wake_ups.unwritten{cause}`, `perennial.workflow.wake_up.duration{workflow, execution}`, `perennial.workflow.steps.recorded` |
+//! | [`WorkerTelemetry::wake_up_exit_settled`] | `perennial.workflow.wake_ups{workflow, seat_end}`, `perennial.workflow.wake_ups.unwritten{cause}` |
+//! | [`WorkerTelemetry::recorded_steps_read`] | `perennial.workflow.steps.recorded` |
+//! | [`WorkerTelemetry::schedule_fire_refused`] | `perennial.schedule.fires.refused{schedule, cause}` |
+//! | [`WorkerTelemetry::relay_pass`] | `perennial.relay.commands{source, result}`, `perennial.held_calls.refused{call, code}` |
 
 #![deny(
     clippy::too_many_lines,

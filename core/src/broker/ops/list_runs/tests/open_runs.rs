@@ -34,7 +34,7 @@ fn open_workflows(states: Vec<OpenWorkflowState>, before: RunsBefore) -> RunFilt
 
 async fn time_of(client: &tokio_postgres::Client, run: Uuid) -> chrono::DateTime<chrono::Utc> {
     client
-        .query_one("SELECT horsies.horsies_uuid_time($1)", &[&run])
+        .query_one("SELECT perennial.perennial_uuid_time($1)", &[&run])
         .await
         .expect("the time of the run id")
         .get(0)
@@ -139,12 +139,12 @@ async fn a_list_of_few_open_task_runs_does_not_read_the_waiting_entries() {
     claim_one(&fixture).await;
     tick().await;
     let client = crate::test_support::connect(fixture.pool.url()).await;
-    let entries = "INSERT INTO horsies.horsies_attempt_queue ( \
+    let entries = "INSERT INTO perennial.perennial_attempt_queue ( \
              task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
              origin, suspect_count, retention_class_id, parked_at \
          ) SELECT gen_random_uuid(), q.due_at, q.route_id, q.task_name_id, q.priority, $2, 1, 0, \
                   1, 0, q.retention_class_id, CASE WHEN $2 = 4::int2 THEN q.due_at END \
-           FROM horsies.horsies_attempt_queue q, generate_series(1, $1) \
+           FROM perennial.perennial_attempt_queue q, generate_series(1, $1) \
            WHERE q.state = 2";
     for (rows, state) in [(MANY, 1_i16), (3, 4)] {
         client
@@ -153,7 +153,7 @@ async fn a_list_of_few_open_task_runs_does_not_read_the_waiting_entries() {
             .expect("make entries");
     }
     client
-        .batch_execute("ANALYZE horsies.horsies_attempt_queue")
+        .batch_execute("ANALYZE perennial.perennial_attempt_queue")
         .await
         .expect("analyze the entries");
 
@@ -171,7 +171,7 @@ async fn a_list_of_few_open_task_runs_does_not_read_the_waiting_entries() {
 
     let near_the_end: Uuid = client
         .query_one(
-            "SELECT task_run_id FROM horsies.horsies_attempt_queue ORDER BY task_run_id \
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue ORDER BY task_run_id \
              OFFSET 2 LIMIT 1",
             &[],
         )

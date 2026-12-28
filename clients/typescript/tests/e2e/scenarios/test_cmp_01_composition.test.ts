@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -81,7 +81,7 @@ function expectedEffects(batch: Batch): Record<string, Set<string>> {
 type OrderRunRef = H.DurableRunRef<OrderIn, Shipment, OrderError>;
 
 async function orderRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   root: H.GraphRunRef<Batch, BatchReport>,
 ): Promise<Map<string, OrderRunRef>> {
@@ -105,7 +105,7 @@ function isOpenStep(step: H.StepFacts): boolean {
   return step.state === "PENDING" || step.state === "READY" || step.state === "STARTED";
 }
 
-async function suspendedInChildStep(app: H.Horsies, run: OrderRunRef): Promise<boolean> {
+async function suspendedInChildStep(app: H.Perennial, run: OrderRunRef): Promise<boolean> {
   const steps = await invariants.steps(app, run);
   const childOpen = steps.some((step) => step.number === 2 && isOpenStep(step));
   const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
@@ -114,11 +114,11 @@ async function suspendedInChildStep(app: H.Horsies, run: OrderRunRef): Promise<b
   return childOpen && last !== undefined && last.endedHow === "SUSPENDED";
 }
 
-async function waitOpen(app: H.Horsies, run: OrderRunRef): Promise<boolean> {
+async function waitOpen(app: H.Perennial, run: OrderRunRef): Promise<boolean> {
   return (await invariants.steps(app, run)).some((step) => step.kind === "WAIT_FOR_FIRST" && isOpenStep(step));
 }
 
-async function signal(app: H.Horsies, run: OrderRunRef, orderId: string): Promise<void> {
+async function signal(app: H.Perennial, run: OrderRunRef, orderId: string): Promise<void> {
   const sent = await app.signal(run, Approved, { approver: APPROVER }, { matchKey: orderId });
 
   // guarantee: W2
@@ -126,7 +126,7 @@ async function signal(app: H.Horsies, run: OrderRunRef, orderId: string): Promis
 }
 
 async function packTaskRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: Program,
   orders: ReadonlyMap<string, OrderRunRef>,
 ): Promise<Map<string, H.TaskRunRef<PackItemIn, PackedItem, ReturnType<typeof ItemDamaged>>>> {

@@ -82,11 +82,11 @@ async fn a_broken_hook_target_is_refused_with_its_id_and_a_broken_task_name_with
 
     lift_checks(
         client,
-        "horsies_task_names",
-        &["horsies_task_names_shape_by_kind"],
+        "perennial_task_names",
+        &["perennial_task_names_shape_by_kind"],
     )
     .await;
-    let set_kind = "UPDATE horsies.horsies_task_names SET kind = 9 WHERE name = $1";
+    let set_kind = "UPDATE perennial.perennial_task_names SET kind = 9 WHERE name = $1";
     change_one_row(client, set_kind, &[&"t.hook"]).await;
     assert_eq!(
         refused_target(&h, target).await,
@@ -112,22 +112,22 @@ async fn a_broken_hook_target_is_refused_with_its_id_and_a_broken_task_name_with
 
     lift_checks(
         client,
-        "horsies_hook_targets",
-        &["horsies_hook_targets_shape"],
+        "perennial_hook_targets",
+        &["perennial_hook_targets_shape"],
     )
     .await;
-    let set_kind = "UPDATE horsies.horsies_hook_targets SET kind = 9 WHERE hook_target_id = $1";
+    let set_kind = "UPDATE perennial.perennial_hook_targets SET kind = 9 WHERE hook_target_id = $1";
     change_one_row(client, set_kind, &[&id]).await;
     assert_eq!(
         refused_target(&h, target).await,
         format!("end hook target {id} has the kind 9, outside its CHECK")
     );
-    let delete = "DELETE FROM horsies.horsies_hook_targets WHERE hook_target_id = $1";
+    let delete = "DELETE FROM perennial.perennial_hook_targets WHERE hook_target_id = $1";
     change_one_row(client, delete, &[&id]).await;
     assert_eq!(
         refused_target(&h, target).await,
         format!(
-            "end hook target {id} has no row in horsies_hook_targets, and a stored hook list \
+            "end hook target {id} has no row in perennial_hook_targets, and a stored hook list \
              names it"
         )
     );
@@ -141,7 +141,7 @@ async fn a_broken_run_hook_list_is_refused_with_its_workflow_version() {
     let version = h.ids.workflow_versions[&("dur.with_hooks".to_owned(), 1)];
     change_one_row(
         h.db.client(),
-        "UPDATE horsies.horsies_workflow_versions SET hook_target_ids = ARRAY[0] \
+        "UPDATE perennial.perennial_workflow_versions SET hook_target_ids = ARRAY[0] \
          WHERE workflow_version_id = $1",
         &[&version],
     )
@@ -207,7 +207,7 @@ async fn each_broken_row_of_a_run_end_refuses_the_input_of_its_hook_with_the_run
 
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET result_or_error = '\\x7b' WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET result_or_error = '\\x7b' WHERE id = $1",
         &[&run],
     )
     .await;
@@ -222,7 +222,7 @@ async fn each_broken_row_of_a_run_end_refuses_the_input_of_its_hook_with_the_run
     let fail_command = WorkflowStateChangeCause::EndingByOperatorFail.to_db_code();
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_run_events SET operator_reason = NULL \
+        "UPDATE perennial.perennial_workflow_run_events SET operator_reason = NULL \
          WHERE workflow_run_id = $1 AND kind = 1 AND code = $2",
         &[&run, &fail_command],
     )
@@ -234,18 +234,18 @@ async fn each_broken_row_of_a_run_end_refuses_the_input_of_its_hook_with_the_run
 
     lift_checks(
         client,
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         &[
-            "horsies_workflow_runs_state_known",
-            "horsies_workflow_runs_end_time_by_state",
-            "horsies_workflow_runs_ending_cause_shape",
-            "horsies_workflow_runs_outcome_by_state",
+            "perennial_workflow_runs_state_known",
+            "perennial_workflow_runs_end_time_by_state",
+            "perennial_workflow_runs_ending_cause_shape",
+            "perennial_workflow_runs_outcome_by_state",
         ],
     )
     .await;
     change_one_row(
         client,
-        "UPDATE horsies.horsies_workflow_runs SET state = 99 WHERE id = $1",
+        "UPDATE perennial.perennial_workflow_runs SET state = 99 WHERE id = $1",
         &[&run],
     )
     .await;
@@ -277,7 +277,7 @@ async fn a_hook_run_that_exists_as_another_hook_refuses_the_repeated_end() {
     };
     change_one_row(
         h.db.client(),
-        "UPDATE horsies.horsies_task_runs SET hook_index = 2 WHERE id = $1",
+        "UPDATE perennial.perennial_task_runs SET hook_index = 2 WHERE id = $1",
         &[hook_run],
     )
     .await;

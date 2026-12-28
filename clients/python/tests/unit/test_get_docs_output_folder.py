@@ -1,4 +1,4 @@
-"""What `horsies get-docs --output DIR` does with the files that are already at DIR: it never deletes a file that it did not write.
+"""What `perennial get-docs --output DIR` does with the files that are already at DIR: it never deletes a file that it did not write.
 
 The commands run through `cli.main` with a stand-in for git: no network. The case table is shared with the TypeScript client.
 """
@@ -12,8 +12,8 @@ from typing import Final, TypedDict
 
 import pytest
 
-from horsies.core import cli, docs_fetcher
-from horsies.core.docs_fetcher import DocsFetchError
+from perennial.core import cli, docs_fetcher
+from perennial.core.docs_fetcher import DocsFetchError
 
 
 class EntryBefore(TypedDict, total=False):
@@ -40,12 +40,12 @@ _TABLE: Final[Path] = (
 CASES: Final[list[FolderCase]] = json.loads(_TABLE.read_text(encoding='utf-8'))['cases']
 PAGE: Final = '---\nsection: shared\n---\nthe new errors page\n'
 NEW_COPY: Final = {
-    '.horsies-get-docs': 'file: v0.9.0\ntasks/errors.md\n',
+    '.perennial-get-docs': 'file: v0.9.0\ntasks/errors.md\n',
     'tasks': 'folder',
     'tasks/errors.md': f'file: {PAGE}',
 }
 EARLIER_COPY: Final[list[EntryBefore]] = [
-    {'file': 'docs/.horsies-get-docs', 'text': 'v0.8.9\ntasks/errors.md\n'},
+    {'file': 'docs/.perennial-get-docs', 'text': 'v0.8.9\ntasks/errors.md\n'},
     {'file': 'docs/tasks/errors.md', 'text': 'old errors'},
 ]
 

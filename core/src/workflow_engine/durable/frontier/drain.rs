@@ -551,7 +551,7 @@ async fn write_drained_counters_in(
     run: &DurableRunRow,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{} SET open_steps = $3, next_ended_rank = $4 \
+        "UPDATE perennial.{} SET open_steps = $3, next_ended_rank = $4 \
          WHERE id = $1 AND retention_class_id = $2",
         wake_up.leaves.run_leaf
     );

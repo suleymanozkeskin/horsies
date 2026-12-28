@@ -44,7 +44,7 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
     "wf_start_insert_runs_wake_ups_and_feed",
     "WITH inserted AS ( \
-         INSERT INTO horsies.horsies_workflow_runs ( \
+         INSERT INTO perennial.perennial_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -67,7 +67,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
              u.limit_key_digest, u.rerun_of_workflow_run_id, u.rerun_root_workflow_run_id, \
              u.started_by_workflow_run_id, u.fire_command_id, NULL, u.trace_id, \
-             COALESCE(NULLIF(u.trace_id, '00000000-0000-0000-0000-000000000000'::uuid), horsies.horsies_mint_trace_id()), horsies.horsies_mint_span_id(), \
+             COALESCE(NULLIF(u.trace_id, '00000000-0000-0000-0000-000000000000'::uuid), perennial.perennial_mint_trace_id()), perennial.perennial_mint_span_id(), \
              u.started_at, u.due_at, NULL, NULL, u.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, u.workflow_version_id, NULL, \
@@ -139,7 +139,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
          RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id, \
                    started_by_workflow_run_id, started_by_step_seq, schedule_name_id \
      ), queued AS ( \
-         INSERT INTO horsies.horsies_wake_up_queue ( \
+         INSERT INTO perennial.perennial_wake_up_queue ( \
              workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
              parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
              worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -175,13 +175,13 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
          ) AS u \
          ORDER BY u.workflow_run_id \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          count(*)::smallint, \
          string_agg( \
-             horsies.horsies_feed_event( \
+             perennial.perennial_feed_event( \
                  4::smallint, \
                  i.id, \
                  coalesce(i.rerun_of_workflow_run_id, i.started_by_workflow_run_id), \
@@ -253,7 +253,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
 pub(crate) static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
     "wf_start_owe_notices",
     "WITH owed AS MATERIALIZED ( \
-         SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
+         SELECT perennial.perennial_owe_notice(n.channel, n.payload) \
          FROM ( \
              SELECT u.channel, u.payload \
              FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \

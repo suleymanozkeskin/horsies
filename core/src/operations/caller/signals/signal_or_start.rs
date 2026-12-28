@@ -3,12 +3,12 @@
 //! `app.transaction(conn, database=...).signal_or_start`).
 //!
 //! The call is always deferred: one row (caller command kind 5) holds the
-//! keyed start and its signal, on the horsies database or in the outbox of a
+//! keyed start and its signal, on the Perennial database or in the outbox of a
 //! separate app database. The relay applies it after the caller commits, and
 //! `call_answer` reads its answer. The call never commits and never rolls back
 //! the caller's transaction.
 //!
-//! Each row has one form, by where it is written: a held row on the horsies
+//! Each row has one form, by where it is written: a held row on the Perennial
 //! database has the held form ([`encode_signal_or_start_payload`]), and an
 //! outbox row has the names form that the call builds ([`OutboxRow`], written
 //! by `encode_outbox_signal_or_start`): an outbox row stores names, and the
@@ -50,9 +50,9 @@ use crate::workflow_engine::signals::{PreparedSignalOrStart, SignalOrStartReques
 /// Where the call is written.
 #[derive(Debug, Clone)]
 enum Storage {
-    /// Held in `horsies_caller_commands`; `app_database` names the app in the
+    /// Held in `perennial_caller_commands`; `app_database` names the app in the
     /// held call that `call_answer` reads.
-    Horsies { app_database: AppDatabaseName },
+    Engine { app_database: AppDatabaseName },
     /// The outbox row written at the call with names and encoded values.
     OutboxRow {
         row: OutboxRow,
@@ -132,12 +132,12 @@ impl SignalOrStartWorkflowInCaller {
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(CallName::SignalOrStart);
         match &self.storage {
-            Storage::Horsies { app_database } => {
+            Storage::Engine { app_database } => {
                 let prepared = self
                     .prepared
                     .as_ref()
-                    .expect("a horsies signal-or-start carries its prepared call");
-                hold_signal_or_start_on_horsies(
+                    .expect("a Perennial signal-or-start carries its prepared call");
+                hold_signal_or_start_on_perennial(
                     &mut run,
                     Some(codec),
                     prepared,
@@ -175,11 +175,11 @@ impl SignalOrStartWorkflowInCaller {
             origin: HeldCallOrigin::Caller,
         }
     }
-    /// The call of `request`, held on the horsies database of the caller's
+    /// The call of `request`, held on the Perennial database of the caller's
     /// connection. Pure.
     ///
     /// Errors: the [`Refusal`] of a request that its bounds refuse.
-    pub(crate) fn on_horsies(
+    pub(crate) fn on_perennial(
         request: SignalOrStartRequest,
         definition: RunDefinition,
         app_database: AppDatabaseName,
@@ -187,20 +187,20 @@ impl SignalOrStartWorkflowInCaller {
         Ok(Self {
             prepared: Some(SignalOrStartWorkflow::prepared_of(request)?),
             definition,
-            storage: Storage::Horsies { app_database },
+            storage: Storage::Engine { app_database },
             origin: HeldCallOrigin::Caller,
         })
     }
 }
 
-/// Holds `prepared` in the caller's open transaction on the horsies database
+/// Holds `prepared` in the caller's open transaction on the Perennial database
 /// (caller command kind 5; the command id is the new run's id, which is also
 /// the signal's request id). The start is checked as a held start is, and the
 /// signal's values are encoded against the registered stored value limit.
 ///
 /// Reads the clock and the limit, writes one row. Never commits and never rolls
 /// back. Errors: [`SignalOrStartHeldError`].
-pub(crate) async fn hold_signal_or_start_on_horsies<T: CallerTransaction>(
+pub(crate) async fn hold_signal_or_start_on_perennial<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
@@ -255,7 +255,7 @@ impl CallerOperation for SignalOrStartWorkflowInCaller {
     fn target(&self) -> SubjectTarget {
         let run_id = match &self.storage {
             Storage::OutboxRow { new_run_id, .. } => *new_run_id,
-            Storage::Horsies { .. } => self
+            Storage::Engine { .. } => self
                 .prepared
                 .as_ref()
                 .expect("a prepared signal-or-start carries its new run")

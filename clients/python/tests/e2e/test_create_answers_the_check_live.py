@@ -1,10 +1,10 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
-"""`TestRuntime.create` on the test database answers a program that the check refuses with the refusal of `horsies.check`:
+"""`TestRuntime.create` on the test database answers a program that the check refuses with the refusal of `perennial.check`:
 the same codes, never a hang and never a defect. Programs: a workflow name listed under two forms (create waited forever:
 a panic in the conversion of its answer left the awaited future pending), the blueprint mistakes of a graph builder that
 the check panicked on, a retry policy outside 2 to 32,767 attempts (the client coerced the count), a declaration number
 outside 64 bits (the bridge raised `OverflowError`), and a retry option outside its bound (the bridge built empty stored
-options of it and create accepted it). `AsyncHorsies.create` with a worker answers a cluster setting outside 64 bits
+options of it and create accepted it). `AsyncPerennial.create` with a worker answers a cluster setting outside 64 bits
 with one problem of the cluster settings.
 
 One cause, one code, every problem reported: a negative run deadline (`DURATION_NOT_ABOVE_ZERO`; the bridge raised
@@ -28,8 +28,8 @@ from typing import Any, Final, Never, cast
 
 import pytest
 
-import horsies
-from horsies import AllOf, AsyncWorkflowContext, GraphBuilder, GraphEnd, WorkflowResult, values_of
+import perennial
+from perennial import AllOf, AsyncWorkflowContext, GraphBuilder, GraphEnd, WorkflowResult, values_of
 from tests.flow_support import Num, ok_task
 from tests.unit.test_declared_numbers_reach_the_check import (
     CLUSTER_SETTINGS,
@@ -52,28 +52,28 @@ SLEEP: Final = timedelta(seconds=1)
 
 async def _durable_body(ctx: AsyncWorkflowContext, data: _StepIn) -> WorkflowResult[int]:
     _ = ctx
-    return horsies.Ok(data.value)
+    return perennial.Ok(data.value)
 
 
-def _definitions(*workflows: horsies.AnyWorkflow, tasks: tuple[horsies.AnyTask, ...] = ()) -> horsies.Definitions:
-    return horsies.Definitions(tasks=(_g_step, _g_sum, *tasks), workflows=(_g_child, *workflows))
+def _definitions(*workflows: perennial.AnyWorkflow, tasks: tuple[perennial.AnyTask, ...] = ()) -> perennial.Definitions:
+    return perennial.Definitions(tasks=(_g_step, _g_sum, *tasks), workflows=(_g_child, *workflows))
 
 
-def _check_codes(definitions: horsies.Definitions) -> list[str]:
-    checked = horsies.check(definitions)
+def _check_codes(definitions: perennial.Definitions) -> list[str]:
+    checked = perennial.check(definitions)
     # guarantee: K11
-    assert isinstance(checked, horsies.Err) and isinstance(checked.error, horsies.InvalidConfig), checked
+    assert isinstance(checked, perennial.Err) and isinstance(checked.error, perennial.InvalidConfig), checked
     return sorted(problem.code.value for problem in checked.error.problems)
 
 
-async def _create_codes(definitions: horsies.Definitions, url: str) -> list[str]:
-    created = await asyncio.wait_for(horsies.TestRuntime.create(definitions, url=url), CREATE_ANSWER_BOUND_SECONDS)
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+async def _create_codes(definitions: perennial.Definitions, url: str) -> list[str]:
+    created = await asyncio.wait_for(perennial.TestRuntime.create(definitions, url=url), CREATE_ANSWER_BOUND_SECONDS)
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     return sorted(problem.code.value for problem in created.error.problems)
 
 
-def _name_under_two_forms() -> horsies.Definitions:
-    durable = horsies.durable_function(
+def _name_under_two_forms() -> perennial.Definitions:
+    durable = perennial.durable_function(
         'ccc_two_forms', version=1, **_WF_EXEC, deadline=timedelta(minutes=5), retention=_RET
     )(_durable_body)
 
@@ -81,7 +81,7 @@ def _name_under_two_forms() -> horsies.Definitions:
         node = g.task('n', _g_step, data)
         return g.end(output=node, completes_when=AllOf(node))
 
-    as_graph = horsies.graph(
+    as_graph = perennial.graph(
         'ccc_two_forms',
         version=2,
         **_WF_EXEC,
@@ -123,7 +123,7 @@ def _value_of_sleep(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
     a = g.task('a', _g_step, data)
     pause = g.sleep('s', SLEEP, waits_for=AllOf(a))
     # SAFETY: a sleep node is not a task node; the test passes it as a task node on purpose to pin the check code.
-    sleep_node = cast('horsies.WorkNode[int, object]', pause)
+    sleep_node = cast('perennial.WorkNode[int, object]', pause)
     reader = g.task('r', _g_sum, _ListIn(items=values_of([sleep_node])), waits_for=AllOf(pause))
     return g.end(output=reader, completes_when=AllOf(reader))
 
@@ -153,16 +153,16 @@ async def test_create_of_a_graph_with_a_blueprint_mistake_answers_its_code(
 async def test_create_of_a_retry_policy_outside_its_attempts_answers_value_out_of_bound(
     attempts: int, db_url: str
 ) -> None:
-    @horsies.task(
+    @perennial.task(
         'ccc_retrying',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.fixed(max_attempts=attempts, delay=timedelta(seconds=1), on=(horsies.BuiltInCode.TASK_TIMEOUT,)),
+        retry=perennial.Retry.fixed(max_attempts=attempts, delay=timedelta(seconds=1), on=(perennial.BuiltInCode.TASK_TIMEOUT,)),
         retention=_RET,
     )
-    async def retrying(attempt: horsies.AsyncAttempt, data: _StepIn) -> horsies.TaskResult[int]:
+    async def retrying(attempt: perennial.AsyncAttempt, data: _StepIn) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(data.value)
+        return perennial.Ok(data.value)
 
     definitions = _definitions(tasks=(retrying,))
     assert _check_codes(definitions) == ['VALUE_OUT_OF_BOUND']
@@ -175,19 +175,19 @@ WIDE: Final = 2**70
 """A declaration number far outside the signed 64-bit range."""
 
 
-def _check_problems(definitions: horsies.Definitions) -> list[Problem]:
-    checked = horsies.check(definitions)
-    assert isinstance(checked, horsies.Err) and isinstance(checked.error, horsies.InvalidConfig), checked
+def _check_problems(definitions: perennial.Definitions) -> list[Problem]:
+    checked = perennial.check(definitions)
+    assert isinstance(checked, perennial.Err) and isinstance(checked.error, perennial.InvalidConfig), checked
     return [(problem.code.value, problem.subject.text, problem.detail) for problem in checked.error.problems]
 
 
-def _problems_of(created: horsies.Ok[object] | horsies.Err[object]) -> list[Problem]:
-    assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+def _problems_of(created: perennial.Ok[object] | perennial.Err[object]) -> list[Problem]:
+    assert isinstance(created, perennial.Err) and isinstance(created.error, perennial.InvalidConfig), created
     return [(problem.code.value, problem.subject.text, problem.detail) for problem in created.error.problems]
 
 
-async def _test_runtime_problems(definitions: horsies.Definitions, url: str) -> list[Problem]:
-    created = await asyncio.wait_for(horsies.TestRuntime.create(definitions, url=url), CREATE_ANSWER_BOUND_SECONDS)
+async def _test_runtime_problems(definitions: perennial.Definitions, url: str) -> list[Problem]:
+    created = await asyncio.wait_for(perennial.TestRuntime.create(definitions, url=url), CREATE_ANSWER_BOUND_SECONDS)
     return _problems_of(created)
 
 
@@ -207,9 +207,9 @@ async def test_create_of_a_declaration_number_outside_64_bits_answers_one_value_
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('retry', 'code', 'detail'), REFUSED_OPTIONS)
 async def test_create_of_a_retry_option_outside_its_bound_answers_the_code_of_its_cause_instead_of_starting(
-    retry: horsies.Retry, code: horsies.CheckProblemCode, detail: str, db_url: str
+    retry: perennial.Retry, code: perennial.CheckProblemCode, detail: str, db_url: str
 ) -> None:
-    definitions = horsies.Definitions(tasks=(_retrying_task('ccc_retry_option', retry),))
+    definitions = perennial.Definitions(tasks=(_retrying_task('ccc_retry_option', retry),))
     expected = [(code.value, 'task ccc_retry_option', detail)]
     assert _check_problems(definitions) == expected
     assert await _test_runtime_problems(definitions, db_url) == expected
@@ -218,10 +218,10 @@ async def test_create_of_a_retry_option_outside_its_bound_answers_the_code_of_it
 @pytest.mark.e2e
 @pytest.mark.parametrize(('cluster', 'field', 'bound'), CLUSTER_SETTINGS)
 def test_create_with_a_worker_of_a_cluster_setting_outside_64_bits_answers_one_problem_of_the_cluster_settings(
-    cluster: Callable[[int], horsies.Cluster], field: str, bound: str, db_url: str
+    cluster: Callable[[int], perennial.Cluster], field: str, bound: str, db_url: str
 ) -> None:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,), cluster=cluster(WIDE)), database=horsies.Database(url=db_url), worker=_worker()
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(ok_task,), cluster=cluster(WIDE)), database=perennial.Database(url=db_url), worker=_worker()
     )
     assert _problems_of(created) == [('VALUE_OUT_OF_BOUND', 'cluster settings', _detail(field, WIDE, bound))]
 
@@ -232,17 +232,17 @@ Expected = tuple[str, str, str]
 
 
 def _negative_run_deadline() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
-    durable = horsies.durable_function(
+    durable = perennial.durable_function(
         'ccc_negative_deadline', version=1, **_WF_EXEC, deadline=timedelta(seconds=-5), retention=_RET
     )(_durable_body)
     detail = '`run_deadline` is -5000000; a duration is above zero'
     return (), (durable,), ('DURATION_NOT_ABOVE_ZERO', 'workflow ccc_negative_deadline version 1', detail)
 
 
-def _signal_class(name: str, buffer_limit: int) -> type[horsies.AnySignal]:
-    @horsies.signal(name, buffer_limit=buffer_limit)
+def _signal_class(name: str, buffer_limit: int) -> type[perennial.AnySignal]:
+    @perennial.signal(name, buffer_limit=buffer_limit)
     @dataclass(frozen=True)
-    class Sig(horsies.Signal):
+    class Sig(perennial.Signal):
         note: str
 
     return Sig
@@ -250,7 +250,7 @@ def _signal_class(name: str, buffer_limit: int) -> type[horsies.AnySignal]:
 
 def _signal_with_two_limits() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
     versions = tuple(
-        horsies.durable_function(
+        perennial.durable_function(
             'ccc_signal_limits',
             version=version,
             **_WF_EXEC,
@@ -264,18 +264,18 @@ def _signal_with_two_limits() -> tuple[tuple[Any, ...], tuple[Any, ...], Expecte
     return (), versions, expected
 
 
-def _queue_task(name: str, priority: int) -> horsies.Task[Num, int, Never]:
-    @horsies.task(
+def _queue_task(name: str, priority: int) -> perennial.Task[Num, int, Never]:
+    @perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
+        retry=perennial.Retry.none(),
         retention=_RET,
-        queue=horsies.Queue('ccc_shared_q', priority=priority),
+        queue=perennial.Queue('ccc_shared_q', priority=priority),
     )
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return body
 
@@ -286,17 +286,17 @@ def _queue_with_two_priorities() -> tuple[tuple[Any, ...], tuple[Any, ...], Expe
 
 
 def _def_task_with_grace() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
-    @horsies.task(
+    @perennial.task(
         'ccc_def_grace',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=10),
         cancel_grace=timedelta(seconds=1),
-        retry=horsies.Retry.none(),
+        retry=perennial.Retry.none(),
         retention=_RET,
     )
-    def body(attempt: horsies.Attempt, value: Num) -> horsies.TaskResult[int]:
+    def body(attempt: perennial.Attempt, value: Num) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     detail = (
         '`cancel_grace_micros` is 1000000; a blocking task of the shared mode runs on a thread seat, which cannot be '
@@ -311,19 +311,19 @@ def _empty_task_name() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
 
 def _run_limit_with_lone_surrogate() -> tuple[tuple[Any, ...], tuple[Any, ...], Expected]:
     name = 'ccc_limit\ud800'
-    limit = horsies.RunLimit(name, initial_max_open=1, when_full=horsies.WhenFull.WAIT)
+    limit = perennial.RunLimit(name, initial_max_open=1, when_full=perennial.WhenFull.WAIT)
 
-    @horsies.task(
+    @perennial.task(
         'ccc_limited',
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=10),
-        retry=horsies.Retry.none(),
+        retry=perennial.Retry.none(),
         retention=_RET,
         run_limit=limit,
     )
-    async def body(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    async def body(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value.n)
+        return perennial.Ok(value.n)
 
     return (body,), (), ('TEXT_NOT_UTF8', 'run limit name', 'the run limit name has a lone surrogate that UTF-8 cannot encode')
 
@@ -369,9 +369,9 @@ async def test_create_of_a_program_with_every_cause_answers_each_problem_once(db
 
 @pytest.mark.e2e
 def test_create_with_a_worker_of_a_cluster_window_of_36_hours_answers_one_duration_not_whole_days(db_url: str) -> None:
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,), cluster=horsies.Cluster(worker_snapshots=timedelta(hours=36))),
-        database=horsies.Database(url=db_url),
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(ok_task,), cluster=perennial.Cluster(worker_snapshots=timedelta(hours=36))),
+        database=perennial.Database(url=db_url),
         worker=_worker(),
     )
     assert _problems_of(created) == [

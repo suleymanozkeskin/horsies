@@ -9,15 +9,15 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   Retry,
   defineTask,
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -68,7 +68,7 @@ const SENDER_DEFS = Definitions({
 function threadTimeoutWorkerScript(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const waitCell = new Int32Array(new SharedArrayBuffer(4));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
     `const pathInput = h.object({ path: h.string() });`,
@@ -87,8 +87,8 @@ function threadTimeoutWorkerScript(): string {
     `    implement(threadPid, async () => ok(process.pid)),`,
     `  ],`,
     `});`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-thread-timeout-non-overlap-worker",`,
     `    isolated: { count: 1 },`,
@@ -127,9 +127,9 @@ async function until(holds: () => boolean, label: string, timeoutMs = WAIT_BOUND
 
 async function withThreadTimeoutWorker(
   label: string,
-  body: (client: Horsies, directory: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
+  body: (client: Perennial, directory: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-thread-timeout-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-thread-timeout-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -138,7 +138,7 @@ async function withThreadTimeoutWorker(
       writeFileSync(scriptPath, threadTimeoutWorkerScript(), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

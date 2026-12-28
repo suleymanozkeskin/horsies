@@ -43,8 +43,8 @@ use super::definition::{rerun_run_limit, RerunDefinition, RerunInput};
 /// (`Failed`, `Cancelled`, or `DeadlinePassed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRerunRequest {
-    /// Optional client-minted UUIDv7 command ID (`horsies_operator_commands.command_id`
-    /// or `horsies_caller_commands.command_id`). When `None`, minted automatically.
+    /// Optional client-minted UUIDv7 command ID (`perennial_operator_commands.command_id`
+    /// or `perennial_caller_commands.command_id`). When `None`, minted automatically.
     pub command_id: Option<Uuid>,
     /// Optional client-minted UUIDv7 for the new rerun task run. When `None`,
     /// uses `command_id`.
@@ -58,7 +58,7 @@ pub struct TaskRerunRequest {
     pub source_codec_root_override: Option<CodecRoot>,
     /// Family-1 (Task) retention class ID for the new rerun task run (`origin = 3`).
     pub retention_class_id: i16,
-    /// Operator reason recorded on `horsies_operator_commands` (`1..=1,024` UTF-8 bytes).
+    /// Operator reason recorded on `perennial_operator_commands` (`1..=1,024` UTF-8 bytes).
     pub operator_reason: String,
     /// Optional plain canonical input bytes overriding the source's input.
     /// When `None`, the source's stored input is decoded and re-encoded under

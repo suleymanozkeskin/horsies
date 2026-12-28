@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use crate::refusal::HorsiesDefect;
+use crate::refusal::PerennialDefect;
 
 /// The panic of a future: the text of its payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,12 +27,12 @@ pub(crate) struct Panicked(pub(crate) String);
 
 impl Panicked {
     /// The panic of `payload`: its text when it is text, the text of its cause
-    /// when it is a horsies defect, else a fixed text that says it is not. Pure.
+    /// when it is a Perennial defect, else a fixed text that says it is not. Pure.
     pub(crate) fn of_payload(payload: &(dyn Any + Send)) -> Self {
         let text = match (
             payload.downcast_ref::<&str>(),
             payload.downcast_ref::<String>(),
-            payload.downcast_ref::<HorsiesDefect>(),
+            payload.downcast_ref::<PerennialDefect>(),
         ) {
             (Some(text), _, _) => (*text).to_owned(),
             (None, Some(text), _) => text.clone(),

@@ -1,7 +1,7 @@
 //! Stand-in for `serde` (no crates.io on this machine).
 //!
 //! `Serialize` and `Deserialize` are marker traits here: the API v10 check sees which types cross the wire, not how.
-//! The impls cover the standard types that the programs and the horsies API v10 crate use. As the real serde, it has
+//! The impls cover the standard types that the programs and the Perennial API v10 crate use. As the real serde, it has
 //! no impl for `std::convert::Infallible`, so a reply type of `Infallible` does not cross the wire.
 
 #[cfg(feature = "derive")]

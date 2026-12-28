@@ -1,4 +1,4 @@
-use horsies::{
+use perennial::{
     CheckProblemCode, Client, CommandApplied, CommandOutcome, DurableFunction, LiveCheckAnswer,
     PageRequest, QuarantineReason, Reason, ReplayAnswer, RunFilter, RunSummary, Timestamp,
     WorkflowRunState, sets::UnblockReason,

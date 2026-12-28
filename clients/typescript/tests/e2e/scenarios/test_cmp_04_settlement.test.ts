@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -81,7 +81,7 @@ function stepNumberOf(name: string): number {
 }
 
 async function readStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   step: number,
   definition: unknown,
@@ -110,7 +110,7 @@ async function readStep(
 }
 
 async function childRunOf<T = invariants.AnyWorkflowRunRef>(
-  app: H.Horsies,
+  app: H.Perennial,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
   definition: unknown,
@@ -344,7 +344,7 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
       const ended = facts as H.AttemptEnded[];
 
       const lostHere = ended.filter(
-        (attempt) => attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && attempt.end.code === "ATTEMPT_LOST_WITH_WORKER",
+        (attempt) => attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE" && attempt.end.code === "ATTEMPT_LOST_WITH_WORKER",
       ).length;
 
       assert.ok(lostHere <= 1, `ledger ${name}: ${String(lostHere)} lost attempts: ${JSON.stringify(facts)}`);
@@ -402,16 +402,16 @@ async function runSettlement(scenario: harness.Scenario, mode: Mode): Promise<vo
         continue;
       }
 
-      assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(attempt));
+      assert.equal(attempt.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(attempt));
 
-      if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+      if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
         assert.equal(attempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(attempt));
       }
     }
 
     for (const name of LEDGERS) {
       for (const attempt of ledgerAttempts.get(name) ?? []) {
-        if (attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES" && attempt.end.code === "ATTEMPT_LOST_WITH_WORKER") {
+        if (attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE" && attempt.end.code === "ATTEMPT_LOST_WITH_WORKER") {
           assert.ok(invariants.isSameId(attempt.worker, killedWorker), `${name}: loss on ${attempt.worker.toText()}`);
           assert.equal(attempt.end.endedBy, "RECOVERY", `${name}: loss not ended by recovery: ${JSON.stringify(attempt)}`);
         }

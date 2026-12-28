@@ -10,7 +10,7 @@
 //! directly into `PyBytes::new_with` and frees each 1 MiB source block
 //! immediately so resident memory stays ~1x instead of 2-3x.
 
-use horsies_core::host::ResultBlocks;
+use perennial_core::host::ResultBlocks;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
@@ -151,7 +151,7 @@ impl OutputBlocks {
         }
     }
 
-    /// Convert the blocks into `horsies_core::host::ResultBlocks` marked as
+    /// Convert the blocks into `perennial_core::host::ResultBlocks` marked as
     /// already proven under `TextRule::UserValue`. Moves the 1 MiB blocks with
     /// zero copies and zero re-read in release builds (debug builds verify the
     /// mark).
@@ -162,7 +162,7 @@ impl OutputBlocks {
         ResultBlocks::from_proven_blocks(self.full)
     }
 
-    /// Convert the blocks into `horsies_core::host::ResultBlocks` (unread,
+    /// Convert the blocks into `perennial_core::host::ResultBlocks` (unread,
     /// judged by `ResultBlocks::check_output`).
     pub(super) fn into_result_blocks(mut self) -> ResultBlocks {
         if self.full.is_empty() {

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Client, Fire, FireRefusalCode, PageRequest, Reason, Schedule, ScheduleChangeOutcome,
     ScheduleCreateOutcome, ScheduleOwner, SchedulePattern, ScheduleStateCode, Task,
 };

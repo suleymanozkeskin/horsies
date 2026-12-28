@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import { processAlive } from "./helpers.ts";
@@ -45,7 +45,7 @@ export function helperPids(folder: string): number[] {
 }
 
 /** The attempts of a task run, every one ended (a scenario reads them after the end of its workflow run). */
-export async function attemptsOfRun(app: H.Horsies, run: invariants.AnyTaskRunRef): Promise<H.AttemptEnded[]> {
+export async function attemptsOfRun(app: H.Perennial, run: invariants.AnyTaskRunRef): Promise<H.AttemptEnded[]> {
   const found = await invariants.attempts(app, run);
   const ended: H.AttemptEnded[] = [];
 
@@ -64,7 +64,7 @@ export async function attemptsOfRun(app: H.Horsies, run: invariants.AnyTaskRunRe
 
 /** Wait until the worker snapshot lists every pid in `pids` as a child process of the seat kind `mode`. */
 export async function waitChildModes(
-  app: H.Horsies,
+  app: H.Perennial,
   workerPid: number,
   pids: ReadonlySet<number>,
   mode: H.ExecutionKind,
@@ -95,7 +95,7 @@ export async function waitChildModes(
 }
 
 /** The seat kinds of the child processes that the snapshot of the worker `pid` lists, once it lists any. */
-export async function childrenModes(app: H.Horsies, pid: number): Promise<ReadonlySet<H.ExecutionKind>> {
+export async function childrenModes(app: H.Perennial, pid: number): Promise<ReadonlySet<H.ExecutionKind>> {
   return await harness.waitUntil(
     async () => {
       const health = await app.ops.health();
@@ -127,7 +127,7 @@ export async function drainWorker(worker: harness.WorkerProcess): Promise<void> 
 
 /** Drain the worker and wait until no worker is live: the next topology starts alone. Use `drainWorker` when a worker
  * that crashed earlier is still listed live (only a live worker's reaper declares it dead). */
-export async function stopWorker(app: H.Horsies, worker: harness.WorkerProcess): Promise<void> {
+export async function stopWorker(app: H.Perennial, worker: harness.WorkerProcess): Promise<void> {
   await drainWorker(worker);
 
   await harness.waitUntil(
@@ -147,7 +147,7 @@ export async function stopWorker(app: H.Horsies, worker: harness.WorkerProcess):
 }
 
 /** The task names of the task runs that are in `state` now. */
-export async function runStates(app: H.Horsies, state: OpenTaskState): Promise<string[]> {
+export async function runStates(app: H.Perennial, state: OpenTaskState): Promise<string[]> {
   const names: string[] = [];
   let after: H.PageCursor | undefined;
 

@@ -1,10 +1,10 @@
 import {
   Duration,
   FeedPosition,
-  Horsies,
+  Perennial,
   TaskRunRef,
   WorkflowRunId,
-} from "horsies";
+} from "perennial-engine";
 import type {
   AttemptFacts,
   Found,
@@ -17,8 +17,8 @@ import type {
   TaskRunId,
   TaskRunState,
   WorkflowRunState,
-} from "horsies";
-import type { DurableStepsReadReason } from "horsies/sets";
+} from "perennial-engine";
+import type { DurableStepsReadReason } from "perennial-engine/sets";
 import { disputeEndAuditHook, marketplaceDisputeWorkflow } from "./disputes.js";
 
 /** The state of a run as text: its state code (the kind of a paused or ended run), and the end of an ended run. */
@@ -65,7 +65,7 @@ async function callUntilKnown<T extends { readonly kind: string }>(
 }
 
 export async function requestDisputeEnd(
-  app: Horsies,
+  app: Perennial,
   rawDisputeRunId: string,
   reason: string,
   window: Duration,
@@ -110,7 +110,7 @@ function startedRunOf(step: Exclude<StepFacts, StepSkipped>): TaskRunId | Workfl
 }
 
 export async function inspectDisputeSurveyAndControlHooks(
-  app: Horsies,
+  app: Perennial,
   rawDisputeRunId: string,
   cancelHookReason?: string,
 ): Promise<DisputeLinksOutcome> {
@@ -214,7 +214,7 @@ function classifySuspectAttempts(attempts: readonly AttemptFacts[]): {
       continue;
     }
     const end = att.end;
-    if (end.kind !== "ATTEMPT_ENDED_BY_HORSIES") {
+    if (end.kind !== "ATTEMPT_ENDED_BY_ENGINE") {
       continue;
     }
     if (
@@ -236,7 +236,7 @@ function classifySuspectAttempts(attempts: readonly AttemptFacts[]): {
 }
 
 export async function diagnoseSharedProcessIncidents(
-  app: Horsies,
+  app: Perennial,
   readerName: string,
   rawAfterPosition: string,
 ): Promise<IncidentScanOutcome> {

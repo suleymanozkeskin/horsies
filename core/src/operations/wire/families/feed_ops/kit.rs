@@ -18,7 +18,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Int, Text};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 
 /// A wire choice over a closed enum of the core: one text per variant, the
 /// write and the read from one list.
@@ -224,7 +224,7 @@ pub fn count(value: u32) -> UnsignedCount {
 
 /// Raises the defect of an answer that does not write as its shape.
 pub fn raise_unwritable() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::Dispatch),
         cause: DefectCause::ContractBroken {
             what: ContractDefect::WireAnswerNotWritable,

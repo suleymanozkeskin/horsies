@@ -3,14 +3,14 @@
 //! run on. A quarantine never fails the run on its own.
 //!
 //! One transition, in the transaction that met the reason, under the run row
-//! lock and lock X(R) (`horsies_quarantine_workflow_run`):
+//! lock and lock X(R) (`perennial_quarantine_workflow_run`):
 //! - the run row facts: the stopped state, the reason, the detail, the
 //!   quarantine id (the seq of the typed "quarantined" event) and the
 //!   quarantine time (read under the run's lock: the order key of the
 //!   quarantine list);
 //! - the typed event (kind 2, code the reason, data the event form of the
 //!   detail) and its feed row;
-//! - the current quarantine row of `horsies_workflow_run_quarantines`;
+//! - the current quarantine row of `perennial_workflow_run_quarantines`;
 //! - the wake-up entry re-armed to the run's next timer, or deleted;
 //! - the wake-up record of a fenced wake-up (ended how 5).
 //!
@@ -67,7 +67,7 @@ pub use detail::{
 static QUARANTINE_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
     "quarantine_workflow_run",
     "SELECT write_status, run_state, quarantine_event_seq, quarantined_at \
-     FROM horsies.horsies_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+     FROM perennial.perennial_quarantine_workflow_run($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -373,7 +373,7 @@ pub(crate) async fn quarantine_unbegun_run_in(
     Box::pin(settle_quarantine_in(tx, log, stop, &answer, deadline)).await
 }
 
-/// One call of `horsies_quarantine_workflow_run`.
+/// One call of `perennial_quarantine_workflow_run`.
 #[derive(Clone, Copy)]
 struct RunStop<'a> {
     run: WorkflowRunLocation,
@@ -398,7 +398,7 @@ impl<'a> RunStop<'a> {
     }
 }
 
-/// Calls `horsies_quarantine_workflow_run`.
+/// Calls `perennial_quarantine_workflow_run`.
 async fn ask_for_quarantine_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -461,7 +461,7 @@ async fn settle_quarantine_in(
     Ok(written)
 }
 
-/// The row of `horsies_quarantine_workflow_run`.
+/// The row of `perennial_quarantine_workflow_run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuarantineAnswerRow {
     pub status: String,
@@ -537,7 +537,7 @@ pub(crate) fn decode_quarantine_answer(
             }
         }
         other => Err(broken(format!(
-            "horsies_quarantine_workflow_run answered the unknown status {other:?}"
+            "perennial_quarantine_workflow_run answered the unknown status {other:?}"
         ))),
     }
 }

@@ -12,8 +12,8 @@
 //! [`BaselineForm::Readable`] omits the generated row rule functions for
 //! dual-form verification tests.
 //!
-//! Every object lives in the schema [`HORSIES_SCHEMA`]. The target rule:
-//! - no schema [`HORSIES_SCHEMA`], or an empty one (no relation, function,
+//! Every object lives in the schema [`PERENNIAL_SCHEMA`]. The target rule:
+//! - no schema [`PERENNIAL_SCHEMA`], or an empty one (no relation, function,
 //!   type or sequence; a DBA may create it for a role with no `CREATE`
 //!   right on the database): the install runs;
 //! - the schema holds this build's chain (each bookkeeping row a version and
@@ -40,7 +40,7 @@
 //! Install flow ([`install_schema_on`]):
 //! 1. Read the catalog and the bookkeeping with no lock. A database that
 //!    holds this build's chain takes no install lock, confirms synchronous
-//!    replication (`horsies_commit_waits_for_replication()`), and returns
+//!    replication (`perennial_commit_waits_for_replication()`), and returns
 //!    [`InstallRan::NoMigration`]. A refused database is refused without the
 //!    lock and without a write.
 //! 2. Otherwise take the exclusive session install advisory lock
@@ -73,7 +73,7 @@ use crate::core::length::postgres_millis_setting;
 use crate::db::{
     CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
     RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline, HORSIES_SCHEMA, HORSIES_SEARCH_PATH,
+    WorkDeadline, PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH,
 };
 
 pub(crate) mod chain;
@@ -85,8 +85,8 @@ use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigra
 use proof::{InstallLockHeld, SchemaChange};
 pub use schema_refusal::{LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal};
 
-/// Name of the horsies-owned migrations bookkeeping table.
-pub const MIGRATIONS_TABLE: &str = "horsies_migrations";
+/// Name of the Perennial-owned migrations bookkeeping table.
+pub const MIGRATIONS_TABLE: &str = "perennial_migrations";
 
 /// Version of the baseline migration: the first version of the chain.
 pub const BASELINE_MIGRATION_VERSION: i64 = 1;
@@ -368,8 +368,8 @@ pub(crate) fn shared_install_lock_wait(checkout_wait_bound: Duration) -> Migrati
 
 // ---- Install lock ----
 
-/// Name hashed into the advisory install lock key across all horsies clients.
-const INSTALL_LOCK_NAME: &str = "horsies:schema:v1";
+/// Name hashed into the advisory install lock key across all Perennial clients.
+const INSTALL_LOCK_NAME: &str = "perennial:schema:v1";
 
 /// Longest an installer waits for another installer's lock before failing with
 /// a retryable [`InstallLockFailure::WaitBoundReached`].
@@ -429,7 +429,7 @@ pub(crate) enum InstallRan {
 
 static CONFIRM_READY_INSTALL: TypedStatement = TypedStatement::new(
     "confirm_ready_install",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -441,7 +441,7 @@ static READ_SERVER_VERSION: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// `$1` the schema name ([`HORSIES_SCHEMA`]). `schema_empty`: the schema
+/// `$1` the schema name ([`PERENNIAL_SCHEMA`]). `schema_empty`: the schema
 /// holds no relation (a sequence is one), function or type; true also when
 /// the schema does not exist. One row ([`catalog_columns_of`]).
 pub(crate) static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
@@ -454,15 +454,15 @@ pub(crate) static READ_SCHEMA_CATALOG: TypedStatement = TypedStatement::new(
                          WHERE p.pronamespace = to_regnamespace($1))
          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t
                          WHERE t.typnamespace = to_regnamespace($1)) AS schema_empty,
-         to_regclass('horsies.horsies_migrations') IS NOT NULL AS migrations_table,
-         to_regclass('horsies.horsies_client_family') IS NOT NULL AS family_table",
+         to_regclass('perennial.perennial_migrations') IS NOT NULL AS migrations_table,
+         to_regclass('perennial.perennial_client_family') IS NOT NULL AS family_table",
     &[ParameterType::Text],
 );
 
-/// Creates the schema of every horsies object. The text names
-/// [`HORSIES_SCHEMA`]; a test pins the two together.
-static CREATE_HORSIES_SCHEMA: TypedStatement =
-    TypedStatement::new("create_horsies_schema", "CREATE SCHEMA horsies", &[]);
+/// Creates the schema of every Perennial object. The text names
+/// [`PERENNIAL_SCHEMA`]; a test pins the two together.
+static CREATE_PERENNIAL_SCHEMA: TypedStatement =
+    TypedStatement::new("create_perennial_schema", "CREATE SCHEMA perennial", &[]);
 
 /// `$1` the search path of the install transaction ([`install_search_path`]).
 static SET_LOCAL_SEARCH_PATH: TypedStatement = TypedStatement::new(
@@ -474,8 +474,8 @@ static SET_LOCAL_SEARCH_PATH: TypedStatement = TypedStatement::new(
 static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
     "read_bookkeeping_with_family",
     "SELECT m.version, m.checksum, m.min_compatible_version,
-            (SELECT f.family FROM horsies.horsies_client_family f) AS family
-     FROM horsies.horsies_migrations m
+            (SELECT f.family FROM perennial.perennial_client_family f) AS family
+     FROM perennial.perennial_migrations m
      ORDER BY m.version DESC
      LIMIT $1",
     &[ParameterType::Int8],
@@ -484,7 +484,7 @@ static READ_BOOKKEEPING_WITH_FAMILY: TypedStatement = TypedStatement::new(
 static READ_BOOKKEEPING: TypedStatement = TypedStatement::new(
     "read_bookkeeping",
     "SELECT m.version, m.checksum, m.min_compatible_version, NULL::text AS family
-     FROM horsies.horsies_migrations m
+     FROM perennial.perennial_migrations m
      ORDER BY m.version DESC
      LIMIT $1",
     &[ParameterType::Int8],
@@ -498,7 +498,7 @@ static ACQUIRE_SCHEMA_REGISTRATION_LOCK: TypedStatement = TypedStatement::new(
 
 static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
     "record_migration",
-    "INSERT INTO horsies.horsies_migrations
+    "INSERT INTO perennial.perennial_migrations
          (version, description, installed_on, checksum, execution_time, min_compatible_version)
      VALUES ($1, $2, now(), $3, $4, $5)",
     &[
@@ -515,7 +515,7 @@ static RECORD_MIGRATION: TypedStatement = TypedStatement::new(
 static READ_LIVE_WORKERS_BELOW: TypedStatement = TypedStatement::new(
     "read_live_workers_below_minimum",
     "SELECT count(*) OVER () AS total, w.worker_id, w.hostname, w.pid, w.schema_version
-     FROM horsies.horsies_workers w
+     FROM perennial.perennial_workers w
      WHERE w.dead_at IS NULL AND w.stopped_at IS NULL AND w.schema_version < $1
      ORDER BY w.worker_id
      LIMIT $2",
@@ -548,32 +548,32 @@ struct Bookkeeping {
     family: RecordedFamily,
 }
 
-/// Whether the schema holds the `horsies_client_family` table.
+/// Whether the schema holds the `perennial_client_family` table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FamilyTable {
     Present,
     Absent,
 }
 
-/// What the catalog holds for the schema [`HORSIES_SCHEMA`].
+/// What the catalog holds for the schema [`PERENNIAL_SCHEMA`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SchemaCatalog {
-    /// The database has no schema [`HORSIES_SCHEMA`].
+    /// The database has no schema [`PERENNIAL_SCHEMA`].
     NoSchema,
     /// The schema exists and holds no relation, function, type or sequence.
     EmptySchema,
-    /// The schema holds objects and no `horsies_migrations` table.
+    /// The schema holds objects and no `perennial_migrations` table.
     NoChainTable,
-    /// The schema holds `horsies_migrations`.
+    /// The schema holds `perennial_migrations`.
     ChainTable { family: FamilyTable },
 }
 
 /// A database that this build installs into from the start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NewTarget {
-    /// No schema [`HORSIES_SCHEMA`]: the install creates it.
+    /// No schema [`PERENNIAL_SCHEMA`]: the install creates it.
     NoSchema,
-    /// An empty schema [`HORSIES_SCHEMA`] (created by a DBA): the install
+    /// An empty schema [`PERENNIAL_SCHEMA`] (created by a DBA): the install
     /// applies the chain in it with no `CREATE SCHEMA`.
     EmptySchema,
 }
@@ -739,7 +739,7 @@ impl From<SchemaInstallError> for BrokerError {
 
 // ---- Pure classification ----
 
-/// The state of a database whose `horsies_migrations` table holds
+/// The state of a database whose `perennial_migrations` table holds
 /// `bookkeeping`, for `baseline`. Pure. The chain rule is
 /// [`classify_chain`]; its refusals are the refusals of the install:
 ///
@@ -825,14 +825,14 @@ async fn checkout(
 /// snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CatalogColumns {
-    /// The schema [`HORSIES_SCHEMA`] exists.
+    /// The schema [`PERENNIAL_SCHEMA`] exists.
     pub(crate) schema_present: bool,
     /// The schema holds no relation, function or type (true also when it
     /// does not exist).
     pub(crate) schema_empty: bool,
-    /// The schema holds `horsies_migrations`.
+    /// The schema holds `perennial_migrations`.
     pub(crate) migrations_table: bool,
-    /// The schema holds `horsies_client_family`.
+    /// The schema holds `perennial_client_family`.
     pub(crate) family_table: bool,
 }
 
@@ -878,7 +878,7 @@ async fn read_catalog(
     deadline: WorkDeadline,
 ) -> Result<SchemaCatalog, SchemaInstallError> {
     let statement = &READ_SCHEMA_CATALOG;
-    let schema = HORSIES_SCHEMA;
+    let schema = PERENNIAL_SCHEMA;
     let rows = query_on(
         connection,
         log,
@@ -1557,13 +1557,13 @@ async fn enter_existing_schema(
     Ok(())
 }
 
-/// The search path of an install transaction ([`HORSIES_SEARCH_PATH`]). Pure.
+/// The search path of an install transaction ([`PERENNIAL_SEARCH_PATH`]). Pure.
 pub(crate) fn install_search_path() -> String {
-    HORSIES_SEARCH_PATH.to_owned()
+    PERENNIAL_SEARCH_PATH.to_owned()
 }
 
 /// The first statements of the baseline transaction: its `lock_timeout`
-/// (`lock_wait`), `CREATE SCHEMA` of [`HORSIES_SCHEMA`] when `target` has
+/// (`lock_wait`), `CREATE SCHEMA` of [`PERENNIAL_SCHEMA`] when `target` has
 /// no schema (an empty schema is used as it is), and the schema as the
 /// search path of the transaction (`SET LOCAL`: the baseline files name
 /// their objects with no schema). Writes the schema in the open
@@ -1594,7 +1594,7 @@ async fn enter_new_schema(
             let _created = execute_in(
                 transaction,
                 log,
-                &CREATE_HORSIES_SCHEMA.bind().finish(),
+                &CREATE_PERENNIAL_SCHEMA.bind().finish(),
                 deadline,
             )
             .await?;

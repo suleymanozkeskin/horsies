@@ -1,6 +1,6 @@
 // Examples of the JSON of the web routes, with each field and each variant.
 // The core test `web::page_contract_tests` writes this file from the views of
-// the server; do not edit it. Run that test with HORSIES_UPDATE_PAGE_CONTRACT=1
+// the server; do not edit it. Run that test with PERENNIAL_UPDATE_PAGE_CONTRACT=1
 // to write it again. A field or a variant that the page types do not hold is
 // an error of the type check in this file.
 
@@ -38,7 +38,7 @@ import type {
 export const taskPage = {
   "entries": [
     {
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "retention_class_id": 1,
       "task_name": "send_invoice",
       "queue_name": "default",
@@ -59,7 +59,7 @@ export const taskPage = {
       "rerun_of_task_run_id": null
     },
     {
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
       "retention_class_id": 1,
       "task_name": "send_invoice",
       "queue_name": "default",
@@ -77,7 +77,7 @@ export const taskPage = {
       "state": "ENDED",
       "end_outcome": "FAILED",
       "ended_at": "2026-12-23T04:28:10Z",
-      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ"
+      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow"
     }
   ],
   "next_cursor": "next",
@@ -86,7 +86,7 @@ export const taskPage = {
 
 export const runningTask = {
   "run": {
-    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
     "retention_class_id": 1,
     "task_name": "send_invoice",
     "queue_name": "default",
@@ -94,11 +94,11 @@ export const runningTask = {
     "priority": 50,
     "max_attempts": 3,
     "origin": "WORKFLOW_STEP",
-    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
     "step_seq": 2,
     "started_by": {
       "kind": "WORKFLOW_RUN",
-      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
       "step_seq": 2
     },
     "rerun_of_task_run_id": null,
@@ -188,7 +188,7 @@ export const runningTask = {
 
 export const failedTask = {
   "run": {
-    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
     "retention_class_id": 1,
     "task_name": "send_invoice",
     "queue_name": null,
@@ -201,8 +201,8 @@ export const failedTask = {
     "started_by": {
       "kind": "NONE"
     },
-    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
-    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
+    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
     "trace_id": null,
     "sent_at": "2026-12-23T04:26:40Z",
     "due_at": "2026-12-23T04:26:40Z",
@@ -277,7 +277,7 @@ export const failedTask = {
 
 export const completedTask = {
   "run": {
-    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+    "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
     "retention_class_id": 1,
     "task_name": "send_invoice",
     "queue_name": null,
@@ -290,8 +290,8 @@ export const completedTask = {
     "started_by": {
       "kind": "NONE"
     },
-    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
-    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+    "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
+    "rerun_root_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
     "trace_id": null,
     "sent_at": "2026-12-23T04:26:40Z",
     "due_at": "2026-12-23T04:26:40Z",
@@ -338,7 +338,7 @@ export const completedTask = {
   ],
   "output": {
     "kind": "gone",
-    "partition": "horsies_task_run_output_c1_20261223"
+    "partition": "perennial_task_run_output_c1_20261223"
   },
   "published_values": [
     {
@@ -382,7 +382,7 @@ export const runPage = {
   "entries": [
     {
       "kind": "TASK_RUN",
-      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "retention_class_id": 1,
       "name": "send_invoice",
       "workflow_version": null,
@@ -393,7 +393,7 @@ export const runPage = {
     },
     {
       "kind": "WORKFLOW_RUN",
-      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
       "retention_class_id": 2,
       "name": "claim_flow",
       "workflow_version": 3,
@@ -417,7 +417,7 @@ export const limitRunsPage = {
     {
       "run": {
         "kind": "WORKFLOW_RUN",
-        "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+        "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
         "retention_class_id": 2,
         "name": "claim_flow",
         "workflow_version": 3,
@@ -441,7 +441,7 @@ export const limitRunsPage = {
     {
       "run": {
         "kind": "TASK_RUN",
-        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
         "retention_class_id": 1,
         "name": "send_invoice",
         "workflow_version": null,
@@ -679,7 +679,7 @@ export const schedulePage = {
       "next_fire_at": "2026-12-23T06:26:40Z",
       "next_fires": [],
       "last_fire_at": "2026-12-23T04:26:40Z",
-      "last_fire_subject_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "last_fire_subject_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "paused_at": "2026-12-23T04:27:40Z",
       "fire_count": 12,
       "skipped_since_fire": 1
@@ -771,7 +771,7 @@ export const recentTasks = {
   "matching": 11,
   "entries": [
     {
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
       "retention_class_id": 1,
       "task_name": "send_invoice",
       "queue_name": "default",
@@ -789,7 +789,7 @@ export const recentTasks = {
       "state": "ENDED",
       "end_outcome": "FAILED",
       "ended_at": "2026-12-23T04:28:10Z",
-      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ"
+      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow"
     }
   ]
 } satisfies RecentTasks;
@@ -813,7 +813,7 @@ export const scheduleFires = {
     {
       "kind": "FIRED",
       "fire_time": "2026-12-23T04:26:40Z",
-      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "target_name": "nightly_report",
       "fired_by": "SCHEDULER",
       "run": {
@@ -825,7 +825,7 @@ export const scheduleFires = {
     {
       "kind": "FIRED",
       "fire_time": "2026-12-23T04:26:40Z",
-      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAACQWMe2g",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAC5ytQOg",
       "target_name": "nightly_report",
       "fired_by": "SCHEDULER",
       "run": {
@@ -849,7 +849,7 @@ export const scheduleFires = {
 export const workflowPage = {
   "entries": [
     {
-      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
       "retention_class_id": 2,
       "workflow_name": "claim_flow",
       "version": 3,
@@ -867,7 +867,7 @@ export const workflowPage = {
       "ended_at": null
     },
     {
-      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAANqh3s9Q",
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAANupbxBQ",
       "retention_class_id": 2,
       "workflow_name": "order_graph",
       "version": 3,
@@ -891,8 +891,8 @@ export const workflowPage = {
 
 export const quarantinedDurableRun = {
   "run": {
-    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
     "parent_workflow_run_id": null,
     "parent_step_seq": null,
     "retention_class_id": 2,
@@ -976,7 +976,7 @@ export const quarantinedDurableRun = {
       },
       "wait_members": [],
       "child": null,
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "child_workflow_run_id": null,
       "due_at": null,
       "started_at": "2026-12-23T04:26:41Z",
@@ -999,7 +999,7 @@ export const quarantinedDurableRun = {
       },
       "wait_members": [],
       "child": null,
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
       "child_workflow_run_id": null,
       "due_at": null,
       "started_at": "2026-12-23T04:26:42Z",
@@ -1050,7 +1050,7 @@ export const quarantinedDurableRun = {
         "failed_steps": 1
       },
       "task_run_id": null,
-      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMM5JmjA",
       "due_at": null,
       "started_at": "2026-12-23T04:26:44Z",
       "ended_at": "2026-12-23T04:26:45Z",
@@ -1115,7 +1115,7 @@ export const quarantinedDurableRun = {
       "kind": "WAIT_FOR_FIRST",
       "signal_names": [
         "approval",
-        "horsies.end_request"
+        "perennial.end_request"
       ],
       "due_at": "2026-12-23T05:16:40Z"
     }
@@ -1223,9 +1223,9 @@ export const quarantinedDurableRun = {
 
 export const waitingGraphRun = {
   "run": {
-    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALgMrg8w",
-    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-    "parent_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAALC3wXCw",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+    "parent_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
     "parent_step_seq": 4,
     "retention_class_id": 2,
     "workflow_name": "order_graph",
@@ -1257,7 +1257,7 @@ export const waitingGraphRun = {
     "quarantine_code_now": null,
     "quarantine_id": null,
     "quarantined_at": null,
-    "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+    "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMM5JmjA",
     "limit_place_warning": null,
     "segment_fill_warning": null,
     "intended_end": null,
@@ -1373,7 +1373,7 @@ export const waitingGraphRun = {
       "wait_members": [],
       "child": null,
       "task_run_id": null,
-      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
+      "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMM5JmjA",
       "due_at": null,
       "started_at": "2026-12-23T04:26:44Z",
       "ended_at": null,
@@ -1488,8 +1488,8 @@ export const waitingGraphRun = {
 
 export const failedRun = {
   "run": {
-    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+    "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+    "root_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
     "parent_workflow_run_id": null,
     "parent_step_seq": null,
     "retention_class_id": 2,
@@ -1591,7 +1591,7 @@ export const failedRun = {
       },
       "wait_members": [],
       "child": null,
-      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACsQtWjg",
       "child_workflow_run_id": null,
       "due_at": null,
       "started_at": "2026-12-23T04:27:22Z",
@@ -1628,7 +1628,7 @@ export const failedRun = {
       "workflow_version": null,
       "outcome": {
         "kind": "started",
-        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAUjWF2qQ"
+        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAUcvuzOQ"
       }
     },
     {
@@ -1669,7 +1669,7 @@ export const failedRun = {
 export const quarantinePage = {
   "entries": [
     {
-      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
       "retention_class_id": 2,
       "workflow_name": "claim_flow",
       "version": 3,
@@ -1763,7 +1763,7 @@ export const runHistory = {
 } satisfies Page<HistoryEvent>;
 
 export const actingMeta = {
-  "horsies_version": "0.9.0",
+  "perennial_version": "0.9.0",
   "base_path": "/monitoring",
   "actions": "ENABLED",
   "can_act": true,
@@ -1781,7 +1781,7 @@ export const actingMeta = {
 } satisfies Meta;
 
 export const metaWithoutSchema = {
-  "horsies_version": "0.9.0",
+  "perennial_version": "0.9.0",
   "base_path": "/",
   "actions": "DISABLED",
   "can_act": false,
@@ -2467,8 +2467,8 @@ export const feedGroup = {
   "events": [
     {
       "kind": "TASK_RUN_SENT",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2476,8 +2476,8 @@ export const feedGroup = {
     },
     {
       "kind": "TASK_RUN_ENDED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2485,8 +2485,8 @@ export const feedGroup = {
     },
     {
       "kind": "ATTEMPT_SUPERSEDED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2494,8 +2494,8 @@ export const feedGroup = {
     },
     {
       "kind": "WORKFLOW_RUN_STARTED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2503,8 +2503,8 @@ export const feedGroup = {
     },
     {
       "kind": "SIGNAL_RECEIVED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2512,8 +2512,8 @@ export const feedGroup = {
     },
     {
       "kind": "WAKE_UP_ENDED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2521,8 +2521,8 @@ export const feedGroup = {
     },
     {
       "kind": "WORKFLOW_RUN_EVENT",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2530,8 +2530,8 @@ export const feedGroup = {
     },
     {
       "kind": "CHILD_PROCESS_INCIDENT",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2539,8 +2539,8 @@ export const feedGroup = {
     },
     {
       "kind": "SCHEDULE_FIRE_REFUSED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -2548,8 +2548,8 @@ export const feedGroup = {
     },
     {
       "kind": "HELD_CALL_REFUSED",
-      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
-      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAKFD6XKg",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAABGOp1ow",
       "code": 1,
       "detail": 0,
       "number": 4,

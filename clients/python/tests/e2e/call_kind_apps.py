@@ -7,15 +7,15 @@ import time
 from datetime import timedelta
 from typing import Any
 
-import horsies
+import perennial
 from tests import environment
 from tests.task_support import WEEK, isolated_task
 
-Q_LOWEST = horsies.Queue('cck_lowest', priority=1)
-Q_HIGHEST = horsies.Queue('cck_highest', priority=100)
+Q_LOWEST = perennial.Queue('cck_lowest', priority=1)
+Q_HIGHEST = perennial.Queue('cck_highest', priority=100)
 
 
-def _isolated(name: str, queue: horsies.Queue) -> horsies.TaskDecorator:
+def _isolated(name: str, queue: perennial.Queue) -> perennial.TaskDecorator:
     return isolated_task(
         name,
         timeout=timedelta(seconds=60),
@@ -26,57 +26,57 @@ def _isolated(name: str, queue: horsies.Queue) -> horsies.TaskDecorator:
 
 
 @_isolated('cck_quick_lowest', Q_LOWEST)
-def quick_lowest(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+def quick_lowest(attempt: perennial.Attempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value + 1)
+    return perennial.Ok(value + 1)
 
 
 @_isolated('cck_quick_highest', Q_HIGHEST)
-def quick_highest(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+def quick_highest(attempt: perennial.Attempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value + 2)
+    return perennial.Ok(value + 2)
 
 
 @_isolated('cck_hold', Q_LOWEST)
-def hold(attempt: horsies.Attempt, seconds: float) -> horsies.TaskResult[int]:
+def hold(attempt: perennial.Attempt, seconds: float) -> perennial.TaskResult[int]:
     _ = attempt
     time.sleep(seconds)
-    return horsies.Ok(int(seconds))
+    return perennial.Ok(int(seconds))
 
 
-CCK_DEFS = horsies.Definitions(tasks=(quick_lowest, quick_highest, hold))
+CCK_DEFS = perennial.Definitions(tasks=(quick_lowest, quick_highest, hold))
 
 
-def definitions_with_queue_priority(priority: int) -> horsies.Definitions:
+def definitions_with_queue_priority(priority: int) -> perennial.Definitions:
     """The tasks of `CCK_DEFS` and one more task on a queue of the priority `priority`."""
 
-    @horsies.task(
+    @perennial.task(
         'cck_on_queue_of_priority',
-        execution=horsies.Execution.ISOLATED,
+        execution=perennial.Execution.ISOLATED,
         timeout=timedelta(seconds=60),
         cancel_grace=timedelta(milliseconds=500),
-        retention=horsies.Retention.days(7),
-        retry=horsies.Retry.none(),
-        queue=horsies.Queue('cck_probe', priority=priority),
+        retention=perennial.Retention.days(7),
+        retry=perennial.Retry.none(),
+        queue=perennial.Queue('cck_probe', priority=priority),
     )
-    def on_queue_of_priority(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+    def on_queue_of_priority(attempt: perennial.Attempt, value: int) -> perennial.TaskResult[int]:
         _ = attempt
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    return horsies.Definitions(tasks=(quick_lowest, quick_highest, hold, on_queue_of_priority))
+    return perennial.Definitions(tasks=(quick_lowest, quick_highest, hold, on_queue_of_priority))
 
 
-def worker_app(name: str, definitions: horsies.Definitions) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def worker_app(name: str, definitions: perennial.Definitions) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         definitions,
-        database=horsies.Database(url=environment.required_variable('DATABASE_URL')),
-        worker=horsies.Worker(
+        database=perennial.Database(url=environment.required_variable('DATABASE_URL')),
+        worker=perennial.Worker(
             name,
-            isolated=horsies.IsolatedProcesses(count=1),
+            isolated=perennial.IsolatedProcesses(count=1),
             shutdown_wait_limit=timedelta(seconds=10),
         ),
     )
-    if isinstance(created, horsies.Err):
+    if isinstance(created, perennial.Err):
         problems = [(p.code.value, p.subject.text, p.detail) for p in created.error.problems]
         raise AssertionError(f'the app {name} was refused: {created.error.code.value} {problems}')
     return created.value

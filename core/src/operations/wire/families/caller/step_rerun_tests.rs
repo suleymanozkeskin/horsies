@@ -179,7 +179,7 @@ async fn failed_hook_runs(h: &GraphTestHarness) -> FailedHookRuns {
     let client = crate::test_support::connect(h.db.url()).await;
     let workflow = client
         .query_one(
-            "SELECT id FROM horsies.horsies_workflow_runs WHERE hook_of_workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_workflow_runs WHERE hook_of_workflow_run_id = $1",
             &[&subject],
         )
         .await
@@ -246,7 +246,7 @@ fn key(text: &str) -> Option<OnceWire> {
 }
 
 async fn answer_of(tx: &mut DatabaseStepTx<'_, '_>, rerun: StepRerun) -> StepAnswer {
-    let database = CallerDatabaseWire::Horsies;
+    let database = CallerDatabaseWire::Engine;
     match rerun {
         StepRerun::Task(call) => {
             let request = InCaller { database, call };
@@ -258,7 +258,7 @@ async fn answer_of(tx: &mut DatabaseStepTx<'_, '_>, rerun: StepRerun) -> StepAns
         }
         StepRerun::TaskByWire(source) => {
             let args = json!({
-                "database": { "kind": "horsies" },
+                "database": { "kind": "engine" },
                 "call": { "source": source.to_string(), "reason": "again" },
             });
             let call = WireCall {
@@ -398,19 +398,19 @@ async fn rerun_row(h: &GraphTestHarness, sql: &str, run: Uuid) -> RerunRow {
 
 const TASK_RUN: &str = "SELECT origin, rerun_of_task_run_id, rerun_root_task_run_id, \
                                retention_class_id, input \
-                        FROM horsies.horsies_task_runs WHERE id = $1";
+                        FROM perennial.perennial_task_runs WHERE id = $1";
 const WORKFLOW_RUN: &str = "SELECT origin, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
                                    retention_class_id, input \
-                            FROM horsies.horsies_workflow_runs WHERE id = $1";
+                            FROM perennial.perennial_workflow_runs WHERE id = $1";
 
 /// The committed task runs and workflow runs of reruns, and the held reruns.
 async fn committed_reruns(h: &GraphTestHarness) -> (i64, i64, i64) {
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT (SELECT count(*) FROM horsies.horsies_task_runs WHERE origin = 3), \
-                    (SELECT count(*) FROM horsies.horsies_workflow_runs WHERE origin = 4), \
-                    (SELECT count(*) FROM horsies.horsies_caller_commands WHERE kind IN (4, 8))",
+            "SELECT (SELECT count(*) FROM perennial.perennial_task_runs WHERE origin = 3), \
+                    (SELECT count(*) FROM perennial.perennial_workflow_runs WHERE origin = 4), \
+                    (SELECT count(*) FROM perennial.perennial_caller_commands WHERE kind IN (4, 8))",
             &[],
         )
         .await
@@ -420,7 +420,7 @@ async fn committed_reruns(h: &GraphTestHarness) -> (i64, i64, i64) {
 
 /// The run that an inline task rerun wrote.
 fn written_task_run(answer: &StepAnswer) -> Uuid {
-    let StepAnswer::Task(Ok(CallerRerunAnswer::Horsies(CallerRerunOutcome::Written {
+    let StepAnswer::Task(Ok(CallerRerunAnswer::Engine(CallerRerunOutcome::Written {
         outcome: SendItemOutcome::Sent { task_run_id, .. },
         ..
     }))) = answer
@@ -472,7 +472,7 @@ async fn each_call_wrote_or_held_its_rerun(
     assert!(
         matches!(
             &answers[2],
-            StepAnswer::Task(Ok(CallerRerunAnswer::Horsies(
+            StepAnswer::Task(Ok(CallerRerunAnswer::Engine(
                 CallerRerunOutcome::Deferred { .. }
             )))
         ),
@@ -651,8 +651,8 @@ async fn close_id_ranges(h: &GraphTestHarness, class: i16) {
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 2, closed_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 2, closed_at = perennial.perennial_now() \
              WHERE retention_class_id = $1 AND state = 1",
             &[&class],
         )
@@ -661,7 +661,7 @@ async fn close_id_ranges(h: &GraphTestHarness, class: i16) {
     assert!(closed > 0, "the class has open ranges");
 }
 
-/// A fault of the horsies database leaves the transaction of the step able
+/// A fault of the Perennial database leaves the transaction of the step able
 /// only to roll back, so the same call again is no answer: the refusal is a
 /// failed caller transaction with the code of the fault as its cause, for a
 /// typed call and for a wire call.

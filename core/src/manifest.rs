@@ -36,7 +36,7 @@ pub const MAX_POOL_CONNECTIONS: u32 = 10_000;
 
 /// The manifest of a process that sends tasks and reads their state.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProducerManifest {
@@ -94,7 +94,7 @@ impl ManifestValue for ManifestVersion {
 
 /// Connection settings of the main pool and the session pool.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseManifest {
@@ -124,7 +124,7 @@ pub struct DatabaseManifest {
 
 /// Where the session pool (schema work, LISTEN/NOTIFY) connects.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum SessionDatabase {
@@ -270,7 +270,7 @@ impl WholeMicroseconds {
 
 /// When the pool replaces a connection by its age.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum PoolRecycle {
@@ -307,7 +307,7 @@ impl ManifestValue for WholeMicroseconds {
 /// Send policy of a handle. The key horizon of a keyed send is not a
 /// policy of the handle: each send carries its own (`SendKey`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::ManifestSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct SendManifest {
@@ -426,7 +426,7 @@ mod tests {
                     "retain_rerun_input_default": false
                 }},
                 "app_databases": {{
-                    "core": {{"kind": "SAME_AS_HORSIES_DATABASE"}}
+                    "core": {{"kind": "SAME_AS_ENGINE_DATABASE"}}
                 }}
             }}"#
         )
@@ -450,7 +450,7 @@ mod tests {
             declared
                 .declared("core")
                 .map(|core| core.location().clone()),
-            Ok(crate::core::config::app_databases::AppDatabaseLocation::SameAsHorsiesDatabase)
+            Ok(crate::core::config::app_databases::AppDatabaseLocation::SameAsEngineDatabase)
         );
     }
 
@@ -478,7 +478,7 @@ mod tests {
             crate::core::config::app_databases::AppDatabases::none()
         );
         let refused = parse_producer_manifest(&with_app_databases(Some(
-            serde_json::json!({"Core": {"kind": "SAME_AS_HORSIES_DATABASE"}}),
+            serde_json::json!({"Core": {"kind": "SAME_AS_ENGINE_DATABASE"}}),
         )))
         .expect_err("a name outside the rule");
         assert_eq!(refused.field_path, "app_databases");

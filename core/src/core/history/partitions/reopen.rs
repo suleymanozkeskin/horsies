@@ -28,11 +28,11 @@ use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 /// ([`super::call_ranges`]).
 static REOPEN_RANGE: TypedStatement = TypedStatement::new(
     "partition_reopen_range",
-    "UPDATE horsies.horsies_partition_ranges \
+    "UPDATE perennial.perennial_partition_ranges \
      SET state = 1, closed_at = NULL \
      WHERE range_id = $1 AND state = 2 AND purged_at IS NULL \
-       AND horsies.horsies_uuid_time(upper_id) + make_interval(secs => $2::double precision) \
-           > horsies.horsies_now()",
+       AND perennial.perennial_uuid_time(upper_id) + make_interval(secs => $2::double precision) \
+           > perennial.perennial_now()",
     &[ParameterType::Int4, ParameterType::Float8],
 );
 

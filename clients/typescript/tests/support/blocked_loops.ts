@@ -17,7 +17,7 @@ import {
   ok,
   Retention,
   Retry,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 /** The worker ends the process long before. */
 const LONGEST_BLOCK_MS = 30_000;

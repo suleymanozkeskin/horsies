@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Utc};
 use chrono_tz::Tz;
-use horsies::CommandApplied;
+use perennial::CommandApplied;
 use serde::{Deserialize, Serialize};
 
 use crate::zones::local_date;
@@ -58,7 +58,7 @@ pub struct RefusedScheduleSlot {
     pub skipped_before: u32,
 }
 
-/// A backfill fire that horsies refused and that the backfill skipped.
+/// A backfill fire that Perennial refused and that the backfill skipped.
 #[derive(Debug, Clone)]
 pub struct RefusedBackfillSlot {
     pub fire_time: DateTime<Utc>,

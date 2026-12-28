@@ -68,7 +68,7 @@ async fn delete_run(h: &GraphTestHarness, run: Uuid) {
     let deleted =
         h.db.client()
             .execute(
-                "DELETE FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "DELETE FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -80,7 +80,7 @@ async fn delete_run(h: &GraphTestHarness, run: Uuid) {
 async fn shape_ids(h: &GraphTestHarness) -> Vec<i32> {
     h.db.client()
         .query(
-            "SELECT shape_id FROM horsies.horsies_graph_shapes ORDER BY shape_id",
+            "SELECT shape_id FROM perennial.perennial_graph_shapes ORDER BY shape_id",
             &[],
         )
         .await
@@ -94,7 +94,7 @@ async fn shape_ids(h: &GraphTestHarness) -> Vec<i32> {
 async fn shape_of_run(h: &GraphTestHarness, run: Uuid) -> i32 {
     h.db.client()
         .query_one(
-            "SELECT shape_id FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT shape_id FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -107,9 +107,9 @@ async fn write_unused_shapes(h: &GraphTestHarness, count: i32) {
     let _written =
         h.db.client()
             .execute(
-                "INSERT INTO horsies.horsies_graph_shapes \
+                "INSERT INTO perennial.perennial_graph_shapes \
                  (shape_id, shape_digest, created_at, node_count, nodes, edges, policy) \
-             SELECT g, gen_random_uuid(), horsies.horsies_now(), 1, ''::bytea, ''::bytea, ''::bytea \
+             SELECT g, gen_random_uuid(), perennial.perennial_now(), 1, ''::bytea, ''::bytea, ''::bytea \
              FROM generate_series(1, $1::integer) AS g",
                 &[&count],
             )
@@ -229,7 +229,7 @@ async fn a_build_does_not_take_the_shape_of_another_graph_that_got_its_id() {
         let _changed =
             h.db.client()
                 .execute(
-                    "UPDATE horsies.horsies_graph_shapes SET shape_digest = gen_random_uuid() \
+                    "UPDATE perennial.perennial_graph_shapes SET shape_digest = gen_random_uuid() \
                  WHERE shape_id = $1",
                     &[&found],
                 )

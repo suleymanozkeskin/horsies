@@ -124,7 +124,7 @@ async fn a_set_with_no_live_worker_that_disagrees_gives_no_finding() {
     let client = crate::test_support::connect(harness.db.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_workers SET stopped_at = perennial.perennial_now() \
              WHERE worker_id = $1",
             &[&worker],
         )

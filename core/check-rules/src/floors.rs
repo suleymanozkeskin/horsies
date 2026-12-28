@@ -243,10 +243,13 @@ pub const SWALLOWED_SUSPEND: LanguageFloors = LanguageFloors {
     rust: Floor::Refuses(&[Path("catch_unwind")]),
 };
 
-pub const RECORD_CALLS_HORSIES: LanguageFloors = LanguageFloors {
-    python: Floor::Refuses(&[Form("a call on the context parameter"), Path("horsies.*")]),
+pub const RECORD_CALLS_PERENNIAL: LanguageFloors = LanguageFloors {
+    python: Floor::Refuses(&[Form("a call on the context parameter"), Path("perennial.*")]),
     typescript: Floor::Refuses(&[Form("a call on the context parameter")]),
-    rust: Floor::Refuses(&[Form("a call on the context parameter"), Path("horsies::*")]),
+    rust: Floor::Refuses(&[
+        Form("a call on the context parameter"),
+        Path("perennial::*"),
+    ]),
 };
 
 /// The record compute does file, network or database work: the three lists together.

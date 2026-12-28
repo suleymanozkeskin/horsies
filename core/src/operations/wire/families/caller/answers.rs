@@ -1,5 +1,5 @@
 //! The answers of the calls in a caller's transaction on the wire: a call
-//! written inline (`SentOnCommit`, `StartedOnCommit`), held on the horsies database or
+//! written inline (`SentOnCommit`, `StartedOnCommit`), held on the Perennial database or
 //! queued in the outbox of an app database (v9 `DeferredCall`). A held call
 //! carries the id of the caller's transaction, which the commit watch of the
 //! client reads; an inline call carries the routes whose notices the commit
@@ -149,9 +149,9 @@ wire_union_rw!(CallerSendOutcome, "kind", {
 });
 
 wire_union_rw!(CallerSendAnswer, "kind", {
-    CallerSendAnswer::Horsies(outcome) => "horsies" {
+    CallerSendAnswer::Engine(outcome) => "engine" {
         outcome: CallerSendOutcome = outcome.clone(),
-    } => CallerSendAnswer::Horsies(outcome),
+    } => CallerSendAnswer::Engine(outcome),
     CallerSendAnswer::Queued { call } => "queued" {
         call: DeferredCallRecord = call.clone(),
         runs: PreAssignedTaskRuns = task_runs(call),
@@ -172,9 +172,9 @@ wire_union_rw!(CallerBatchOutcome, "kind", {
 });
 
 wire_union_rw!(CallerBatchAnswer, "kind", {
-    CallerBatchAnswer::Horsies(outcome) => "horsies" {
+    CallerBatchAnswer::Engine(outcome) => "engine" {
         outcome: CallerBatchOutcome = outcome.clone(),
-    } => CallerBatchAnswer::Horsies(outcome),
+    } => CallerBatchAnswer::Engine(outcome),
     CallerBatchAnswer::Queued { call } => "queued" {
         call: DeferredCallRecord = call.clone(),
         runs: PreAssignedTaskRuns = task_runs(call),
@@ -292,9 +292,9 @@ impl ReadWire for CallerRerunOutcome {
 }
 
 wire_union_rw!(CallerRerunAnswer, "kind", {
-    CallerRerunAnswer::Horsies(outcome) => "horsies" {
+    CallerRerunAnswer::Engine(outcome) => "engine" {
         outcome: CallerRerunOutcome = outcome.clone(),
-    } => CallerRerunAnswer::Horsies(outcome),
+    } => CallerRerunAnswer::Engine(outcome),
     CallerRerunAnswer::Queued { lineage, call } => "queued" {
         lineage: RerunLineage = *lineage,
         call: DeferredCallRecord = call.clone(),

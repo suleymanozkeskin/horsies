@@ -4,7 +4,7 @@
 // pays on every later start (the ledger counts the starts). Each body writes the text of its origin into the ledger
 // effect `origin`, so the scenario reads how the relay made the run.
 //
-// The worker reads the app database URL from `HORSIES_APP_DATABASE_URL`; its relay of the `payouts` app database polls
+// The worker reads the app database URL from `PERENNIAL_APP_DATABASE_URL`; its relay of the `payouts` app database polls
 // every 200 ms.
 
 import {
@@ -20,7 +20,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -35,7 +35,7 @@ import {
 import { originText } from "./digest.ts";
 
 export const PAYOUTS_DATABASE = "payouts";
-export const APP_DATABASE_URL_VARIABLE = "HORSIES_APP_DATABASE_URL";
+export const APP_DATABASE_URL_VARIABLE = "PERENNIAL_APP_DATABASE_URL";
 export const POLL_EVERY = Duration.milliseconds(200);
 /** The poll interval of the relay of the `payouts` app database. */
 
@@ -120,7 +120,7 @@ export function workerName(_mode: Mode): string {
   return "txn03-poll";
 }
 
-/** The `payouts` app database when its URL is in `HORSIES_APP_DATABASE_URL`. */
+/** The `payouts` app database when its URL is in `PERENNIAL_APP_DATABASE_URL`. */
 export function appDatabasesOfEnv(): readonly AppDatabase[] {
   const url = process.env[APP_DATABASE_URL_VARIABLE];
 

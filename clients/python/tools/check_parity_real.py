@@ -3,7 +3,7 @@
 Usage: python tools/check_parity_real.py [spec directory] [--verbose]
 With no directory argument, reads `spec/` at the repository root.
 The checker of `spec/tools/check_parity.py` reads `*.pyi` files with `ast`; this wrapper copies the `*.py` files of
-`clients/python/horsies` to a scratch folder as `*.pyi` and points the checker at it. Exit codes are the checker's own: 0 no difference, 1 differences.
+`clients/python/perennial` to a scratch folder as `*.pyi` and points the checker at it. Exit codes are the checker's own: 0 no difference, 1 differences.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PACKAGE = Path(__file__).resolve().parent.parent / 'horsies'
+PACKAGE = Path(__file__).resolve().parent.parent / 'perennial'
 
 
 def _is_overload(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -89,7 +89,7 @@ def main(argv: list[str]) -> int:
     module = importlib.util.module_from_spec(spec)
     sys.modules['check_parity'] = module
     spec.loader.exec_module(module)
-    with tempfile.TemporaryDirectory(prefix='horsies-parity-') as scratch:
+    with tempfile.TemporaryDirectory(prefix='perennial-parity-') as scratch:
         for source in sorted(PACKAGE.glob('*.py')):
             (Path(scratch) / (source.stem + '.pyi')).write_text(stub_form(source.read_text()))
         setattr(module, 'PYTHON_PACKAGE', Path(scratch))

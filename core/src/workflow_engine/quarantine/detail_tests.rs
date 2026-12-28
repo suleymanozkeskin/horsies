@@ -350,7 +350,7 @@ fn reason_17_stores_its_statement_sqlstate_and_server_text_and_its_event_holds_t
     assert_three_forms(
         &sample_detail(QuarantineReason::DatabaseStatementRefused),
         b"23514",
-        "the database refused the statement `durable_insert_step` of horsies with 23514: new row \
+        "the database refused the statement `durable_insert_step` of Perennial with 23514: new row \
          violates a check constraint",
     );
     let not_a_code =

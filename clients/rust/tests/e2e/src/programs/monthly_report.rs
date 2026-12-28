@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, MatchKeyRequired, NoError, NodeValue, Signal, Task, TaskCall,
     TaskRunRef, TaskSpec, Worker, values_of,
@@ -131,7 +131,7 @@ macro_rules! async_program {
 
             pub struct MonthlyReportThree;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for MonthlyReportThree {
                 const NAME: &'static str = GRAPH_NAME;
                 const VERSION: u16 = 1;
@@ -181,7 +181,7 @@ macro_rules! async_program {
 
             pub struct MonthlyReportFour;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for MonthlyReportFour {
                 const NAME: &'static str = GRAPH_NAME;
                 const VERSION: u16 = 1;
@@ -231,7 +231,7 @@ macro_rules! async_program {
 
             pub struct MonthlyReportIntInput;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for MonthlyReportIntInput {
                 const NAME: &'static str = GRAPH_NAME;
                 const VERSION: u16 = 1;
@@ -353,26 +353,26 @@ pub type SectionTaskRef = TaskRunRef<SectionIn, SectionDone, NoError>;
 pub type AssembleTaskRef = TaskRunRef<AssembleIn, Report, NoError>;
 pub type PingTaskRef = TaskRunRef<Ping, Pong, NoError>;
 
-pub fn monthly_report_ref(id: horsies::WorkflowRunId) -> MonthlyReportRef {
+pub fn monthly_report_ref(id: perennial::WorkflowRunId) -> MonthlyReportRef {
     isolated::MonthlyReportThree::ref_of(id)
 }
 
-pub fn monthly_report_definition() -> horsies::DefinitionRef<MonthlyReportRef> {
+pub fn monthly_report_definition() -> perennial::DefinitionRef<MonthlyReportRef> {
     isolated::MonthlyReportThree::definition()
 }
 
-pub fn section_definition() -> horsies::DefinitionRef<SectionTaskRef> {
+pub fn section_definition() -> perennial::DefinitionRef<SectionTaskRef> {
     isolated::Section::definition()
 }
 
-pub fn assemble_definition() -> horsies::DefinitionRef<AssembleTaskRef> {
+pub fn assemble_definition() -> perennial::DefinitionRef<AssembleTaskRef> {
     isolated::Assemble::definition()
 }
 
-pub fn ping_definition() -> horsies::DefinitionRef<PingTaskRef> {
+pub fn ping_definition() -> perennial::DefinitionRef<PingTaskRef> {
     isolated::PingTask::definition()
 }
 
-pub fn ping_ref(id: horsies::TaskRunId) -> PingTaskRef {
+pub fn ping_ref(id: perennial::TaskRunId) -> PingTaskRef {
     isolated::PingTask::ref_of(id)
 }

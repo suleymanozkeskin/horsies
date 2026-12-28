@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Config, Database, Definitions, InvalidConfig, Scheduler, SharedAsyncProcesses,
     SharedProcessSpec, Worker, WorkerStopped, sets::ServeReason,
 };
@@ -11,7 +11,7 @@ pub fn definitions() -> Definitions {
     Definitions::new().task::<BuildSalesReport>()
 }
 
-/// Builds a worker + scheduler client. Two or more identical processes can run at once; horsies fires each fire
+/// Builds a worker + scheduler client. Two or more identical processes can run at once; Perennial fires each fire
 /// time once, so only one report starts per day.
 pub fn create_scheduler_worker_client(
     database_url: &str,

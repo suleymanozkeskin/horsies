@@ -5,8 +5,8 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
-    Client, CommandOutcome, HorsiesError, Reason, ReasonCode, RunDeadline, RunningSteps,
+use perennial::{
+    Client, CommandOutcome, PerennialError, Reason, ReasonCode, RunDeadline, RunningSteps,
     StateChangeCause, StepFacts, StepKind, TaskRunRef, WaitAnswer, WaitError, WorkflowRunEvent,
     WorkflowRunStateCode,
 };
@@ -78,10 +78,10 @@ pub async fn stop_run_while_thread_body_runs<W>(
     thread_effect: &str,
 ) -> (DateTime<Utc>, Waited<W>)
 where
-    W: horsies::WorkflowRef,
+    W: perennial::WorkflowRef,
     W::Output: Serialize,
     W::StateCode: Debug,
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
     W::CancelHow: Clone + From<RunningSteps>,
 {
@@ -133,9 +133,9 @@ pub async fn check_thread_step_ended_between<W, In, T, E>(
     key: &str,
     ending_at: DateTime<Utc>,
 ) where
-    W: horsies::WorkflowRef,
-    TaskRunRef<In, T, E>: horsies::RunRef,
-    <TaskRunRef<In, T, E> as horsies::RunRef>::EndReason: Reason,
+    W: perennial::WorkflowRef,
+    TaskRunRef<In, T, E>: perennial::RunRef,
+    <TaskRunRef<In, T, E> as perennial::RunRef>::EndReason: Reason,
 {
     let events = invariants::history(app, root).await;
     let ended_at = mix::end_event_time(&events);
@@ -163,12 +163,12 @@ pub async fn check_thread_step_ended_between<W, In, T, E>(
 }
 
 /// The task run of the step or node `address` of `root`, once the step made it.
-pub async fn wait_step_run_id<W: horsies::WorkflowRef>(
+pub async fn wait_step_run_id<W: perennial::WorkflowRef>(
     app: &Client,
     root: &W,
     address: StepAddress<'_>,
     what: &str,
-) -> horsies::RunId {
+) -> perennial::RunId {
     wait_until(
         async || invariants::step_run_id(app, root, address).await,
         STEP_BOUND,
@@ -178,7 +178,7 @@ pub async fn wait_step_run_id<W: horsies::WorkflowRef>(
 }
 
 /// Wait until `steps` holds an open step of `kind`.
-pub async fn wait_open_step<W: horsies::WorkflowRef>(
+pub async fn wait_open_step<W: perennial::WorkflowRef>(
     app: &Client,
     run: &W,
     kind: StepKind,
@@ -201,10 +201,10 @@ pub async fn wait_open_step<W: horsies::WorkflowRef>(
 /// The end of `run` read as a completed value, or a panic with the wait answer.
 pub async fn completed<W>(app: &Client, run: &W, bound: Duration) -> W::Output
 where
-    W: horsies::WorkflowRef,
+    W: perennial::WorkflowRef,
     W::Output: Serialize,
     W::StateCode: Debug,
-    W::Error: HorsiesError,
+    W::Error: PerennialError,
     W::EndReason: Reason,
 {
     match app.wait(run, bound).await {
@@ -221,7 +221,7 @@ where
 /// Re-checks the reason code of a wait error against `code`.
 pub fn has_reason_code<R>(waited: &Waited<R>, code: ReasonCode) -> bool
 where
-    R: horsies::RunRef,
+    R: perennial::RunRef,
     R::EndReason: Reason,
 {
     match waited {
@@ -232,8 +232,8 @@ where
 
 /// The wake-up ends of a run as `(ended_at, steps_recorded, ended_how)`.
 pub fn wake_up_ends(
-    events: &[horsies::HistoryRow],
-) -> Vec<(DateTime<Utc>, u32, horsies::WakeUpEndCode)> {
+    events: &[perennial::HistoryRow],
+) -> Vec<(DateTime<Utc>, u32, perennial::WakeUpEndCode)> {
     events
         .iter()
         .filter_map(|row| match &row.event {

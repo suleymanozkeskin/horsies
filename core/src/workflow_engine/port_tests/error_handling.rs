@@ -399,7 +399,7 @@ async fn step_retries_park_when_workflow_paused_and_succeed_after_resume() {
         WorkflowRunState::Paused
     );
 
-    // Attempt 1 fails with retry -> `horsies_end_task_run_batch` MUST park attempt 2 (`state = 4`)!
+    // Attempt 1 fails with retry -> `perennial_end_task_run_batch` MUST park attempt 2 (`state = 4`)!
     h.finish_running_attempt(
         &running,
         TaskHandlerOutcome::fail_retry("TEMP_ERR", "try again", Duration::ZERO),
@@ -550,7 +550,7 @@ mod text_builder {
         let client = crate::test_support::connect(h.db.url()).await;
         let steps: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -559,7 +559,7 @@ mod text_builder {
         assert_eq!(steps, 0, "a refused build writes no step");
         let stored: Vec<u8> = client
             .query_one(
-                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT quarantine_detail FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await

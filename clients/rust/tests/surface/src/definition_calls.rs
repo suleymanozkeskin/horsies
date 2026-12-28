@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     AnyHeldCall, BlockingDatabaseStepTask, BlockingDurableFunction, BlockingTask, Cap, ChangeToken,
     CheckPassed, DatabaseStepTask, Definitions, DurableFunction, DurableRunRef, EndRequest,
-    FeedPosition, Graph, GraphRunRef, HorsiesError, InvalidCall, InvalidConfig, LostCall, Once,
-    PageCursor, ProblemLocation, QuarantineId, ReasonCode, RefFact, Retention, RetryCondition,
+    FeedPosition, Graph, GraphRunRef, InvalidCall, InvalidConfig, LostCall, Once, PageCursor,
+    PerennialError, ProblemLocation, QuarantineId, ReasonCode, RefFact, Retention, RetryCondition,
     RunDeadline, RunId, RunRef, SUPPORTED_EXECUTION_KINDS, Schedule, SchedulePattern, ScheduleSet,
     StartBy, Task, TaskRunId, TaskRunRef, TraceLink, Weekday, WorkerId, WorkflowRunId, check,
     sets::{FireTimesInvalid, ParseHeldCallInvalid, ParseInvalid},

@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const PACKAGE_DIR = fileURLToPath(new URL("../../../horsies/", import.meta.url));
+const PACKAGE_DIR = fileURLToPath(new URL("../../../perennial/", import.meta.url));
 const SOURCE_DIR = join(PACKAGE_DIR, "src");
 const BIN_SOURCE = join(SOURCE_DIR, "tools", "bin.ts");
 
@@ -45,11 +45,11 @@ function binModules(): readonly string[] {
 }
 
 describe("the bin of the package", () => {
-  test("the manifest names the bin horsies at the emitted file of src/tools/bin.ts", () => {
+  test("the manifest names the bin perennial at the emitted file of src/tools/bin.ts", () => {
     // SAFETY: the committed package.json is a JSON object.
     const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as { readonly bin?: Readonly<Record<string, string>> };
 
-    assert.deepEqual(manifest.bin, { horsies: "./dist/tools/bin.js" });
+    assert.deepEqual(manifest.bin, { perennial: "./dist/tools/bin.js" });
     assert.ok(readFileSync(BIN_SOURCE, "utf8").startsWith("#!/usr/bin/env node\n"));
   });
 
@@ -68,27 +68,27 @@ describe("the bin of the package", () => {
       const help = spawnSync(runtime, [BIN_SOURCE, "--help"], { encoding: "utf8", timeout: 30_000 });
 
       assert.equal(help.status, 0, help.stderr);
-      assert.match(help.stderr, /horsies get-docs/u);
+      assert.match(help.stderr, /perennial get-docs/u);
 
       const version = spawnSync(runtime, [BIN_SOURCE, "--version"], { encoding: "utf8", timeout: 30_000 });
       // SAFETY: the committed package.json is a JSON object with a version.
       const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as { readonly version: string };
 
       assert.equal(version.status, 0, version.stderr);
-      assert.equal(version.stdout.trim(), `horsies ${manifest.version}`);
+      assert.equal(version.stdout.trim(), `perennial ${manifest.version}`);
 
-      const target = mkdtempSync(join(tmpdir(), "horsies-bin-skills-"));
+      const target = mkdtempSync(join(tmpdir(), "perennial-bin-skills-"));
 
       try {
         const installed = spawnSync(runtime, [BIN_SOURCE, "skills", "install", "--target", target], { encoding: "utf8", timeout: 30_000 });
 
         assert.equal(installed.status, 0, installed.stderr);
-        assert.equal(installed.stdout.trim(), `installed 5 files to ${join(target, "horsies")}`);
-        assert.deepEqual(readdirSync(join(target, "horsies")).toSorted(), ["SKILL.md", "configs.md", "monitoring.md", "tasks.md", "workflows.md"]);
+        assert.equal(installed.stdout.trim(), `installed 5 files to ${join(target, "perennial")}`);
+        assert.deepEqual(readdirSync(join(target, "perennial")).toSorted(), ["SKILL.md", "configs.md", "monitoring.md", "tasks.md", "workflows.md"]);
 
         const again = spawnSync(runtime, [BIN_SOURCE, "skills", "install", "--target", target], { encoding: "utf8", timeout: 30_000 });
 
-        assert.equal(again.stdout.trim(), `${join(target, "horsies")} is already current`);
+        assert.equal(again.stdout.trim(), `${join(target, "perennial")} is already current`);
       } finally {
         rmSync(target, { recursive: true, force: true });
       }

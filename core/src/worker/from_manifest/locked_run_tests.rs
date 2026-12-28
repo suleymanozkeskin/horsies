@@ -68,7 +68,7 @@ async fn hold_the_run(database: &TestDatabase, run: Uuid) -> tokio_postgres::Cli
     holder.batch_execute("BEGIN").await.expect("begin");
     let _locked = holder
         .execute(
-            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
             &[&LOCK_NS_WORKFLOW_RUN, &run],
         )
         .await

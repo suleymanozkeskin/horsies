@@ -1,8 +1,8 @@
 {
-  "name": "horsies-examples",
+  "name": "perennial-examples",
   "private": true,
   "type": "module",
   "dependencies": {
-    "horsies": "workspace:*"
+    "perennial-engine": "workspace:*"
   }
 }

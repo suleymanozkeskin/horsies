@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::{Attempt, AttemptStop, Execution, NoError, Retention, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, NoError, Retention, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::instance::DEFAULT_QUEUE;
@@ -13,7 +13,7 @@ pub struct ScheduledArgsInput {
 }
 
 pub struct ScheduledSimple;
-#[horsies::task]
+#[perennial::task]
 impl Task for ScheduledSimple {
     const NAME: &'static str = "e2e_scheduled_simple";
     type Input = ();
@@ -31,7 +31,7 @@ impl Task for ScheduledSimple {
 }
 
 pub struct ScheduledWithArgs;
-#[horsies::task]
+#[perennial::task]
 impl Task for ScheduledWithArgs {
     const NAME: &'static str = "e2e_scheduled_with_args";
     type Input = ScheduledArgsInput;
@@ -52,7 +52,7 @@ impl Task for ScheduledWithArgs {
 }
 
 pub struct CatchUpTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for CatchUpTask {
     const NAME: &'static str = "e2e_catch_up_task";
     type Input = ();
@@ -70,7 +70,7 @@ impl Task for CatchUpTask {
 }
 
 pub struct CronTask;
-#[horsies::task]
+#[perennial::task]
 impl Task for CronTask {
     const NAME: &'static str = "e2e_cron_task";
     type Input = ();

@@ -1,8 +1,8 @@
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     ChangeToken,
     Completed,
     Err,
@@ -51,7 +51,7 @@ from .tasks import (
 MAX_SEND_CALLS = 2
 
 
-async def submit_document_ocr(app: AsyncHorsies, doc: ScanDocumentInput) -> str | OcrPollRefused:
+async def submit_document_ocr(app: AsyncPerennial, doc: ScanDocumentInput) -> str | OcrPollRefused:
     key = Once(f"ocr:{doc.document_id}", keep=timedelta(days=7))
     for _ in range(MAX_SEND_CALLS):
         match await app.send_keyed(ocr_scanned_document, doc, key=key):
@@ -72,7 +72,7 @@ async def submit_document_ocr(app: AsyncHorsies, doc: ScanDocumentInput) -> str 
 
 
 async def read_pages_since(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     *,
     after: OutputPosition | None,
@@ -109,7 +109,7 @@ async def read_pages_since(
 
 
 async def follow_ocr_progress(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     *,
     after_token_text: str | None,
@@ -144,7 +144,7 @@ async def follow_ocr_progress(
 
 
 async def wait_for_ocr_completion(
-    app: AsyncHorsies,
+    app: AsyncPerennial,
     run_id_text: str,
     *,
     max_wait: timedelta,

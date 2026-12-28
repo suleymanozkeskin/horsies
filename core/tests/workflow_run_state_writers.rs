@@ -4,7 +4,7 @@
 //!
 //! 1. raise `state_change_seq` (`state_change_seq = state_change_seq + 1` in the
 //!    same statement), and
-//! 2. owe the notice `run_change` (`horsies_owe_run_change(run_id)`, or a Rust
+//! 2. owe the notice `run_change` (`perennial_owe_run_change(run_id)`, or a Rust
 //!    call that runs it) in the same function.
 //!
 //! The scan covers the baseline functions in `core/baseline/*.sql` (one unit per
@@ -28,7 +28,7 @@ use crate::production_sources::{attribute_at, item_end, production_sources, Prod
 /// The source file of the one writer that composes its statement from parts.
 const COMPOSED_WRITER_FILE: &str = "workflow_engine/lifecycle/transitions.rs";
 
-/// Names that run `horsies_owe_run_change` for a Rust caller.
+/// Names that run `perennial_owe_run_change` for a Rust caller.
 const OWE_RUN_CHANGE_NAMES: [&str; 4] = [
     "OWE_RUN_CHANGE",
     "OWE_DURABLE_RUN_CHANGE",
@@ -67,7 +67,7 @@ fn compact_sql(sql: &str) -> String {
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
         .to_ascii_uppercase()
-        .replace("HORSIES.HORSIES_", "HORSIES_")
+        .replace("PERENNIAL.PERENNIAL_", "PERENNIAL_")
 }
 
 /// Whether the compact statement sets the state of a workflow run.
@@ -76,10 +76,10 @@ fn compact_sql(sql: &str) -> String {
 /// `retention_class_id`); the step leaves are keyed by `workflow_run_id`.
 /// Baseline statements name the run leaf `%I` or the table itself.
 fn sets_run_state(compact: &str) -> bool {
-    let table_update = compact.contains("UPDATEHORSIES_WORKFLOW_RUNSSETSTATE=")
+    let table_update = compact.contains("UPDATEPERENNIAL_WORKFLOW_RUNSSETSTATE=")
         || compact.contains("UPDATE%ISETSTATE=");
     let leaf_update = compact.contains("SETSTATE=")
-        && compact.contains("UPDATEHORSIES.{")
+        && compact.contains("UPDATEPERENNIAL.{")
         && compact.contains("WHEREID=$1ANDRETENTION_CLASS_ID=$2");
     table_update || leaf_update
 }
@@ -169,7 +169,7 @@ fn judge_baseline(files: &[(String, String)]) -> Findings {
     };
     for (file, text) in files {
         for (name, function) in sql_functions(text) {
-            let owes = compact_sql(&function).contains("HORSIES_OWE_RUN_CHANGE(");
+            let owes = compact_sql(&function).contains("PERENNIAL_OWE_RUN_CHANGE(");
             for statement in function.split(';') {
                 let compact = compact_sql(statement);
                 if !sets_run_state(&compact) {
@@ -214,7 +214,7 @@ fn judge_rust(units: &[(String, Unit)]) -> Findings {
             || unit
                 .literals
                 .iter()
-                .any(|lit| compact_sql(lit).contains("HORSIES_OWE_RUN_CHANGE("));
+                .any(|lit| compact_sql(lit).contains("PERENNIAL_OWE_RUN_CHANGE("));
         if file == COMPOSED_WRITER_FILE {
             composed_raises |= raises;
             composed_owes |= owes;
@@ -299,11 +299,11 @@ fn every_statement_that_sets_the_state_of_a_workflow_run_raises_the_counter_and_
 
 #[test]
 fn a_baseline_writer_with_no_raise_or_no_notice_is_found() {
-    let writer = "CREATE FUNCTION horsies_demo(p uuid) RETURNS void AS $$\n\
+    let writer = "CREATE FUNCTION perennial_demo(p uuid) RETURNS void AS $$\n\
         BEGIN EXECUTE format('UPDATE %I SET state = 4::smallint WHERE id = $1', v_run_leaf);\n\
         END; $$;";
     let found = judge_baseline(&[("demo.sql".to_owned(), writer.to_owned())]);
-    assert_eq!(found.writers, vec!["demo.sql::horsies_demo"]);
+    assert_eq!(found.writers, vec!["demo.sql::perennial_demo"]);
     assert_eq!(found.violations.len(), 2, "{:?}", found.violations);
     let raising = writer.replace(
         "state = 4::smallint",
@@ -316,7 +316,7 @@ fn a_baseline_writer_with_no_raise_or_no_notice_is_found() {
             "state = 4::smallint",
             "state = 4::smallint, state_change_seq = state_change_seq + 1",
         )
-        .replace("END;", "PERFORM horsies_owe_run_change(p); END;");
+        .replace("END;", "PERFORM perennial_owe_run_change(p); END;");
     let found = judge_baseline(&[("demo.sql".to_owned(), whole)]);
     assert!(found.violations.is_empty(), "{:?}", found.violations);
 }
@@ -324,12 +324,12 @@ fn a_baseline_writer_with_no_raise_or_no_notice_is_found() {
 #[test]
 fn a_rust_writer_with_no_raise_or_no_notice_is_found() {
     let source = r#"
-        async fn bare() { let _ = "UPDATE horsies.{run_leaf} SET state = 2::smallint WHERE id = $1 AND retention_class_id = $2"; }
+        async fn bare() { let _ = "UPDATE perennial.{run_leaf} SET state = 2::smallint WHERE id = $1 AND retention_class_id = $2"; }
         async fn whole() {
-            let _ = "UPDATE horsies.{run_leaf} SET state = 2::smallint, state_change_seq = state_change_seq + 1 WHERE id = $1 AND retention_class_id = $2";
+            let _ = "UPDATE perennial.{run_leaf} SET state = 2::smallint, state_change_seq = state_change_seq + 1 WHERE id = $1 AND retention_class_id = $2";
             owe_run_change_in().await;
         }
-        async fn on_steps() { let _ = "UPDATE horsies.{steps_leaf} SET state = 4 WHERE workflow_run_id = $1"; }
+        async fn on_steps() { let _ = "UPDATE perennial.{steps_leaf} SET state = 4 WHERE workflow_run_id = $1"; }
     "#;
     let mut outside = Unit::new("demo::(outside functions)".to_owned());
     let mut units = Vec::new();

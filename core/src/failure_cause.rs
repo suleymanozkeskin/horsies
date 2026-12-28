@@ -1,7 +1,7 @@
 //! The cause of a failed core operation, as a client names it to its user.
 //!
 //! A client turns the failure of a core operation into its own error value
-//! (Python: the exception classes of `horsies._core`). [`FailureCause`] is
+//! (Python: the exception classes of `perennial._core`). [`FailureCause`] is
 //! the closed set of causes:
 //! - [`FailureCause::Server`]: the server answered a statement, or the start
 //!   of a connection, with an error. It carries the SQLSTATE and the

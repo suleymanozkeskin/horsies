@@ -6,7 +6,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import timedelta
 
-import horsies
+import perennial
 import pytest
 from tests.e2e.generated import case_runner, driver
 from tests.e2e.generated.bounds import GEN_VERSION
@@ -136,7 +136,7 @@ async def test_two_cases_use_one_database_and_the_second_finds_nothing_of_the_fi
 
 @pytest.mark.asyncio
 async def test_a_case_that_raised_gives_its_database_up(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def drive_that_raises(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> driver.DriveResult:
+    async def drive_that_raises(case: Case, pal: Palette, runtime: perennial.TestRuntime) -> driver.DriveResult:
         raise RuntimeError('planted')
 
     created = CASE_DATABASE.created
@@ -154,20 +154,20 @@ async def _clock_moves_of(case: Case, monkeypatch: pytest.MonkeyPatch) -> tuple[
     """The advances of the test clock and the engine steps that a run of `case` really makes, and its observation."""
     advances: list[timedelta] = []
     stepped = 0
-    advance, run_next = horsies.TestClock.advance, horsies.TestRuntime.run_next
+    advance, run_next = perennial.TestClock.advance, perennial.TestRuntime.run_next
 
-    async def counted_advance(clock: horsies.TestClock, by: timedelta) -> object:
+    async def counted_advance(clock: perennial.TestClock, by: timedelta) -> object:
         advances.append(by)
         return await advance(clock, by)
 
-    async def counted_step(runtime: horsies.TestRuntime) -> object:
+    async def counted_step(runtime: perennial.TestRuntime) -> object:
         nonlocal stepped
         stepped += 1
         return await run_next(runtime)
 
     with monkeypatch.context() as counted:
-        counted.setattr(horsies.TestClock, 'advance', counted_advance)
-        counted.setattr(horsies.TestRuntime, 'run_next', counted_step)
+        counted.setattr(perennial.TestClock, 'advance', counted_advance)
+        counted.setattr(perennial.TestRuntime, 'run_next', counted_step)
         observed = await _observed(case)
     return advances, stepped, observed
 
@@ -246,18 +246,18 @@ async def test_a_signal_whose_send_is_slow_still_arrives_before_a_wait_that_ends
     the driver sends the event before the window starts; a send after the jump to the start would find the wait over and give
     `buffered`."""
     slow_send = timedelta(minutes=1)
-    runtimes: list[horsies.TestRuntime] = []
+    runtimes: list[perennial.TestRuntime] = []
     drive, send_event = driver.drive, driver.send_event
 
-    async def drive_and_keep_the_runtime(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> driver.DriveResult:
+    async def drive_and_keep_the_runtime(case: Case, pal: Palette, runtime: perennial.TestRuntime) -> driver.DriveResult:
         runtimes.append(runtime)
         return await drive(case, pal, runtime)
 
     async def send_event_slowly(
-        app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
+        app: perennial.AsyncPerennial, pal: Palette, index: int, event: Event
     ) -> driver.EventReport | EngineFailure:
         advanced = await runtimes[-1].clock.advance(slow_send)
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
         return await send_event(app, pal, index, event)
 
     monkeypatch.setattr(case_runner, 'drive', drive_and_keep_the_runtime)

@@ -4,15 +4,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { STORED_VALUE_MAXIMUM } from "../../horsies/src/_catalog/defaults.ts";
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import { writeJsonTextInPieces } from "../../horsies/src/engine/json_text.ts";
-import type { WireValue } from "../../horsies/src/engine/json_text.ts";
-import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
-import { defineError } from "../../horsies/src/index.ts";
-import { err, ok } from "../../horsies/src/engine/results.ts";
-import { encodeSchemaBytes, h } from "../../horsies/src/engine/schema.ts";
+import { STORED_VALUE_MAXIMUM } from "../../perennial/src/_catalog/defaults.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
+import { writeJsonTextInPieces } from "../../perennial/src/engine/json_text.ts";
+import type { WireValue } from "../../perennial/src/engine/json_text.ts";
+import { WalkWork, atOnce } from "../../perennial/src/engine/pieces.ts";
+import { defineError } from "../../perennial/src/index.ts";
+import { err, ok } from "../../perennial/src/engine/results.ts";
+import { encodeSchemaBytes, h } from "../../perennial/src/engine/schema.ts";
 
 /** `count` references to one text: the value is small in memory, and its JSON text is `count` times the text. */
 function repeated(text: string, count: number): string[] {

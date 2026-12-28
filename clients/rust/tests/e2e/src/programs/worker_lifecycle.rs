@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, IsolatedProcesses, NoError, Retry, RunStop, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, StepError, Task, TaskRunRef, TaskSpec, Worker,
@@ -56,7 +56,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Hold;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Hold {
                 const NAME: &'static str = "wrk02_hold";
                 type Input = RunIn;
@@ -84,7 +84,7 @@ macro_rules! async_program {
             }
 
             pub struct Step;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Step {
                 const NAME: &'static str = "wrk02_step";
                 type Input = RunIn;
@@ -102,7 +102,7 @@ macro_rules! async_program {
             }
 
             pub struct Run;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Run {
                 const NAME: &'static str = "wrk02_run";
                 const VERSION: u16 = 1;
@@ -190,14 +190,14 @@ pub type RunRef = DurableRunRef<RunIn, Done, NoError>;
 pub type HoldRef = TaskRunRef<RunIn, Done, NoError>;
 pub type StepRef = TaskRunRef<RunIn, Done, NoError>;
 
-pub fn run_ref(id: horsies::WorkflowRunId) -> RunRef {
+pub fn run_ref(id: perennial::WorkflowRunId) -> RunRef {
     isolated::Run::ref_of(id)
 }
 
-pub fn hold_ref(id: horsies::TaskRunId) -> HoldRef {
+pub fn hold_ref(id: perennial::TaskRunId) -> HoldRef {
     isolated::Hold::ref_of(id)
 }
 
-pub fn step_ref(id: horsies::TaskRunId) -> StepRef {
+pub fn step_ref(id: perennial::TaskRunId) -> StepRef {
     isolated::Step::ref_of(id)
 }

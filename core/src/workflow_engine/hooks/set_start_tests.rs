@@ -155,8 +155,8 @@ async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_
     let row = client
         .query_one(
             "SELECT t.due_at < t.deadline, q.due_at > t.deadline \
-             FROM horsies.horsies_task_runs t \
-             JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
+             FROM perennial.perennial_task_runs t \
+             JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
              WHERE t.workflow_run_id = $1 AND t.origin = 5",
             &[&second],
         )

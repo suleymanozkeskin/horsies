@@ -1,6 +1,6 @@
 # Acme Clothing showcase
 
-A runnable clothing shop on the Rust client of horsies. Orders, payments,
+A runnable clothing shop on the Rust client of Perennial. Orders, payments,
 stock, and returns are rows in a PostgreSQL database. The program has typed
 tasks with one error enum, graphs with a child graph, durable functions that
 wait for a person, queues, schedules, and failures that come from the data.

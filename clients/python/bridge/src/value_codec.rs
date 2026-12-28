@@ -1,8 +1,8 @@
 //! `PyValueCodec`: adapts a synchronous Python `ValueCodec` object to
-//! `horsies_core::values::ValueCodec`.
+//! `perennial_core::values::ValueCodec`.
 //!
 //! Runs synchronously via `Python::try_attach` inside
-//! `horsies_core::host::with_host_callback_mark` so that any client call made
+//! `perennial_core::host::with_host_callback_mark` so that any client call made
 //! inside a codec callback raises `ClientCallInsideHostCallback`. A Python
 //! exception unwinds from the codec boundary with the name of its type
 //! (`CodecRaised`), which core catches as `ValueCodecError::CodecPanicked` and
@@ -20,12 +20,12 @@
 
 use std::sync::Arc;
 
-use horsies_core::host::with_host_callback_mark;
-use horsies_core::values::{CodecContext, CodecRaised, ValueCodec};
+use perennial_core::host::with_host_callback_mark;
+use perennial_core::values::{CodecContext, CodecRaised, ValueCodec};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
-/// Python `ValueCodec` wrapper implementing `horsies_core::values::ValueCodec`.
+/// Python `ValueCodec` wrapper implementing `perennial_core::values::ValueCodec`.
 pub struct PyValueCodec {
     codec: Py<PyAny>,
 }
@@ -96,7 +96,7 @@ fn is_value_erased(value: &Bound<'_, PyAny>) -> bool {
     let Ok(module_str) = module_attr.extract::<String>() else {
         return false;
     };
-    module_str.starts_with("horsies")
+    module_str.starts_with("perennial")
 }
 
 fn build_context_dict<'py>(py: Python<'py>, ctx: &CodecContext) -> PyResult<Bound<'py, PyDict>> {

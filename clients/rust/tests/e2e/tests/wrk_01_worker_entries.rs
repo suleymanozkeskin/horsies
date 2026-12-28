@@ -8,27 +8,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome, StartOutcome, StepError,
     StepKind, WaitError, WorkerEntry, WorkerStateCode, sets::GraphRunEndReason,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, wait_for_end, wait_for_open_step,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, BodyKey, EffectSet, StepAddress, body_key, completed_text, failed_text, task_id,
 };
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::worker_batch::{
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::worker_batch::{
     self as program, APPROVED, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef,
     ISOLATED_PROCESSES, Order, OrderError, Packed, SEATS_PER_SHARED_PROCESS, Shipment,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::{direct_child_pids, install_process_table, process_facts};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::{direct_child_pids, install_process_table, process_facts};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const APPROVER: &str = "ops";

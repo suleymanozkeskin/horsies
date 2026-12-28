@@ -36,7 +36,7 @@ use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Int};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect};
 use crate::workflow_engine::hooks::end_cause::FailCommandIssuer;
 use crate::workflow_engine::signals::ReplyNotComingCause;
 
@@ -386,7 +386,7 @@ pub fn unsigned(value: u32) -> UnsignedCount {
 fn narrow<Narrow: TryFrom<i64>>(value: i64) -> Narrow {
     match Narrow::try_from(value) {
         Ok(narrow) => narrow,
-        Err(_) => HorsiesDefect {
+        Err(_) => PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::Dispatch),
             cause: DefectCause::ContractBroken {
                 what: ContractDefect::RelayedReplyUnreadable,

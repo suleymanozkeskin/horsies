@@ -2,10 +2,10 @@
 //! the caller's transaction.
 //!
 //! - `StartWorkflowInCaller`, `StartWorkflowBatchInCaller`: unkeyed on the
-//!   horsies database, a start writes its run inline; keyed it is held (one
-//!   `horsies_caller_commands` row), because a key row is one that other
+//!   Perennial database, a start writes its run inline; keyed it is held (one
+//!   `perennial_caller_commands` row), because a key row is one that other
 //!   writers wait for; on an app database it is deferred (one outbox row).
-//! - `RerunWorkflowRunInCaller`: unkeyed on the horsies database it writes the
+//! - `RerunWorkflowRunInCaller`: unkeyed on the Perennial database it writes the
 //!   new run inline; keyed it is held; on an app database it is deferred.
 //!
 //! The inline form is `crate::workflow_engine::start_statement::inline`. The

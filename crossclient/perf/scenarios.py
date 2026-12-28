@@ -48,7 +48,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.sql.elements import TextClause
 
-from horsies import Attempt, Execution, Ok, Retention, TaskResult, task
+from perennial import Attempt, Execution, Ok, Retention, TaskResult, task
 
 from crossclient.perf.public_calls import (
     INPUT_TEXT_BYTES,
@@ -111,14 +111,14 @@ _BALLAST_LOOKUP_SQL = text("""
         t.retention_class_id,
         t.registered_by,
         r.route_id
-    FROM horsies.horsies_task_names t
-    JOIN horsies.horsies_claim_routes r ON r.queue_id = t.queue_id AND r.kind = 1
+    FROM perennial.perennial_task_names t
+    JOIN perennial.perennial_claim_routes r ON r.queue_id = t.queue_id AND r.kind = 1
     WHERE t.name = :task_name
     LIMIT 1
 """)
 
 _INSERT_BALLAST_RUNS_SQL = text("""
-    INSERT INTO horsies.horsies_task_runs (
+    INSERT INTO perennial.perennial_task_runs (
         id, request_digest, sent_at, due_at, task_name_id, route_id,
         options_id, priority, max_attempts, retention_class_id,
         origin, invocation, input
@@ -142,7 +142,7 @@ _INSERT_BALLAST_RUNS_SQL = text("""
 
 # Seat end code 19 = BodyEnded, outcome 1 = COMPLETED, ended_by 1 = worker.
 _INSERT_BALLAST_ENDS_SQL = text("""
-    INSERT INTO horsies.horsies_task_run_ends (
+    INSERT INTO perennial.perennial_task_run_ends (
         task_run_id, xact_id, ended_at, claimed_at, began_at,
         claim_generation, worker_id, task_name_id, final_attempt,
         claims, ended_how, outcome, ended_by, retention_class_id,
@@ -169,17 +169,17 @@ _INSERT_BALLAST_ENDS_SQL = text("""
 """)
 
 _DELETE_BALLAST_QUEUE_SQL = text("""
-    DELETE FROM horsies.horsies_attempt_queue
+    DELETE FROM perennial.perennial_attempt_queue
     WHERE task_run_id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
 """)
 
 _DELETE_BALLAST_ENDS_SQL = text("""
-    DELETE FROM horsies.horsies_task_run_ends
+    DELETE FROM perennial.perennial_task_run_ends
     WHERE task_run_id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
 """)
 
 _DELETE_BALLAST_RUNS_SQL = text("""
-    DELETE FROM horsies.horsies_task_runs
+    DELETE FROM perennial.perennial_task_runs
     WHERE id BETWEEN CAST(:lower AS uuid) AND CAST(:upper AS uuid)
 """)
 
@@ -463,7 +463,7 @@ def seed_terminal_ballast(
 
     A heap where every row is fresh is not the heap this runs against in
     production. Inserts ``count`` completed task run rows into
-    ``horsies.horsies_task_runs`` and ``horsies.horsies_task_run_ends`` using
+    ``perennial.perennial_task_runs`` and ``perennial.perennial_task_run_ends`` using
     the ids registered for ``BALLAST_TASK_NAME`` during ``--apply-schema``.
 
     Raises:
@@ -503,10 +503,10 @@ def delete_seeded(connection: Connection, rows: SeedRows) -> None:
 
 def analyze(connection: Connection) -> None:
     """Statistics must describe the seeded tables, not the empty ones."""
-    connection.execute(text('ANALYZE horsies.horsies_task_runs'))
-    connection.execute(text('ANALYZE horsies.horsies_task_run_ends'))
-    connection.execute(text('ANALYZE horsies.horsies_attempt_queue'))
-    connection.execute(text('ANALYZE horsies.horsies_workflow_runs'))
+    connection.execute(text('ANALYZE perennial.perennial_task_runs'))
+    connection.execute(text('ANALYZE perennial.perennial_task_run_ends'))
+    connection.execute(text('ANALYZE perennial.perennial_attempt_queue'))
+    connection.execute(text('ANALYZE perennial.perennial_workflow_runs'))
     connection.commit()
 
 
@@ -544,7 +544,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         name='claim-finish',
         description=(
             f'claim, run and finish of {DRAIN_TASK_COUNT} sent no-op tasks by '
-            f'one worker that `horsies worker` starts '
+            f'one worker that `perennial worker` starts '
             f'({DRAIN_ISOLATED_CHILDREN} isolated children, not recycled). '
             'One operation is one drain: the time from the start of the '
             'worker process until every task is COMPLETED or FAILED, read by '

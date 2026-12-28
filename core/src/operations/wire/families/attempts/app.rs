@@ -42,7 +42,7 @@ use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch
 use crate::operations::wire::operation::{AttemptAppOperation, WireOperation};
 use crate::operations::wire::run::{read_back, refusal_of_build};
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
     SubjectTarget,
 };
 
@@ -99,7 +99,7 @@ pub(crate) async fn run_app_here<O: AttemptAppOperation>(
 ) -> Result<O::Answer, Refusal> {
     let here = handle.here();
     let AttemptApp::OfClient(facts) = here.app else {
-        HorsiesDefect {
+        PerennialDefect {
             subject: DefectSubject::Component(CoreComponent::Dispatch),
             cause: DefectCause::ContractBroken {
                 what: ContractDefect::AttemptServesNoApp,

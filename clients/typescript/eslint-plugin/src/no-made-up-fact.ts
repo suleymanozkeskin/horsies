@@ -25,7 +25,7 @@
 import { AST_NODE_TYPES, ESLintUtils, type TSESLint, type TSESTree } from "@typescript-eslint/utils";
 
 /** The page that documents the rules of this package. */
-const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/horsies/tree/main/clients/typescript/eslint-plugin#no-made-up-fact";
+const RULE_DOCS_URL = "https://github.com/suleymanozkeskin/perennial/tree/main/clients/typescript/eslint-plugin#no-made-up-fact";
 
 /** The shortest reason that an allowed entry may give, in characters. A reason is a sentence, not a tag. */
 const MIN_REASON_LENGTH = 20;

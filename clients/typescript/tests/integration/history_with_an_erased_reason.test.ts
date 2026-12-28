@@ -8,7 +8,7 @@ import {
   Definitions,
   Duration,
   EndRequest,
-  Horsies,
+  Perennial,
   Queue,
   TestRuntime,
   defineDurableFunction,
@@ -17,7 +17,7 @@ import {
   ok,
   type ValueCodec,
   ignore,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 import { assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -60,7 +60,7 @@ describe("the history of a run whose value codec lost the key", () => {
     await withTempDatabase("erased_reason", async (url) => {
       const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
       const codec = new ForgetfulCodec();
-      const app = assertOk(Horsies.create(DEFINITIONS, { database: { url }, valueCodec: codec }));
+      const app = assertOk(Perennial.create(DEFINITIONS, { database: { url }, valueCodec: codec }));
 
       try {
         const { run } = assertKind(await app.start(waits, null), "STARTED");

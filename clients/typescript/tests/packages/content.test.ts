@@ -7,8 +7,8 @@ import {
   binFileProblems,
   entryPointSpecifiers,
   exportTargets,
-  horsiesFileProblems,
-  horsiesManifestProblems,
+  perennialFileProblems,
+  perennialManifestProblems,
   LINT_PACKAGE_NAME,
   lintFileProblems,
   lintManifestProblems,
@@ -46,14 +46,14 @@ describe("exportTargets", () => {
   });
 });
 
-const PACKED_SKILLS = SKILL_FILES.map((name) => `.agents/skills/horsies/${name}`);
+const PACKED_SKILLS = SKILL_FILES.map((name) => `.agents/skills/perennial/${name}`);
 const FOUND = { kind: "found", files: SKILL_FILES } as const;
 
 describe("entryPointSpecifiers", () => {
   test("names the import specifier of each entry point, and not package.json", () => {
     const exportsMap = { ...EXPORTS, "./rerun/pg": { types: "./dist/rerun/pg.d.ts", default: "./dist/rerun/pg.js" } };
 
-    assert.deepEqual(entryPointSpecifiers(exportsMap), ["horsies", "horsies/sets", "horsies/rerun/pg"]);
+    assert.deepEqual(entryPointSpecifiers(exportsMap), ["perennial-engine", "perennial-engine/sets", "perennial-engine/rerun/pg"]);
   });
 
   test("names none for a manifest with no exports map", () => {
@@ -61,24 +61,24 @@ describe("entryPointSpecifiers", () => {
   });
 });
 
-describe("horsiesFileProblems", () => {
+describe("perennialFileProblems", () => {
   const targets = exportTargets(EXPORTS);
 
   test("passes the packed files of the entry points and the five skill files", () => {
-    assert.deepEqual(horsiesFileProblems([...PACKED, ...PACKED_SKILLS], targets, FOUND), []);
+    assert.deepEqual(perennialFileProblems([...PACKED, ...PACKED_SKILLS], targets, FOUND), []);
   });
 
   test("a target of the exports map that is not packed", () => {
     const files = [...PACKED.filter((file) => file !== "dist/sets.d.ts"), ...PACKED_SKILLS];
 
-    assert.deepEqual(horsiesFileProblems(files, targets, FOUND), ["the manifest names dist/sets.d.ts, which is not packed"]);
+    assert.deepEqual(perennialFileProblems(files, targets, FOUND), ["the manifest names dist/sets.d.ts, which is not packed"]);
   });
 
   test("an addon file, a source file, the dev-only entry and build info", () => {
-    const files = [...PACKED, ...PACKED_SKILLS, "horsies.node", "src/index.ts", "dist/native/dev-addon.js", "tsconfig.tsbuildinfo"];
+    const files = [...PACKED, ...PACKED_SKILLS, "perennial.node", "src/index.ts", "dist/native/dev-addon.js", "tsconfig.tsbuildinfo"];
 
-    assert.deepEqual(horsiesFileProblems(files, targets, FOUND), [
-      "holds the addon file horsies.node",
+    assert.deepEqual(perennialFileProblems(files, targets, FOUND), [
+      "holds the addon file perennial.node",
       "holds the source file src/index.ts",
       "holds the dev-only entry dist/native/dev-addon.js",
       "holds the build info tsconfig.tsbuildinfo",
@@ -86,14 +86,14 @@ describe("horsiesFileProblems", () => {
   });
 
   test("a source with no skill folder fails, also when the tarball holds the skill files", () => {
-    assert.deepEqual(horsiesFileProblems([...PACKED, ...PACKED_SKILLS], targets, { kind: "missing" }), [
-      "the source has no skill folder .agents/skills/horsies",
+    assert.deepEqual(perennialFileProblems([...PACKED, ...PACKED_SKILLS], targets, { kind: "missing" }), [
+      "the source has no skill folder .agents/skills/perennial",
     ]);
   });
 
   test("a source with no skill folder and a tarball with none: every skill file is not packed", () => {
-    assert.deepEqual(horsiesFileProblems(PACKED, targets, { kind: "missing" }), [
-      "the source has no skill folder .agents/skills/horsies",
+    assert.deepEqual(perennialFileProblems(PACKED, targets, { kind: "missing" }), [
+      "the source has no skill folder .agents/skills/perennial",
       ...SKILL_FILES.map((name) => `the skill file ${name} is not packed`),
     ]);
   });
@@ -101,7 +101,7 @@ describe("horsiesFileProblems", () => {
   test("a skill file of the source that is missing, and skill files that are not packed", () => {
     const found = { kind: "found", files: ["SKILL.md", "tasks.md", "workflows.md", "configs.md"] } as const;
 
-    assert.deepEqual(horsiesFileProblems([...PACKED, ".agents/skills/horsies/SKILL.md"], targets, found), [
+    assert.deepEqual(perennialFileProblems([...PACKED, ".agents/skills/perennial/SKILL.md"], targets, found), [
       "the skill folder of the source has no monitoring.md",
       "the skill file configs.md is not packed",
       "the skill file monitoring.md is not packed",
@@ -113,24 +113,24 @@ describe("horsiesFileProblems", () => {
   test("a file of the skill folder besides the five that is not packed", () => {
     const found = { kind: "found", files: [...SKILL_FILES, "extra.md"] } as const;
 
-    assert.deepEqual(horsiesFileProblems([...PACKED, ...PACKED_SKILLS], targets, found), ["the skill file extra.md is not packed"]);
+    assert.deepEqual(perennialFileProblems([...PACKED, ...PACKED_SKILLS], targets, found), ["the skill file extra.md is not packed"]);
   });
 });
 
 describe("binFileProblems", () => {
-  const bin = { horsies: "./dist/tools/bin.js" };
+  const bin = { perennial: "./dist/tools/bin.js" };
 
-  test("passes a bin horsies whose file is packed", () => {
+  test("passes a bin perennial whose file is packed", () => {
     assert.deepEqual(binFileProblems([...PACKED, "dist/tools/bin.js"], bin), []);
   });
 
   test("a bin file that is not packed", () => {
-    assert.deepEqual(binFileProblems(PACKED, bin), ["the bin horsies names dist/tools/bin.js, which is not packed"]);
+    assert.deepEqual(binFileProblems(PACKED, bin), ["the bin perennial names dist/tools/bin.js, which is not packed"]);
   });
 
-  test("a manifest with no bin horsies", () => {
-    assert.deepEqual(binFileProblems(PACKED, undefined), ["the manifest has no bin horsies"]);
-    assert.deepEqual(binFileProblems(PACKED, { other: "./dist/tools/bin.js" }), ["the manifest has no bin horsies"]);
+  test("a manifest with no bin perennial", () => {
+    assert.deepEqual(binFileProblems(PACKED, undefined), ["the manifest has no bin perennial"]);
+    assert.deepEqual(binFileProblems(PACKED, { other: "./dist/tools/bin.js" }), ["the manifest has no bin perennial"]);
   });
 });
 
@@ -142,21 +142,21 @@ describe("sameJson", () => {
   });
 });
 
-describe("horsiesManifestProblems", () => {
-  const optional = { "@horsies/native-linux-x64-gnu": "0.8.1" };
+describe("perennialManifestProblems", () => {
+  const optional = { "perennial-engine-linux-x64-gnu": "0.8.1" };
   const valid = { version: "0.8.1", optionalDependencies: optional, publishConfig: { access: "public" } };
 
   test("passes the version, the optional dependencies and public access", () => {
-    assert.deepEqual(horsiesManifestProblems(valid, "0.8.1", optional), []);
+    assert.deepEqual(perennialManifestProblems(valid, "0.8.1", optional), []);
   });
 
   test("another version, private, other optional dependencies, no public access", () => {
     const manifest = { version: "0.8.0", private: true, optionalDependencies: {} };
 
-    assert.deepEqual(horsiesManifestProblems(manifest, "0.8.1", optional), [
+    assert.deepEqual(perennialManifestProblems(manifest, "0.8.1", optional), [
       'the packed version is "0.8.0", not 0.8.1',
       "the packed manifest has the field private, so npm refuses to publish it",
-      'the optional dependencies are {}, not {"@horsies/native-linux-x64-gnu":"0.8.1"}',
+      'the optional dependencies are {}, not {"perennial-engine-linux-x64-gnu":"0.8.1"}',
       "publishConfig.access is not public: a scoped package publishes as restricted",
     ]);
   });
@@ -165,13 +165,13 @@ describe("horsiesManifestProblems", () => {
 describe("platformExpectationOf", () => {
   test("a glibc row is linux with libc glibc", () => {
     assert.deepEqual(platformExpectationOf(GLIBC_ROW, "0.8.1"), {
-      packageName: "@horsies/native-linux-x64-gnu",
+      packageName: "perennial-engine-linux-x64-gnu",
       version: "0.8.1",
       os: "linux",
       cpu: "x64",
       libc: { kind: "field", value: "glibc" },
       glibcFloor: { kind: "floor", version: [2, 17] },
-      binary: "horsies.linux-x64-gnu.node",
+      binary: "perennial.linux-x64-gnu.node",
     });
   });
 
@@ -202,31 +202,31 @@ describe("platformFileProblems and platformManifestProblems", () => {
   const expected = platformExpectationOf(GLIBC_ROW, "0.8.1");
 
   const manifest = {
-    name: "@horsies/native-linux-x64-gnu",
+    name: "perennial-engine-linux-x64-gnu",
     version: "0.8.1",
     os: ["linux"],
     cpu: ["x64"],
     libc: ["glibc"],
-    main: "horsies.linux-x64-gnu.node",
-    files: ["horsies.linux-x64-gnu.node"],
+    main: "perennial.linux-x64-gnu.node",
+    files: ["perennial.linux-x64-gnu.node"],
     publishConfig: { access: "public" },
   };
 
   test("pass the four files and the manifest of the platform", () => {
-    assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "horsies.linux-x64-gnu.node"], expected), []);
+    assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "perennial.linux-x64-gnu.node"], expected), []);
     assert.deepEqual(platformManifestProblems(manifest, expected), []);
   });
 
   test("a missing binary and an extra file", () => {
     assert.deepEqual(platformFileProblems(["package.json", "README.md", "LICENSE", "index.js"], expected), [
-      "@horsies/native-linux-x64-gnu does not hold horsies.linux-x64-gnu.node",
-      "@horsies/native-linux-x64-gnu holds index.js, which it must not",
+      "perennial-engine-linux-x64-gnu does not hold perennial.linux-x64-gnu.node",
+      "perennial-engine-linux-x64-gnu holds index.js, which it must not",
     ]);
   });
 
   test("a manifest field of another platform", () => {
     assert.deepEqual(platformManifestProblems({ ...manifest, libc: ["musl"] }, expected), [
-      '@horsies/native-linux-x64-gnu: libc is ["musl"], not ["glibc"]',
+      'perennial-engine-linux-x64-gnu: libc is ["musl"], not ["glibc"]',
     ]);
   });
 
@@ -235,14 +235,14 @@ describe("platformFileProblems and platformManifestProblems", () => {
 
     const darwinManifest = {
       ...manifest,
-      name: "@horsies/native-darwin-arm64",
+      name: "perennial-engine-darwin-arm64",
       os: ["darwin"],
       cpu: ["arm64"],
       main: macos.binary,
       files: [macos.binary],
     };
 
-    assert.deepEqual(platformManifestProblems(darwinManifest, macos), ['@horsies/native-darwin-arm64: libc is ["glibc"], not undefined']);
+    assert.deepEqual(platformManifestProblems(darwinManifest, macos), ['perennial-engine-darwin-arm64: libc is ["glibc"], not undefined']);
   });
 });
 

@@ -1,25 +1,27 @@
-//! `CoreTestRuntime`: N-API wrapper around `horsies_core::testing::TestRuntime`.
+//! `CoreTestRuntime`: N-API wrapper around `perennial_core::testing::TestRuntime`.
 
 use std::sync::Arc;
 
-use horsies_core::catalog::CodeEnum;
-use horsies_core::client::ClientCore;
-use horsies_core::client::ClientFamily;
-use horsies_core::host::WorkflowCodeKey;
-use horsies_core::operations::ops::replay_test::{
-    ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
-    ReplayReport,
-};
-use horsies_core::operations::CallName;
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
-use horsies_core::testing::refusal::CreateRefusal;
-use horsies_core::testing::{CrashPoint, TestRuntime, TestRuntimeError, TestRuntimeInputs};
-use horsies_core::text_forms::WorkflowRunIdText;
 use napi::bindgen_prelude::{
     check_status, sys, BigInt, FnArgs, Function, Object, ToNapiValue, Uint8Array,
 };
 use napi::Env;
 use napi_derive::napi;
+use perennial_core::catalog::CodeEnum;
+use perennial_core::client::ClientCore;
+use perennial_core::client::ClientFamily;
+use perennial_core::host::WorkflowCodeKey;
+use perennial_core::operations::ops::replay_test::{
+    ReplayCouldNotTestGroup, ReplayCouldNotTestReason, ReplayQuarantineGroup, ReplayReachedStep,
+    ReplayReport,
+};
+use perennial_core::operations::CallName;
+use perennial_core::refusal::{
+    CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
+};
+use perennial_core::testing::refusal::CreateRefusal;
+use perennial_core::testing::{CrashPoint, TestRuntime, TestRuntimeError, TestRuntimeInputs};
+use perennial_core::text_forms::WorkflowRunIdText;
 use serde::Deserialize;
 use tokio::sync::RwLock;
 
@@ -135,7 +137,7 @@ fn deploy_entry_refused(dto: &DeployManifestDto) -> Option<String> {
 }
 
 fn runtime_closed_defect() -> ! {
-    HorsiesDefect {
+    PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::TestRuntime),
         cause: DefectCause::ClientUsedAfterClose,
     }
@@ -506,7 +508,7 @@ pub fn create_test_runtime<'env>(
                 }
                 if let Some(micros) = give_up_after_micros {
                     builder = builder.give_up_after(
-                        horsies_core::client::GiveUpAfter::from_micros(micros as u64),
+                        perennial_core::client::GiveUpAfter::from_micros(micros as u64),
                     );
                 }
                 let result = Box::pin(std::future::IntoFuture::into_future(builder)).await;

@@ -1,8 +1,8 @@
 //! Partition DDL: runtime-rendered statements for partition class setup, leaf
 //! creation, non-blocking attach, concurrent detach, drop, and leaf analysis.
 //!
-//! Every relation name is rendered in the schema `horsies`
-//! ([`crate::db::HORSIES_SCHEMA`]), so the statement creates and names the
+//! Every relation name is rendered in the schema `perennial`
+//! ([`crate::db::PERENNIAL_SCHEMA`]), so the statement creates and names the
 //! relation there whatever the search path of the session; a constraint
 //! name takes no schema (it belongs to its table).
 //!
@@ -99,12 +99,12 @@ pub enum LeafStorageProfile {
     /// Append-only fact tables: packed pages with insert-driven autovacuum
     /// and eager freezing.
     AppendOnly,
-    /// `horsies_workflow_runs`: HOT update room on state transitions.
+    /// `perennial_workflow_runs`: HOT update room on state transitions.
     WorkflowRuns,
-    /// `horsies_workflow_run_steps`: 63% fillfactor so pending rows grow in
+    /// `perennial_workflow_run_steps`: 63% fillfactor so pending rows grow in
     /// place through completion as HOT updates.
     WorkflowRunSteps,
-    /// `horsies_workflow_run_signals`: 90% fillfactor for single consumption
+    /// `perennial_workflow_run_signals`: 90% fillfactor for single consumption
     /// update.
     WorkflowRunSignals,
 }
@@ -251,8 +251,8 @@ impl PartitionDdl {
                 parent,
                 range_column,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} \
-                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+                "CREATE TABLE IF NOT EXISTS perennial.{class_partition} \
+                 (LIKE perennial.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
                  PARTITION BY RANGE ({range_column})"
             ),
             PartitionDdl::CreatePlainLeafLike {
@@ -260,8 +260,8 @@ impl PartitionDdl {
                 parent,
                 storage,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS horsies.{leaf} \
-                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+                "CREATE TABLE IF NOT EXISTS perennial.{leaf} \
+                 (LIKE perennial.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
                  WITH ({})",
                 storage.with_clause()
             ),
@@ -273,7 +273,7 @@ impl PartitionDdl {
                 lower_id,
                 upper_id,
             } => format!(
-                "ALTER TABLE horsies.{leaf} ADD CONSTRAINT {constraint_name} \
+                "ALTER TABLE perennial.{leaf} ADD CONSTRAINT {constraint_name} \
                  CHECK (retention_class_id = {class_id} \
                  AND {id_column} >= '{lower_id}'::uuid \
                  AND {id_column} < '{upper_id}'::uuid)"
@@ -283,7 +283,7 @@ impl PartitionDdl {
                 class_partition,
                 class_id,
             } => format!(
-                "ALTER TABLE horsies.{parent} ATTACH PARTITION horsies.{class_partition} \
+                "ALTER TABLE perennial.{parent} ATTACH PARTITION perennial.{class_partition} \
                  FOR VALUES IN ({class_id})"
             ),
             PartitionDdl::AttachPartitionRange {
@@ -292,24 +292,24 @@ impl PartitionDdl {
                 lower_id,
                 upper_id,
             } => format!(
-                "ALTER TABLE horsies.{class_partition} ATTACH PARTITION horsies.{leaf} \
+                "ALTER TABLE perennial.{class_partition} ATTACH PARTITION perennial.{leaf} \
                  FOR VALUES FROM ('{lower_id}') TO ('{upper_id}')"
             ),
             PartitionDdl::DropLeafRangeCheck {
                 leaf,
                 constraint_name,
-            } => format!("ALTER TABLE horsies.{leaf} DROP CONSTRAINT {constraint_name}"),
+            } => format!("ALTER TABLE perennial.{leaf} DROP CONSTRAINT {constraint_name}"),
             PartitionDdl::DetachConcurrently { parent, leaf } => {
-                format!("ALTER TABLE horsies.{parent} DETACH PARTITION horsies.{leaf} CONCURRENTLY")
+                format!("ALTER TABLE perennial.{parent} DETACH PARTITION perennial.{leaf} CONCURRENTLY")
             }
             PartitionDdl::DetachFinalize { parent, leaf } => {
-                format!("ALTER TABLE horsies.{parent} DETACH PARTITION horsies.{leaf} FINALIZE")
+                format!("ALTER TABLE perennial.{parent} DETACH PARTITION perennial.{leaf} FINALIZE")
             }
             PartitionDdl::DropTableIfExists { table } => {
-                format!("DROP TABLE IF EXISTS horsies.{table}")
+                format!("DROP TABLE IF EXISTS perennial.{table}")
             }
             PartitionDdl::AnalyzeTable { table } => {
-                format!("ANALYZE horsies.{table}")
+                format!("ANALYZE perennial.{table}")
             }
         }
     }
@@ -325,8 +325,8 @@ mod tests {
 
     #[test]
     fn a_lowercase_identifier_is_kept_as_it_is() {
-        let parsed = identifier("horsies_workflow_run_steps_c3_20261207");
-        assert_eq!(parsed.as_str(), "horsies_workflow_run_steps_c3_20261207");
+        let parsed = identifier("perennial_workflow_run_steps_c3_20261207");
+        assert_eq!(parsed.as_str(), "perennial_workflow_run_steps_c3_20261207");
         assert_eq!(parsed.to_string(), parsed.as_str());
         assert!(SqlIdentifier::parse(&"a".repeat(MAX_IDENTIFIER_BYTES)).is_ok());
     }
@@ -397,49 +397,49 @@ mod tests {
         let upper = Uuid::parse_str("019afeda-c000-0000-0000-000000000000").unwrap();
 
         let class_range = PartitionDdl::CreatePlainClassRange {
-            class_partition: identifier("horsies_workflow_run_steps_c3"),
-            parent: identifier("horsies_workflow_run_steps"),
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
+            parent: identifier("perennial_workflow_run_steps"),
             range_column: identifier("workflow_run_id"),
         };
         assert!(class_range.allowed_in_transaction());
         assert_eq!(class_range.name(), "create_plain_class_range");
         assert_eq!(
             class_range.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3 \
-             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+            "CREATE TABLE IF NOT EXISTS perennial.perennial_workflow_run_steps_c3 \
+             (LIKE perennial.perennial_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
              PARTITION BY RANGE (workflow_run_id)"
         );
 
         let class_attach = PartitionDdl::AttachPartitionList {
-            parent: identifier("horsies_workflow_run_steps"),
-            class_partition: identifier("horsies_workflow_run_steps_c3"),
+            parent: identifier("perennial_workflow_run_steps"),
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
             class_id: 3,
         };
         assert!(class_attach.allowed_in_transaction());
         assert_eq!(class_attach.name(), "attach_partition_list");
         assert_eq!(
             class_attach.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps \
-             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3 FOR VALUES IN (3)"
+            "ALTER TABLE perennial.perennial_workflow_run_steps \
+             ATTACH PARTITION perennial.perennial_workflow_run_steps_c3 FOR VALUES IN (3)"
         );
 
         let plain_leaf = PartitionDdl::CreatePlainLeafLike {
-            leaf: identifier("horsies_workflow_run_steps_c3_20261207"),
-            parent: identifier("horsies_workflow_run_steps"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+            parent: identifier("perennial_workflow_run_steps"),
             storage: LeafStorageProfile::WorkflowRunSteps,
         };
         assert!(plain_leaf.allowed_in_transaction());
         assert_eq!(plain_leaf.name(), "create_plain_leaf_like");
         assert_eq!(
             plain_leaf.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3_20261207 \
-             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
+            "CREATE TABLE IF NOT EXISTS perennial.perennial_workflow_run_steps_c3_20261207 \
+             (LIKE perennial.perennial_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING COMPRESSION) \
              WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
         );
 
         let range_check = PartitionDdl::AddLeafRangeCheck {
-            leaf: identifier("horsies_workflow_run_steps_c3_20261207"),
-            constraint_name: identifier("horsies_workflow_run_steps_c3_20261207_range"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
+            constraint_name: identifier("perennial_workflow_run_steps_c3_20261207_range"),
             class_id: 3,
             id_column: identifier("workflow_run_id"),
             lower_id: lower,
@@ -449,16 +449,16 @@ mod tests {
         assert_eq!(range_check.name(), "add_leaf_range_check");
         assert_eq!(
             range_check.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3_20261207 \
-             ADD CONSTRAINT horsies_workflow_run_steps_c3_20261207_range \
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3_20261207 \
+             ADD CONSTRAINT perennial_workflow_run_steps_c3_20261207_range \
              CHECK (retention_class_id = 3 \
              AND workflow_run_id >= '019af9bb-2000-0000-0000-000000000000'::uuid \
              AND workflow_run_id < '019afeda-c000-0000-0000-000000000000'::uuid)"
         );
 
         let attach = PartitionDdl::AttachPartitionRange {
-            class_partition: identifier("horsies_workflow_run_steps_c3"),
-            leaf: identifier("horsies_workflow_run_steps_c3_20261207"),
+            class_partition: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
             lower_id: lower,
             upper_id: upper,
         };
@@ -466,54 +466,54 @@ mod tests {
         assert_eq!(attach.name(), "attach_partition_range");
         assert_eq!(
             attach.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
-             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 \
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             ATTACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 \
              FOR VALUES FROM ('019af9bb-2000-0000-0000-000000000000') \
              TO ('019afeda-c000-0000-0000-000000000000')"
         );
 
         let detach_concurrently = PartitionDdl::DetachConcurrently {
-            parent: identifier("horsies_workflow_run_steps_c3"),
-            leaf: identifier("horsies_workflow_run_steps_c3_20261207"),
+            parent: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
         };
         assert!(!detach_concurrently.allowed_in_transaction());
         assert_eq!(detach_concurrently.name(), "detach_partition_concurrently");
         assert_eq!(
             detach_concurrently.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
-             DETACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 CONCURRENTLY"
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             DETACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 CONCURRENTLY"
         );
 
         let detach_finalize = PartitionDdl::DetachFinalize {
-            parent: identifier("horsies_workflow_run_steps_c3"),
-            leaf: identifier("horsies_workflow_run_steps_c3_20261207"),
+            parent: identifier("perennial_workflow_run_steps_c3"),
+            leaf: identifier("perennial_workflow_run_steps_c3_20261207"),
         };
         assert!(!detach_finalize.allowed_in_transaction());
         assert_eq!(detach_finalize.name(), "detach_partition_finalize");
         assert_eq!(
             detach_finalize.sql(),
-            "ALTER TABLE horsies.horsies_workflow_run_steps_c3 \
-             DETACH PARTITION horsies.horsies_workflow_run_steps_c3_20261207 FINALIZE"
+            "ALTER TABLE perennial.perennial_workflow_run_steps_c3 \
+             DETACH PARTITION perennial.perennial_workflow_run_steps_c3_20261207 FINALIZE"
         );
 
         let drop_table = PartitionDdl::DropTableIfExists {
-            table: identifier("horsies_workflow_run_steps_c3_20261207"),
+            table: identifier("perennial_workflow_run_steps_c3_20261207"),
         };
         assert!(drop_table.allowed_in_transaction());
         assert_eq!(drop_table.name(), "drop_table_if_exists");
         assert_eq!(
             drop_table.sql(),
-            "DROP TABLE IF EXISTS horsies.horsies_workflow_run_steps_c3_20261207"
+            "DROP TABLE IF EXISTS perennial.perennial_workflow_run_steps_c3_20261207"
         );
 
         let analyze = PartitionDdl::AnalyzeTable {
-            table: identifier("horsies_workflow_run_steps_c3_20261207"),
+            table: identifier("perennial_workflow_run_steps_c3_20261207"),
         };
         assert!(!analyze.allowed_in_transaction());
         assert_eq!(analyze.name(), "analyze_table");
         assert_eq!(
             analyze.sql(),
-            "ANALYZE horsies.horsies_workflow_run_steps_c3_20261207"
+            "ANALYZE perennial.perennial_workflow_run_steps_c3_20261207"
         );
     }
 }

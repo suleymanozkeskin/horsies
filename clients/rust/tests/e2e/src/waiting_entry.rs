@@ -1,12 +1,12 @@
-//! The queue entry of a task run that waits for a claim, read from the horsies tables of the scenario database.
+//! The queue entry of a task run that waits for a claim, read from the Perennial tables of the scenario database.
 
 use chrono::{DateTime, Utc};
-use horsies::TaskRunId;
-use horsies_core::text_forms::TaskRunIdText;
+use perennial::TaskRunId;
+use perennial_core::text_forms::TaskRunIdText;
 
 use crate::ledger;
 
-/// The state of a queue entry that waits for a claim (`horsies_attempt_queue.state` in core/baseline/0001_schema.sql).
+/// The state of a queue entry that waits for a claim (`perennial_attempt_queue.state` in core/baseline/0001_schema.sql).
 const WAITING: i16 = 1;
 
 /// The UUID of a task run: its rows are ordered by it.
@@ -24,7 +24,7 @@ pub async fn waiting_since(url: &str, run: &TaskRunId, attempt: i16) -> Option<D
         .expect("connect the scenario database");
     connection
         .query_opt(
-            "SELECT due_at FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 AND attempt = $2 AND state = $3",
+            "SELECT due_at FROM perennial.perennial_attempt_queue WHERE task_run_id = $1 AND attempt = $2 AND state = $3",
             &[&task_run_uuid(run), &attempt, &WAITING],
         )
         .await

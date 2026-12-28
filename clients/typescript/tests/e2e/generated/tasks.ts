@@ -13,9 +13,9 @@ import {
   h,
   implement,
   ok,
-} from "../../../horsies/src/index.ts";
-import type { ExecutionKind, RetryableBuiltInCode } from "../../../horsies/src/index.ts";
-import type { ErrorOf, GraphNodeEndReason, NodeOutcome as ProductNodeOutcome, Schema } from "../../../horsies/src/api/types.ts";
+} from "../../../perennial/src/index.ts";
+import type { ExecutionKind, RetryableBuiltInCode } from "../../../perennial/src/index.ts";
+import type { ErrorOf, GraphNodeEndReason, NodeOutcome as ProductNodeOutcome, Schema } from "../../../perennial/src/api/types.ts";
 
 import * as ledger from "./ledger.ts";
 import { digestOfBound } from "./views.ts";

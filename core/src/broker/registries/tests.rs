@@ -21,7 +21,7 @@ fn default_worker(name: &str) -> WorkerIdentity {
     }
 }
 
-/// The stored `horsies_cluster_settings` values that these tests check.
+/// The stored `perennial_cluster_settings` values that these tests check.
 struct StoredClusterSettings {
     registered_by: i32,
     stored_value_limit: i64,
@@ -29,12 +29,12 @@ struct StoredClusterSettings {
     batches_at_once: i32,
 }
 
-/// The one `horsies_cluster_settings` row of the database of `client`.
+/// The one `perennial_cluster_settings` row of the database of `client`.
 async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClusterSettings {
     let row = client
         .query_one(
             "SELECT registered_by, stored_value_limit, cluster_cap, batches_at_once \
-             FROM horsies.horsies_cluster_settings",
+             FROM perennial.perennial_cluster_settings",
             &[],
         )
         .await
@@ -548,7 +548,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     // Sweep marks and feed counter seeded.
     let sweep_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_sweep_marks WHERE deleted_below = '-infinity'::timestamptz",
+            "SELECT count(*) FROM perennial.perennial_sweep_marks WHERE deleted_below = '-infinity'::timestamptz",
             &[],
         )
         .await
@@ -558,7 +558,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
     let feed_row = client
         .query_one(
-            "SELECT next_position, dropped_below FROM horsies.horsies_feed_counter",
+            "SELECT next_position, dropped_below FROM perennial.perennial_feed_counter",
             &[],
         )
         .await
@@ -574,7 +574,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         let stripe_row = client
             .query_one(
                 "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
-                 FROM horsies.horsies_queue_permit_stripes \
+                 FROM perennial.perennial_queue_permit_stripes \
                  WHERE pool_id = $1",
                 &[&pool_id],
             )
@@ -590,7 +590,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     let cluster_stripe_row = client
         .query_one(
             "SELECT count(*)::int, SUM(capacity)::int, SUM(free)::int \
-             FROM horsies.horsies_queue_permit_stripes \
+             FROM perennial.perennial_queue_permit_stripes \
              WHERE pool_id = $1",
             &[&cluster_pool_id],
         )
@@ -605,7 +605,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     let shared_opt_id = *ids.task_options.get(&shared_opts.digest).unwrap();
     let shared_tasks: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_names WHERE options_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_names WHERE options_id = $1",
             &[&shared_opt_id],
         )
         .await
@@ -613,12 +613,12 @@ async fn full_registration_round_trip_populates_every_registry_table() {
         .get(0);
     assert_eq!(shared_tasks, 2);
 
-    // Reserved signal 'horsies.end_request' exists ONLY on durable workflow, NOT on graph.
+    // Reserved signal 'perennial.end_request' exists ONLY on durable workflow, NOT on graph.
     let durable_wf_id = *ids.workflows.get("wf.durable").unwrap();
     let graph_wf_id = *ids.workflows.get("wf.graph").unwrap();
     let end_req_durable: Option<i32> = client
         .query_opt(
-            "SELECT buffer_limit FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            "SELECT buffer_limit FROM perennial.perennial_signal_names WHERE workflow_id = $1 AND name = $2",
             &[&durable_wf_id, &RESERVED_END_REQUEST_SIGNAL],
         )
         .await
@@ -632,7 +632,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
 
     let end_req_graph = client
         .query_opt(
-            "SELECT signal_name_id FROM horsies.horsies_signal_names WHERE workflow_id = $1 AND name = $2",
+            "SELECT signal_name_id FROM perennial.perennial_signal_names WHERE workflow_id = $1 AND name = $2",
             &[&graph_wf_id, &RESERVED_END_REQUEST_SIGNAL],
         )
         .await
@@ -669,7 +669,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     for route_id in [graph_route_shared, graph_route_iso] {
         let prio: i16 = client
             .query_one(
-                "SELECT priority FROM horsies.horsies_route_priorities WHERE route_id = $1",
+                "SELECT priority FROM perennial.perennial_route_priorities WHERE route_id = $1",
                 &[&route_id],
             )
             .await
@@ -681,7 +681,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     // Mutual hook targets persisted in hook index order on both workflow versions.
     let stored_graph_hooks: Vec<i32> = client
         .query_one(
-            "SELECT hook_target_ids FROM horsies.horsies_workflow_versions WHERE workflow_version_id = $1",
+            "SELECT hook_target_ids FROM perennial.perennial_workflow_versions WHERE workflow_version_id = $1",
             &[&graph_v1_id],
         )
         .await
@@ -703,7 +703,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
     assert_eq!(cs.cluster_cap, Some(50));
     assert_eq!(cs.batches_at_once, 16);
     let routes: i64 = client
-        .query_one("SELECT count(*) FROM horsies.horsies_claim_routes", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_claim_routes", &[])
         .await
         .unwrap()
         .get(0);
@@ -769,7 +769,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let pause_cmd_id = Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies.horsies_schedule_state \
+            "UPDATE perennial.perennial_schedule_state \
              SET next_fire_at = $2, last_fire_at = $2, last_fire_subject_id = $3, fire_count = 7, \
                  firing_state = 2, paused_at = $2, pause_command_id = $4 \
              WHERE schedule_name_id = $1",
@@ -794,7 +794,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
 
     let state_row = client
         .query_one(
-            "SELECT next_fire_at, fire_count, firing_state FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT next_fire_at, fire_count, firing_state FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -818,7 +818,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let task_row = client
         .query_one(
             "SELECT options_id, registered_by, queue_id, execution_mode \
-             FROM horsies.horsies_task_names WHERE name = 't.movable'",
+             FROM perennial.perennial_task_names WHERE name = 't.movable'",
             &[],
         )
         .await
@@ -847,7 +847,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     let state_row3 = client
         .query_one(
             "SELECT next_fire_at, fire_count, firing_state, config_hash \
-             FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+             FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -927,7 +927,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
 
     // Helper verifying worker row count did not grow after a refused registration.
     async fn worker_count(c: &Client) -> i64 {
-        c.query_one("SELECT count(*) FROM horsies.horsies_workers", &[])
+        c.query_one("SELECT count(*) FROM perennial.perennial_workers", &[])
             .await
             .unwrap()
             .get(0)
@@ -960,7 +960,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     assert_eq!(worker_count(&client).await, before_workers);
     let leaked_q: Option<i16> = client
         .query_opt(
-            "SELECT queue_id FROM horsies.horsies_queues WHERE name = 'must_rollback_q'",
+            "SELECT queue_id FROM perennial.perennial_queues WHERE name = 'must_rollback_q'",
             &[],
         )
         .await
@@ -984,7 +984,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     let lim_a_id = *seed_ids.run_limits.get("lim.a").unwrap();
     client
         .execute(
-            "UPDATE horsies.horsies_run_limits SET max_open = 42 WHERE run_limit_id = $1",
+            "UPDATE perennial.perennial_run_limits SET max_open = 42 WHERE run_limit_id = $1",
             &[&lim_a_id],
         )
         .await
@@ -1000,7 +1000,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     );
     let stored_max_open: i32 = client
         .query_one(
-            "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+            "SELECT max_open FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
             &[&lim_a_id],
         )
         .await
@@ -1204,19 +1204,19 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     let data_hash: &[u8] = &[0x99; 32];
     client
         .execute(
-            "INSERT INTO horsies.horsies_schedule_names (schedule_name_id, name) VALUES ($1, 'data.owned')",
+            "INSERT INTO perennial.perennial_schedule_names (schedule_name_id, name) VALUES ($1, 'data.owned')",
             &[&data_sched_id],
         )
         .await
         .unwrap();
     client
         .execute(
-            "INSERT INTO horsies.horsies_schedule_definitions ( \
+            "INSERT INTO perennial.perennial_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, deadline_after, \
                  task_name_id, workflow_id, catch_up, priority, retention_class_id, \
                  owner, target_kind, input, pattern, time_zone \
              ) VALUES ( \
-                 $1, $2, $3, horsies.horsies_now(), NULL, $4, NULL, 1, 50, $5, \
+                 $1, $2, $3, perennial.perennial_now(), NULL, $4, NULL, 1, 50, $5, \
                  2, 1, $6, '0 * * * *', 'UTC' \
              )",
             &[
@@ -1232,11 +1232,11 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
         .unwrap();
     client
         .execute(
-            "INSERT INTO horsies.horsies_schedule_state ( \
+            "INSERT INTO perennial.perennial_schedule_state ( \
                  schedule_name_id, next_fire_at, last_fire_at, resumed_at, paused_at, \
                  last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, \
                  firing_state, config_hash, updated_at, fire_deferred \
-             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, horsies.horsies_now(), false)",
+             ) VALUES ($1, $2, NULL, NULL, NULL, NULL, NULL, 0, 0, 1, $3, perennial.perennial_now(), false)",
             &[&data_sched_id, &fire_at, &data_hash],
         )
         .await
@@ -1265,7 +1265,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_def = client
         .query_opt(
-            "SELECT 1 FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+            "SELECT 1 FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1277,7 +1277,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_state = client
         .query_opt(
-            "SELECT 1 FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+            "SELECT 1 FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1289,7 +1289,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let drop_name: String = client
         .query_one(
-            "SELECT name FROM horsies.horsies_schedule_names WHERE schedule_name_id = $1",
+            "SELECT name FROM perennial.perennial_schedule_names WHERE schedule_name_id = $1",
             &[&dropped_sched_id],
         )
         .await
@@ -1299,7 +1299,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     let data_still_owner: i16 = client
         .query_one(
-            "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+            "SELECT owner FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
             &[&data_sched_id],
         )
         .await
@@ -1380,7 +1380,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     // Verify rollback left no wf.a versions.
     let v_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_versions",
+            "SELECT count(*) FROM perennial.perennial_workflow_versions",
             &[],
         )
         .await
@@ -1462,7 +1462,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
         .unwrap();
     let edge_count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_version_waits WHERE workflow_version_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_version_waits WHERE workflow_version_id = $1",
             &[&sender_v1_id],
         )
         .await
@@ -1509,7 +1509,7 @@ async fn a_registration_gives_each_attempt_route_of_its_declared_queues() {
 async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "SELECT count(*) FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -1536,7 +1536,7 @@ async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
         .worker_id;
     client
         .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = alive_at WHERE worker_id = $1",
+            "UPDATE perennial.perennial_workers SET dead_at = alive_at WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -1677,7 +1677,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     let _ = register_worker(&mut client, &req_x2).await.unwrap();
     client
         .execute(
-            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "DELETE FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&ids_x1.worker_id],
         )
         .await
@@ -1703,7 +1703,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         .unwrap();
     let stored_ltv: Option<i16> = client
         .query_one(
-            "SELECT lowest_target_version FROM horsies.horsies_workflow_version_waits \
+            "SELECT lowest_target_version FROM perennial.perennial_workflow_version_waits \
              WHERE workflow_version_id = $1 AND edge_kind = 1 AND target_kind = 2",
             &[&wfy_v1_id],
         )
@@ -1825,7 +1825,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
     assert_eq!(cycle_count, 1, "r1={r1:?}, r2={r2:?}");
 
     let stored_cycle: Option<String> = setup_client
-        .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
+        .query_one("SELECT perennial.perennial_limit_wait_cycle()", &[])
         .await
         .unwrap()
         .get(0);
@@ -1845,7 +1845,7 @@ async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing(
         Err(RegistrationError::ClusterCapWithPrefetch)
     ));
     let workers: i64 = client
-        .query_one("SELECT count(*) FROM horsies.horsies_workers", &[])
+        .query_one("SELECT count(*) FROM perennial.perennial_workers", &[])
         .await
         .unwrap()
         .get(0);
@@ -1918,7 +1918,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let reuse_secs: f64 = client
         .query_one(
             "SELECT EXTRACT(EPOCH FROM place_reuse_after)::double precision \
-             FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
+             FROM perennial.perennial_run_limits WHERE run_limit_id = $1",
             &[&ids.run_limits["lim.weekly_reuse"]],
         )
         .await
@@ -1929,7 +1929,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let hook_secs: f64 = client
         .query_one(
             "SELECT EXTRACT(EPOCH FROM deadline_length)::double precision \
-             FROM horsies.horsies_hook_targets WHERE hook_target_id = $1",
+             FROM perennial.perennial_hook_targets WHERE hook_target_id = $1",
             &[&ids.hook_targets[&hook]],
         )
         .await
@@ -1940,7 +1940,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     let sched_row = client
         .query_one(
             "SELECT catch_up, EXTRACT(EPOCH FROM deadline_after)::double precision \
-             FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+             FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
             &[&ids.schedule_names["sched.large_catchup"]],
         )
         .await
@@ -1991,7 +1991,7 @@ async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_f
         .query(
             "SELECT v.version, v.run_deadline_kind, \
                     EXTRACT(EPOCH FROM v.run_deadline_length)::float8 \
-             FROM horsies.horsies_workflow_versions v ORDER BY v.version",
+             FROM perennial.perennial_workflow_versions v ORDER BY v.version",
             &[],
         )
         .await
@@ -2073,7 +2073,7 @@ async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_chan
             .expect("register");
         let stored: Vec<(String, i16)> = client
             .query(
-                "SELECT name, match_key_rule FROM horsies.horsies_signal_names ORDER BY name",
+                "SELECT name, match_key_rule FROM perennial.perennial_signal_names ORDER BY name",
                 &[],
             )
             .await
@@ -2084,8 +2084,8 @@ async fn registration_writes_the_match_key_rule_of_a_signal_and_a_later_one_chan
         assert_eq!(
             stored,
             [
-                (RESERVED_END_REQUEST_SIGNAL.to_owned(), 1),
                 ("paid".to_owned(), code),
+                (RESERVED_END_REQUEST_SIGNAL.to_owned(), 1),
             ]
         );
     }
@@ -2117,7 +2117,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
 
     let name_ids: Vec<(String, i32)> = client
         .query(
-            "SELECT name, signal_name_id FROM horsies.horsies_signal_names ORDER BY signal_name_id",
+            "SELECT name, signal_name_id FROM perennial.perennial_signal_names ORDER BY signal_name_id",
             &[],
         )
         .await
@@ -2142,7 +2142,7 @@ async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses
     accepted_by_second.sort_unstable();
     let stored: Vec<Option<Vec<i32>>> = client
         .query(
-            "SELECT signal_name_ids FROM horsies.horsies_workflow_versions ORDER BY version",
+            "SELECT signal_name_ids FROM perennial.perennial_workflow_versions ORDER BY version",
             &[],
         )
         .await
@@ -2273,7 +2273,7 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
         .expect("register wf.cyc_b v1");
     client
         .execute(
-            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            "DELETE FROM perennial.perennial_worker_workflow_versions WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -2413,7 +2413,7 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
         .expect("the open run of wf.cyc_b v1 makes it no source");
     let open_runs: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1 AND ended_at IS NULL",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1 AND ended_at IS NULL",
             &[&start.workflow_run_id],
         )
         .await
@@ -2443,7 +2443,7 @@ async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_r
     register_worker(&mut client, &request).await.unwrap();
     let stored: Option<String> = client
         .query_one(
-            "SELECT key_field FROM horsies.horsies_run_limits WHERE name = 'lim.keyed'",
+            "SELECT key_field FROM perennial.perennial_run_limits WHERE name = 'lim.keyed'",
             &[],
         )
         .await
@@ -2505,7 +2505,7 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
         async move {
             client
                 .execute(
-                    "INSERT INTO horsies.horsies_run_limits \
+                    "INSERT INTO perennial.perennial_run_limits \
                      (run_limit_id, max_open, initial_max_open, when_full, name, key_field, scope) \
                      VALUES ($1, 1, 1, 1, $2, $3, $4)",
                     &[&id, &format!("lim.{id}"), &key_field, &scope],
@@ -2520,7 +2520,7 @@ async fn the_scope_of_a_limit_is_the_input_field_exactly_when_it_has_a_key_field
             .and_then(|db_error| db_error.constraint().map(str::to_owned))
             .or_else(|| Some(format!("{error:?}")))
     };
-    let check = Some("horsies_run_limits_scope_matches_key_field".to_owned());
+    let check = Some("perennial_run_limits_scope_matches_key_field".to_owned());
 
     assert_eq!(
         refused(insert(2, None, 1).await),
@@ -2559,7 +2559,7 @@ async fn a_registration_that_finds_another_scope_for_a_limit_is_refused() {
     register_worker(&mut client, &request).await.unwrap();
     let stored: i16 = client
         .query_one(
-            "SELECT scope FROM horsies.horsies_run_limits WHERE name = 'lim.scoped'",
+            "SELECT scope FROM perennial.perennial_run_limits WHERE name = 'lim.scoped'",
             &[],
         )
         .await
@@ -2673,33 +2673,33 @@ async fn the_database_refuses_a_binding_row_that_stores_another_scope_than_its_l
     let creating_run = RunLimitScope::CreatingRun.as_i16();
     let task_refusal = client
         .execute(
-            "UPDATE horsies.horsies_task_names SET run_limit_scope = $1 WHERE name = 'task.bound'",
+            "UPDATE perennial.perennial_task_names SET run_limit_scope = $1 WHERE name = 'task.bound'",
             &[&creating_run],
         )
         .await;
     assert_eq!(
         refusing_constraint(task_refusal),
-        "horsies_task_names_run_limit_fkey"
+        "perennial_task_names_run_limit_fkey"
     );
     let version_refusal = client
         .execute(
-            "UPDATE horsies.horsies_workflow_versions SET run_limit_scope = $1",
+            "UPDATE perennial.perennial_workflow_versions SET run_limit_scope = $1",
             &[&creating_run],
         )
         .await;
     assert_eq!(
         refusing_constraint(version_refusal),
-        "horsies_workflow_versions_run_limit_fkey"
+        "perennial_workflow_versions_run_limit_fkey"
     );
     let limit_refusal = client
         .execute(
-            "UPDATE horsies.horsies_run_limits SET scope = $1 WHERE name = 'lim.whole'",
+            "UPDATE perennial.perennial_run_limits SET scope = $1 WHERE name = 'lim.whole'",
             &[&creating_run],
         )
         .await;
     assert_eq!(
         refusing_constraint(limit_refusal),
-        "horsies_task_names_run_limit_fkey"
+        "perennial_task_names_run_limit_fkey"
     );
 }
 
@@ -2731,7 +2731,7 @@ async fn a_new_version_stores_its_registration_time_and_a_repeat_keeps_it() {
         client
             .query_one(
                 "SELECT registered_at, hook_target_ids IS NOT NULL AS hooked \
-                 FROM horsies.horsies_workflow_versions",
+                 FROM perennial.perennial_workflow_versions",
                 &[],
             )
             .await
@@ -2800,7 +2800,7 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
 
     let refused = client
         .execute(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) VALUES (900000, $1)",
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) VALUES (900000, $1)",
             &[&"C".repeat(65)],
         )
         .await
@@ -2810,7 +2810,7 @@ async fn the_stored_catalog_of_error_codes_holds_every_code_that_the_engine_writ
         .and_then(|database_error| database_error.constraint().map(str::to_owned));
     assert_eq!(
         constraint.as_deref(),
-        Some("horsies_error_codes_code_shape")
+        Some("perennial_error_codes_code_shape")
     );
 }
 
@@ -2956,7 +2956,7 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
 async fn seeds_of_the_limit(client: &tokio_postgres::Client) -> (i32, i32) {
     let row = client
         .query_one(
-            "SELECT max_open, initial_max_open FROM horsies.horsies_run_limits \
+            "SELECT max_open, initial_max_open FROM perennial.perennial_run_limits \
              WHERE name = 'lim.seed'",
             &[],
         )
@@ -2986,7 +2986,7 @@ async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_
 
     client
         .execute(
-            "UPDATE horsies.horsies_run_limits SET max_open = 8 WHERE name = 'lim.seed'",
+            "UPDATE perennial.perennial_run_limits SET max_open = 8 WHERE name = 'lim.seed'",
             &[],
         )
         .await
@@ -3069,9 +3069,9 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let pinned_clock = Utc.with_ymd_and_hms(2031, 4, 15, 10, 0, 0).unwrap();
     client
         .batch_execute(
-            "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
+            "CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz \
              LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T09:00:00Z'::timestamptz $$; \
-             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+             CREATE OR REPLACE FUNCTION perennial.perennial_clock_timestamp() RETURNS timestamptz \
              LANGUAGE sql VOLATILE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
         )
         .await
@@ -3119,7 +3119,7 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let def_row = client
         .query_one(
             "SELECT request_digest, input, pattern, time_zone \
-             FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+             FROM perennial.perennial_schedule_definitions WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -3151,7 +3151,7 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let state_row = client
         .query_one(
             "SELECT next_fire_at, config_hash \
-             FROM horsies.horsies_schedule_state WHERE schedule_name_id = $1",
+             FROM perennial.perennial_schedule_state WHERE schedule_name_id = $1",
             &[&sched_id],
         )
         .await
@@ -3528,8 +3528,8 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
         crate::test_support::schema_rules::rule_expression(&client, table, name)
     };
     let stored = definition(
-        "horsies_cluster_settings",
-        "horsies_cluster_settings_stored_value_limit_range",
+        "perennial_cluster_settings",
+        "perennial_cluster_settings_stored_value_limit_range",
     )
     .await;
     assert!(
@@ -3540,14 +3540,18 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
         stored.contains(&STORED_VALUE_MAXIMUM.to_string()),
         "{stored}"
     );
-    let max_open = definition("horsies_run_limits", "horsies_run_limits_max_open_range").await;
+    let max_open = definition(
+        "perennial_run_limits",
+        "perennial_run_limits_max_open_range",
+    )
+    .await;
     assert!(
         max_open.contains(&RUN_LIMIT_MAXIMUM.to_string()),
         "{max_open}"
     );
     let initial = definition(
-        "horsies_run_limits",
-        "horsies_run_limits_initial_max_open_range",
+        "perennial_run_limits",
+        "perennial_run_limits_initial_max_open_range",
     )
     .await;
     assert!(
@@ -3555,8 +3559,8 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
         "{initial}"
     );
     let retention = definition(
-        "horsies_retention_classes",
-        "horsies_retention_classes_shape_by_kind",
+        "perennial_retention_classes",
+        "perennial_retention_classes_shape_by_kind",
     )
     .await;
     assert!(
@@ -3639,7 +3643,7 @@ async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class(
     }];
     let stored_before: i16 = admin
         .query_one(
-            "SELECT retention_class_id FROM horsies.horsies_workflow_versions \
+            "SELECT retention_class_id FROM perennial.perennial_workflow_versions \
              WHERE workflow_version_id = $1",
             &[&version_id],
         )
@@ -3662,7 +3666,7 @@ async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class(
     assert_ne!(new_class, first_class);
     let stored_after: i16 = admin
         .query_one(
-            "SELECT retention_class_id FROM horsies.horsies_workflow_versions \
+            "SELECT retention_class_id FROM perennial.perennial_workflow_versions \
              WHERE workflow_version_id = $1",
             &[&version_id],
         )
@@ -3697,8 +3701,8 @@ fn schedule_of_task(name: &str, target: &str) -> CodeScheduleDeclaration {
 async fn stored_code_schedules(client: &tokio_postgres::Client) -> Vec<(String, String)> {
     client
         .query(
-            "SELECT d.schedule_set, n.name FROM horsies.horsies_schedule_definitions d \
-             JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+            "SELECT d.schedule_set, n.name FROM perennial.perennial_schedule_definitions d \
+             JOIN perennial.perennial_schedule_names n USING (schedule_name_id) \
              WHERE d.owner = 1 ORDER BY 1, 2",
             &[],
         )
@@ -3713,7 +3717,7 @@ async fn stored_code_schedules(client: &tokio_postgres::Client) -> Vec<(String, 
 async fn stored_schedule_sets(client: &tokio_postgres::Client) -> Vec<(String, i32)> {
     client
         .query(
-            "SELECT name, registered_by FROM horsies.horsies_schedule_sets ORDER BY name",
+            "SELECT name, registered_by FROM perennial.perennial_schedule_sets ORDER BY name",
             &[],
         )
         .await

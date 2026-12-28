@@ -11,7 +11,7 @@ use crate::core::config::worker_profile::{
     MAX_MEMORY_LIMIT_BYTES, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
     MAX_SHARED_ASYNC_CHILDREN, MAX_SHARED_THREAD_CHILDREN, MAX_TASK_LIMIT,
 };
-use crate::core::error::HorsiesErrorCode;
+use crate::core::error::EngineErrorCode;
 
 fn bounded<const MIN: u32, const MAX: u32>(value: u32) -> BoundedU32<MIN, MAX> {
     BoundedU32::try_from(value).expect("a test value is inside its bounds")
@@ -514,14 +514,14 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
             max: 1024,
         },
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         out_of_bounds.message,
         "worker_profiles['p'].isolated.count: 0 is outside the bounds 1 to 1024",
     );
     assert_eq!(
         out_of_bounds.code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
     );
     assert_eq!(
         out_of_bounds.help_text.as_deref(),
@@ -532,16 +532,13 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
         profile: "p".to_owned(),
         refused: DrainTimeoutRefused::Zero,
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         zero.message,
         "worker_profiles['p'].drain_timeout: a drain timeout of 0 is refused; a stopping \
          worker needs a deadline",
     );
-    assert_eq!(
-        zero.code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
-    );
+    assert_eq!(zero.code, Some(EngineErrorCode::ConfigInvalidWorkerProfile));
     assert_eq!(
         zero.help_text.as_deref(),
         Some("set a drain timeout above 0 and at most 86400s")
@@ -550,7 +547,7 @@ fn a_refusal_is_a_profile_refusal_with_its_bound() {
         profile: "p".to_owned(),
         refused: DrainTimeoutRefused::AboveMaximum(Duration::from_secs(86_401)),
     }
-    .to_horsies_error();
+    .to_perennial_error();
     assert_eq!(
         above.message,
         "worker_profiles['p'].drain_timeout: 86401s is above the maximum of 86400s",
@@ -586,8 +583,8 @@ fn shared_max_drain_time_ms_rejects_zero_and_keeps_positive() {
         }]
     );
     assert_eq!(
-        bad_async[0].to_horsies_error().code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+        bad_async[0].to_perennial_error().code,
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
     );
 
     let bad_thread = shared_thread_with(|children| children.max_drain_time_micros = Some(0))
@@ -617,8 +614,8 @@ fn a_shared_group_with_no_max_drain_time_is_refused() {
         }]
     );
     assert_eq!(
-        missing[0].to_horsies_error().code,
-        Some(HorsiesErrorCode::ConfigInvalidWorkerProfile)
+        missing[0].to_perennial_error().code,
+        Some(EngineErrorCode::ConfigInvalidWorkerProfile)
     );
     let missing = shared_thread_with(|children| children.max_drain_time_micros = None)
         .checked("p")

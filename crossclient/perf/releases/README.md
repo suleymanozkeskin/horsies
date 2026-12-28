@@ -1,5 +1,8 @@
 # Harness variants of released versions
 
+The project had the name horsies at `v0.7.0`, and this page keeps the names of that release. In the current
+checkout, read `perennial` for `horsies`.
+
 A speed comparison of two releases runs the harness of each release on one
 server in one session. The harness of a release can fail on the schema of the
 same release, when a schema change of that release came after the last run of

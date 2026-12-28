@@ -1,7 +1,7 @@
 import type { Meta } from '@/types/api';
 
 export const NO_SCHEMA_MESSAGE =
-  'This database holds no horsies schema. Start a horsies app or worker to install it; the web handler never writes to the database.';
+  'This database holds no Perennial schema. Start a Perennial app or worker to install it; the web handler never writes to the database.';
 
 export const LEDGER_EMPTY_MESSAGE =
   'The database schema holds no version row, so it is not the chain of this build. Reads are refused.';

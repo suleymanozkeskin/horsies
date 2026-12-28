@@ -1,6 +1,6 @@
 ---
 title: Getting Started
-summary: Add the horsies crate, define a task with impl Task and #[horsies::task], build the client in your binary, run a worker and send the task.
+summary: Add the Perennial crate, define a task with impl Task and #[perennial::task], build the client in your binary, run a worker and send the task.
 related: [../tasks/defining-tasks, ../configuration/app-config, ../workers/worker-setup, ../tasks/sending-tasks, ../tasks/retrieving-results]
 tags: [rust, quick start, install, first task, worker]
 ---
@@ -18,23 +18,23 @@ run the worker. The task body, the sender and the worker all use the same `Defin
 ## Add the Crate
 
 ```bash
-cargo add horsies
+cargo add perennial-engine
 cargo add tokio --features rt-multi-thread,macros
 cargo add serde --features derive
 ```
 
-Then pin the minor line in `Cargo.toml`: `horsies = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/horsies/operations/versions-and-breaking-changes/).
+Then pin the minor line in `Cargo.toml`: `perennial = "~0.9.0"`. A minor release can break your code. See [Versions and Breaking Changes](/perennial/operations/versions-and-breaking-changes/).
 
-A schedule takes a `chrono_tz::Tz` zone, which horsies does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
+A schedule takes a `chrono_tz::Tz` zone, which Perennial does not re-export. Run `cargo add chrono-tz` in an app that defines schedules.
 
-Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/horsies/rust/).
+Cargo features `tokio-postgres` and `sqlx` give the `CallerConnection` adapters of caller transactions. No feature is on by default. See [Overview](/perennial/rust/).
 
 ## Write the App
 
 ```rust
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Reason, SendOutcome,
     SharedAsyncProcesses, SharedProcessSpec, Task, TaskSpec, WaitAnswer, WaitError, Worker,
 };
@@ -47,7 +47,7 @@ pub struct Greeting {
 
 pub struct Greet;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Greet {
     const NAME: &'static str = "greet";
     type Input = Greeting;
@@ -67,7 +67,7 @@ pub fn definitions() -> Definitions {
     Definitions::new().task::<Greet>()
 }
 
-pub fn build_app(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
+pub fn build_app(database_url: &str) -> Result<Client, perennial::InvalidConfig> {
     let processes = SharedAsyncProcesses::new(SharedProcessSpec {
         count: 1,
         seats_per_process: 16,
@@ -105,13 +105,13 @@ use std::process::ExitCode;
 async fn main() -> ExitCode {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is not set");
-        return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
+        return ExitCode::from(perennial::WorkerExitCode::ConfigInvalid.number());
     };
     let app = match build_app(&database_url) {
         Ok(app) => app,
         Err(invalid) => {
             eprintln!("invalid config: {:?}", invalid.problems);
-            return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
+            return ExitCode::from(perennial::WorkerExitCode::ConfigInvalid.number());
         }
     };
     if std::env::args().nth(1).as_deref() == Some("send") {
@@ -137,7 +137,7 @@ async fn main() -> ExitCode {
         }
         Err(reason) => {
             eprintln!("worker not served: {reason:?}");
-            ExitCode::from(horsies::WorkerExitCode::of_serve_reason(&reason).number())
+            ExitCode::from(perennial::WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
 }
@@ -146,35 +146,35 @@ async fn main() -> ExitCode {
 Start the worker first, because it installs the schema in the database:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
 cargo run
 ```
 
 Then send one task from a second terminal:
 
 ```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
 cargo run -- send
 ```
 
 The second program prints `hello world`.
 
-- `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It denies `unused_must_use` on the body `run`, so a dropped outcome fails to compile. An impl without it fails with E0046 and names the hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
-- `Client::create` does no I/O. It checks the settings and the definitions and returns `Ok(client)` or `Err(InvalidConfig)` with every problem at once. The client connects at its first operation. See [App Config](/horsies/rust/configuration/app-config/).
-- The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/horsies/rust/workers/worker-setup/).
-- A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SendOutcome::Sent`. A program that waits first reads `app.ops().health()`: the worker is ready for sends when its entry is `WorkerEntry::Reported` and the check `FutureIdRanges` passes. See [Health Reads](/horsies/rust/monitoring/health-reads/).
-- `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/).
-- A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Build the client in `main` before any work with side effects. `horsies::check(&definitions())` checks the app without a database.
+- `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`. It denies `unused_must_use` on the body `run`, so a dropped outcome fails to compile. An impl without it fails with E0046 and names the hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/perennial/rust/tasks/defining-tasks/).
+- `Client::create` does no I/O. It checks the settings and the definitions and returns `Ok(client)` or `Err(InvalidConfig)` with every problem at once. The client connects at its first operation. See [App Config](/perennial/rust/configuration/app-config/).
+- The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/perennial/rust/workers/worker-setup/).
+- A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SendOutcome::Sent`. A program that waits first reads `app.ops().health()`: the worker is ready for sends when its entry is `WorkerEntry::Reported` and the check `FutureIdRanges` passes. See [Health Reads](/perennial/rust/monitoring/health-reads/).
+- `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and [Retrieving Results](/perennial/rust/tasks/retrieving-results/).
+- A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Build the client in `main` before any work with side effects. `perennial::check(&definitions())` checks the app without a database.
 
 ## Next Steps
 
 | Topic | Page |
 |-------|------|
-| Task definitions, execution modes, timeout, cancel grace, retries | [Defining Tasks](/horsies/rust/tasks/defining-tasks/) |
-| Errors of a task and their codes | [Task Errors](/horsies/rust/tasks/errors/) |
-| Sending and waiting | [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/) |
-| App config and definitions | [App Config](/horsies/rust/configuration/app-config/) |
-| Workflows | [Workflow API](/horsies/rust/concepts/workflows/workflow-api/) |
-| Schedules | [Schedule Config](/horsies/rust/scheduling/schedule-config/) |
-| A program with no tokio runtime | [Blocking API](/horsies/rust/tasks/blocking-api/) |
-| Tests of task bodies | [Testing](/horsies/rust/operations/testing/) |
+| Task definitions, execution modes, timeout, cancel grace, retries | [Defining Tasks](/perennial/rust/tasks/defining-tasks/) |
+| Errors of a task and their codes | [Task Errors](/perennial/rust/tasks/errors/) |
+| Sending and waiting | [Sending Tasks](/perennial/rust/tasks/sending-tasks/) and [Retrieving Results](/perennial/rust/tasks/retrieving-results/) |
+| App config and definitions | [App Config](/perennial/rust/configuration/app-config/) |
+| Workflows | [Workflow API](/perennial/rust/concepts/workflows/workflow-api/) |
+| Schedules | [Schedule Config](/perennial/rust/scheduling/schedule-config/) |
+| A program with no tokio runtime | [Blocking API](/perennial/rust/tasks/blocking-api/) |
+| Tests of task bodies | [Testing](/perennial/rust/operations/testing/) |

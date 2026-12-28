@@ -9,7 +9,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -37,7 +37,7 @@ STEP_OF: Final = {label: number for number, label in enumerate(WAVE_LABELS, star
 """The step number of each child in the parent: the four children start in this order."""
 
 
-def definition_of(prog: Program, label: str) -> horsies.AnyWorkflow:
+def definition_of(prog: Program, label: str) -> perennial.AnyWorkflow:
     return {
         'send': prog.send_wave, 'report': prog.wave_report, 'audit': prog.audit_wave, 'audit_report': prog.audit_report,
     }[label]
@@ -56,7 +56,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         feed_start = await watch_feed(app, 'cmp06')
         started = await when_range_open(lambda: app.start(prog.launch_campaign, Campaign(campaign_id=CAMPAIGN_ID)))
         # guarantee: D16p
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         children = {
             label: await child_run(app, root, STEP_OF[label], definition_of(prog, label), what=f'the run of child {label}')
@@ -69,12 +69,12 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         await wait_body_keys(scenario.url, 'announce', {CAMPAIGN_ID})
         for label in KEPT:
             # guarantee: D18p
-            assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), horsies.StillOpen)
+            assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), perennial.StillOpen)
         ledger.open_gate(scenario.url, gate_name('announce', CAMPAIGN_ID))
         end = await app.wait(root, max_wait=STEP_BOUND)
         # guarantee: R32p
-        assert end == horsies.Completed(Launched(campaign_id=CAMPAIGN_ID)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(Launched(campaign_id=CAMPAIGN_ID)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
 
         # The cancel children end CANCELLED_BY_PARENT; the keep children are open, and the parent's steps read KEPT_RUNNING
         # with the child id; the parent's history records the release twice.
@@ -84,41 +84,41 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
 
             async def ended(label: str = label) -> object | None:
                 waited = await app.wait(children[label], max_wait=timedelta(0))
-                return None if isinstance(waited, horsies.StillOpen) else waited
+                return None if isinstance(waited, perennial.StillOpen) else waited
 
             waited = await wait_until(ended, bound=STEP_BOUND, what=f'{label} cancelled by its parent')
             # guarantee: R18p
-            assert isinstance(waited, horsies.NotCompleted) and isinstance(waited.reason, horsies.Cancelled), waited
+            assert isinstance(waited, perennial.NotCompleted) and isinstance(waited.reason, perennial.Cancelled), waited
             # guarantee: R28p
-            assert waited.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT, waited
+            assert waited.reason.code is perennial.CancelCause.CANCELLED_BY_PARENT, waited
             cancelled_outcomes[label] = waited
             all_outcomes.append((children[label], waited))
             await inv.check_end_reads(
-                app, children[label], horsies.RunEndKind.CANCELLED,
-                lambda o: isinstance(o, horsies.NotCompleted) and isinstance(o.reason, horsies.Cancelled), subject=label,
+                app, children[label], perennial.RunEndKind.CANCELLED,
+                lambda o: isinstance(o, perennial.NotCompleted) and isinstance(o.reason, perennial.Cancelled), subject=label,
             )
             step = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             # guarantee: X05p
-            assert isinstance(step, horsies.Found), step
-            assert isinstance(step.value.facts, horsies.StepEnded) and step.value.facts.end is horsies.RunEndKind.CANCELLED
+            assert isinstance(step, perennial.Found), step
+            assert isinstance(step.value.facts, perennial.StepEnded) and step.value.facts.end is perennial.RunEndKind.CANCELLED
         for label in KEPT:
             state = await app.state(children[label])
-            assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen), state
-            assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), horsies.StillOpen)
+            assert isinstance(state, perennial.Found) and isinstance(state.value.state, perennial.WorkflowRunOpen), state
+            assert isinstance(await app.wait(children[label], max_wait=timedelta(0)), perennial.StillOpen)
             released = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
-            assert isinstance(released, horsies.Found), released
-            assert isinstance(released.value.facts, horsies.StepKeptRunning), released.value.facts
+            assert isinstance(released, perennial.Found), released
+            assert isinstance(released.value.facts, perennial.StepKeptRunning), released.value.facts
             assert released.value.facts.child == children[label].id
-            assert released.value.facts.state is horsies.StepStateCode.KEPT_RUNNING
+            assert released.value.facts.state is perennial.StepStateCode.KEPT_RUNNING
             outcome = released.value.outcome
-            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
+            assert isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
-        released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, horsies.ChildStepKeptRunningEvent)]
+        released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, perennial.ChildStepKeptRunningEvent)]
         # The parent left its two keep children running, and no other run has such a step.
         # guarantee: E11p
         assert sorted((e.step, e.child.to_text()) for e in released) == sorted((STEP_OF[label], children[label].id.to_text()) for label in KEPT), released
         assert {e.run_id for e in released} == {root.id}, released
-        release_events = inv.events_of(await inv.history(app, root), horsies.ChildStepKeptRunningEvent)
+        release_events = inv.events_of(await inv.history(app, root), perennial.ChildStepKeptRunningEvent)
         assert sorted((e.step, e.child) for e in release_events) == sorted(
             (STEP_OF[label], children[label].id) for label in KEPT
         ), release_events
@@ -132,17 +132,17 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         finished: list[tuple[Any, object]] = [(root, end), *[(children[label], outcome) for label, outcome in cancelled_outcomes.items()]]
         for label in KEPT:
             done = await app.wait(children[label], max_wait=STEP_BOUND)
-            assert done == horsies.Completed(Done(stage='wave', label=label)), f'{label}: {done}'
-            await inv.check_workflow_end(app, children[label], horsies.RunEndKind.COMPLETED, done)
+            assert done == perennial.Completed(Done(stage='wave', label=label)), f'{label}: {done}'
+            await inv.check_workflow_end(app, children[label], perennial.RunEndKind.COMPLETED, done)
             finished.append((children[label], done))
             found_hooks = await app.end_hooks(root, step=STEP_OF[label])
-            assert isinstance(found_hooks, horsies.Found) and len(found_hooks.value.runs) == 1, (label, found_hooks)
+            assert isinstance(found_hooks, perennial.Found) and len(found_hooks.value.runs) == 1, (label, found_hooks)
             hook_ref = prog.record_child_end.ref(found_hooks.value.runs[0])
             hook_end = await app.wait(hook_ref, max_wait=STEP_BOUND)
-            assert hook_end == horsies.Completed(HookDone(hook=hook_key(STEP_OF[label], children[label].id.to_text()))), (
+            assert hook_end == perennial.Completed(HookDone(hook=hook_key(STEP_OF[label], children[label].id.to_text()))), (
                 label, hook_end,
             )
-            await inv.check_origin(app, hook_ref, horsies.EndHookOf(run_id=root.id, step=STEP_OF[label]))
+            await inv.check_origin(app, hook_ref, perennial.EndHookOf(run_id=root.id, step=STEP_OF[label]))
             finished.append((hook_ref, hook_end))
         await check_fresh_app_reads(prog.definitions, scenario.url, finished)
 
@@ -152,40 +152,40 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
                 step = await app.step(child, 'wave', prog.wave_node)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `child` for report and audit_report is a graph run and `wave` is its node
             else:
                 step = await app.step(child, 1, prog.wave_step)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: `child` for send and audit is a durable run and 1 is its step
-            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepEnded), (label, step)
+            assert isinstance(step, perennial.Found) and isinstance(step.value.facts, perennial.StepEnded), (label, step)
             task_def = prog.wave_node if (label == 'report' or label == 'audit_report') else prog.wave_step
             task_ref = task_def.ref(inv.task_run_id_of_step(step.value.facts))
             attempts = await inv.attempts(app, task_ref)
-            assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
-            await inv.check_origin(app, task_ref, horsies.SentByRun(run_id=child.id, step=step.value.facts.number))
+            assert len(attempts) == 1 and isinstance(attempts[0], perennial.AttemptEnded), (label, attempts)
+            await inv.check_origin(app, task_ref, perennial.SentByRun(run_id=child.id, step=step.value.facts.number))
         side_step = await app.step(root, 5, prog.side_step)
         # guarantee: D16p
-        assert isinstance(side_step, horsies.Found) and isinstance(side_step.value.facts, horsies.StepEnded), side_step
+        assert isinstance(side_step, perennial.Found) and isinstance(side_step.value.facts, perennial.StepEnded), side_step
         # guarantee: D16p
-        assert side_step.value.facts.end is horsies.RunEndKind.CANCELLED, side_step
+        assert side_step.value.facts.end is perennial.RunEndKind.CANCELLED, side_step
         side_ref = prog.side_step.ref(inv.task_run_id_of_step(side_step.value.facts))
         side_attempts = await inv.attempts(app, side_ref)
         # guarantee: D16p
-        assert len(side_attempts) == 1 and isinstance(side_attempts[0], horsies.AttemptEnded), side_attempts
+        assert len(side_attempts) == 1 and isinstance(side_attempts[0], perennial.AttemptEnded), side_attempts
         # guarantee: D16p
-        assert isinstance(side_attempts[0].end, horsies.AttemptCancelled), side_attempts[0]
+        assert isinstance(side_attempts[0].end, perennial.AttemptCancelled), side_attempts[0]
         ledger.open_gate(scenario.url, gate_name('side', CAMPAIGN_ID))
 
         announce_step = await app.step(root, 6, prog.announce_step)
-        assert isinstance(announce_step, horsies.Found)
+        assert isinstance(announce_step, perennial.Found)
         announce_ref = prog.announce_step.ref(inv.task_run_id_of_step(announce_step.value.facts))
         announce_attempts = await inv.attempts(app, announce_ref)
-        assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
-        await inv.check_origin(app, announce_ref, horsies.SentByRun(run_id=root.id, step=6))
+        assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, perennial.AttemptCompleted), announce_attempts
+        await inv.check_origin(app, announce_ref, perennial.SentByRun(run_id=root.id, step=6))
         # The kept steps of the parent stay KEPT_RUNNING after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
-            assert isinstance(released_after, horsies.Found), released_after
-            assert isinstance(released_after.value.facts, horsies.StepKeptRunning), released_after.value.facts
+            assert isinstance(released_after, perennial.Found), released_after
+            assert isinstance(released_after.value.facts, perennial.StepKeptRunning), released_after.value.facts
             assert released_after.value.facts.child == children[label].id
-            assert released_after.value.facts.state is horsies.StepStateCode.KEPT_RUNNING
+            assert released_after.value.facts.state is perennial.StepStateCode.KEPT_RUNNING
             outcome = released_after.value.outcome
-            assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepKeptRunning), outcome
+            assert isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.ChildStepKeptRunning), outcome
             assert outcome.reason.child == children[label].id
 
         # effects_once and bodies_bounded: announce once, the two kept waves, one hook record per kept step; the
@@ -200,9 +200,9 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         inv.check_body_starts(scenario.url, starts)
 
         # lineage and no_stuck_run.
-        await inv.check_origin(app, root, horsies.SentByCaller())
+        await inv.check_origin(app, root, perennial.SentByCaller())
         for label, child in children.items():
-            await inv.check_origin(app, child, horsies.SentByRun(run_id=root.id, step=STEP_OF[label]))
+            await inv.check_origin(app, child, perennial.SentByRun(run_id=root.id, step=STEP_OF[label]))
         await inv.check_no_stuck_run(app)
 
 
@@ -218,27 +218,27 @@ async def test_cmp_06_a_member_that_lost_wait_first_is_stopped_when_the_parent_r
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.race_return, Campaign(campaign_id=label)))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         root = started.run
         await wait_body_keys(scenario.url, 'race_a', {label})
         await wait_body_keys(scenario.url, 'race_b', {label})
         ledger.open_gate(scenario.url, gate_name('race_a', label))
         end = await app.wait(root, max_wait=STEP_BOUND)
-        assert end == horsies.Completed(Launched(campaign_id=label)), end
-        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(Launched(campaign_id=label)), end
+        await inv.check_workflow_end(app, root, perennial.RunEndKind.COMPLETED, end)
         ledger.open_gate(scenario.url, gate_name('race_b', label))
 
         loser_step = await app.step(root, 2, prog.race_b)
         # guarantee: D16p
-        assert isinstance(loser_step, horsies.Found) and isinstance(loser_step.value.facts, horsies.StepEnded), loser_step
+        assert isinstance(loser_step, perennial.Found) and isinstance(loser_step.value.facts, perennial.StepEnded), loser_step
         # guarantee: D16p
-        assert loser_step.value.facts.end is horsies.RunEndKind.CANCELLED, loser_step
+        assert loser_step.value.facts.end is perennial.RunEndKind.CANCELLED, loser_step
         loser_ref = prog.race_b.ref(inv.task_run_id_of_step(loser_step.value.facts))
         loser_attempts = await inv.attempts(app, loser_ref)
         # guarantee: D16p
-        assert len(loser_attempts) == 1 and isinstance(loser_attempts[0], horsies.AttemptEnded), loser_attempts
+        assert len(loser_attempts) == 1 and isinstance(loser_attempts[0], perennial.AttemptEnded), loser_attempts
         # guarantee: D16p
-        assert isinstance(loser_attempts[0].end, horsies.AttemptCancelled), loser_attempts[0]
+        assert isinstance(loser_attempts[0].end, perennial.AttemptCancelled), loser_attempts[0]
         lost = [e for e in ledger.effects(scenario.url) if e.effect == 'race_b']
         # guarantee: D16p
         assert lost == [], lost

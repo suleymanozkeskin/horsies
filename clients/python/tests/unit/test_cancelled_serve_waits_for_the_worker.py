@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from horsies.core.worker.serve_end import end_of_the_worker
+from perennial.core.worker.serve_end import end_of_the_worker
 
 
 class _Stop:

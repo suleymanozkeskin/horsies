@@ -1,4 +1,4 @@
-"""Writes horsies/_app_calls.py (the async calls of the app) and horsies/_blocking_calls.py (the blocking twin).
+"""Writes perennial/_app_calls.py (the async calls of the app) and perennial/_blocking_calls.py (the blocking twin).
 
 Usage: python tools/gen_app_calls.py <stub directory> <package directory>
 Exit 0: files written. Exit 2: a member of a stub has no body in tools/app_bodies.py.
@@ -17,7 +17,7 @@ import gen_class_from_stub as gen  # noqa: E402
 
 
 ASYNC_TO_BLOCKING_NAMES = {
-    'AsyncHorsies': 'Horsies',
+    'AsyncPerennial': 'Perennial',
     'AsyncNoWaitApp': 'NoWaitApp',
     'AsyncCallsNow': 'CallsNow',
     'AsyncCallsAfterCommit': 'CallsAfterCommit',
@@ -40,7 +40,7 @@ def to_blocking(text: str) -> str:
     text = text.replace('await _run(', '_run_sync(').replace('await self._calls.run(', 'self._calls.run(')
     text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
     text = text.replace('async def ', 'def ')
-    text = text.replace('from horsies._app_calls import', 'from horsies._blocking_calls import')
+    text = text.replace('from perennial._app_calls import', 'from perennial._blocking_calls import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():
         text = re.sub(rf'\b{old}\b', new, text)
     return text

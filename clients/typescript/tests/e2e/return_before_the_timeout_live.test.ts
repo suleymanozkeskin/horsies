@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineTask, Duration, h, Perennial, implement, ok, Retention } from "../../perennial/src/index.ts";
 import { BIN_PATH, endedWithin, spawnWorker, untilLive, workerModuleSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -44,7 +44,7 @@ const TASKS = EXECUTIONS.map((execution) =>
 const DEFINITIONS = Definitions({ tasks: TASKS.map((task) => implement(task, async () => ok({ number: 0 }))) });
 
 /** Sends `task` and gives its end: the value of a completed run, or the whole outcome. */
-async function endOf(app: Horsies, task: (typeof TASKS)[number]): Promise<unknown> {
+async function endOf(app: Perennial, task: (typeof TASKS)[number]): Promise<unknown> {
   const sent = await app.send(task, null);
 
   assert.ok(sent.kind === "SENT", JSON.stringify(sent));
@@ -57,7 +57,7 @@ async function endOf(app: Horsies, task: (typeof TASKS)[number]): Promise<unknow
 describe("a body that returns before its timeout", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
     test(`completes when the encode of its value passes the timeout [${runtime}]`, async () => {
-      const directory = mkdtempSync(path.join(tmpdir(), "horsies-return-in-time-"));
+      const directory = mkdtempSync(path.join(tmpdir(), "perennial-return-in-time-"));
 
       try {
         await withTempDatabase(`return_in_time_${runtime}`, async (databaseUrl) => {
@@ -66,7 +66,7 @@ describe("a body that returns before its timeout", () => {
           writeFileSync(modulePath, workerModuleSource(TASKS_SOURCE, WORKER_OPTIONS), "utf8");
 
           const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl, {}, runtimePath);
-          const created = Horsies.create(DEFINITIONS, { database: { url: databaseUrl } });
+          const created = Perennial.create(DEFINITIONS, { database: { url: databaseUrl } });
 
           assert.ok(created.kind === "OK", JSON.stringify(created));
 

@@ -27,7 +27,7 @@ use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::{database_failure, driver_error_failure};
 use crate::refusal::{
-    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
+    BoundedText, CallField, CoreComponent, DefectCause, DefectSubject, Failure, PerennialDefect,
     Refusal, RefusalCode, RefusalKind, RefusalOf, RefusalSubject, SubjectTarget,
 };
 use crate::test_runtime::{
@@ -66,7 +66,7 @@ fn subject() -> RefusalSubject {
 
 /// The defect of a failure that no v9 call lists.
 fn runtime_defect(cause: DefectCause) -> Failure {
-    Failure::Defect(HorsiesDefect {
+    Failure::Defect(PerennialDefect {
         subject: DefectSubject::Component(CoreComponent::TestRuntime),
         cause,
     })
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_step_that_cannot_go_on_is_a_defect_that_names_its_cause() {
         let run = Uuid::from_u128(1);
-        let head = "horsies defect at test runtime: the test runtime cannot go on: ";
+        let head = "perennial defect at test runtime: the test runtime cannot go on: ";
         for (error, cause) in [
             (
                 StepError::Engine {

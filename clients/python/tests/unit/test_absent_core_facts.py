@@ -1,4 +1,4 @@
-"""A fact that the core always gives, and that is missing, is a `HorsiesDefect` with its subject: no literal takes its place."""
+"""A fact that the core always gives, and that is missing, is a `PerennialDefect` with its subject: no literal takes its place."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from horsies import (
+from perennial import (
     AsyncCallerTransaction,
     BuiltInCode,
     DatabaseStepResult,
@@ -21,22 +21,22 @@ from horsies import (
     SchedulePattern,
     database_step_task,
 )
-from horsies._catalog import events as ev
-from horsies._catalog import producer_metrics as pm_catalog
-from horsies._catalog import wire_ops as wo
-from horsies._context import _ChangeMember  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-from horsies._context_calls import AsyncAttempt
-from horsies._definitions import EndHook, Retry
-from horsies._outcomes import NotSent, Sent
-from horsies._reasons import (
+from perennial._catalog import events as ev
+from perennial._catalog import producer_metrics as pm_catalog
+from perennial._catalog import wire_ops as wo
+from perennial._context import _ChangeMember  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial._context_calls import AsyncAttempt
+from perennial._definitions import EndHook, Retry
+from perennial._outcomes import NotSent, Sent
+from perennial._reasons import (
     BatchItemKeyConflict,
     CallName,
-    HorsiesDefect,
+    PerennialDefect,
     InvalidCall,
     InvalidCallCode,
     ReasonSubject,
 )
-from horsies._runs import (
+from perennial._runs import (
     AttemptFailed,
     CommandAppliedEvent,
     EncodedError,
@@ -47,23 +47,23 @@ from horsies._runs import (
     TaskRunRef,
     WorkerId,
 )
-from horsies.core import codec
-from horsies.core.caller_tx import (
+from perennial.core import codec
+from perennial.core.caller_tx import (
     _Statement,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _exec_generic_sync,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _generic_rowcount,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 )
-from horsies.core.compile import _compile_code_schedule  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-from horsies.core.durable import (
+from perennial.core.compile import _compile_code_schedule  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.durable import (
     _declared_signal,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     _published_value_name,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
     workflow_hook_version,
 )
-from horsies.core.retry_wire import retry_declaration
-from horsies.core.run_limit_key import limit_key_field
-from horsies.core.events_conv import _convert_workflow_notice  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-from horsies.core.telemetry import _result_label  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
-from horsies.core.wire_reads import _decode_attempt_end  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.retry_wire import retry_declaration
+from perennial.core.run_limit_key import limit_key_field
+from perennial.core.events_conv import _convert_workflow_notice  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.telemetry import _result_label  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+from perennial.core.wire_reads import _decode_attempt_end  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 _ENDED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 _SUBJECT = ReasonSubject(call=CallName.SEND, target=None)
@@ -74,7 +74,7 @@ class _UndecoratedSignal:
 
 
 def test_a_signal_class_without_a_declared_name_is_a_defect_with_the_subject() -> None:
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         _declared_signal(_UndecoratedSignal, 'ctx.wait_first')
     assert raised.value.subject == 'ctx.wait_first'
     assert '_UndecoratedSignal' in raised.value.cause
@@ -82,7 +82,7 @@ def test_a_signal_class_without_a_declared_name_is_a_defect_with_the_subject() -
 
 def test_a_published_change_member_without_a_value_name_is_a_defect() -> None:
     member = _ChangeMember[Any](kind='PUBLISHED', is_workflow=True, run_uuid=cast('Any', SimpleNamespace()), published_name=None)  # SAFETY: a `SimpleNamespace` stands in for the run id: the function under test reads only the published name
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         _published_value_name(member)
     assert 'published value name' in raised.value.cause
 
@@ -94,14 +94,14 @@ def test_a_published_change_member_gives_its_value_name() -> None:
 
 def test_a_workflow_end_hook_whose_target_is_no_workflow_is_a_defect() -> None:
     hook = EndHook('WORKFLOW_VERSION', cast('Any', SimpleNamespace(name='t')), None)  # SAFETY: a `SimpleNamespace` with a `name` stands in for a target that is no workflow: the hook refuses it by its type
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         workflow_hook_version(hook)
     assert raised.value.subject == 'end_hook'
 
 
 def test_an_input_field_run_limit_without_a_key_field_is_a_defect() -> None:
     limit = SimpleNamespace(_scope='INPUT_FIELD', _field=None, _limit=SimpleNamespace(_name='per_user'))
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         limit_key_field(cast('Any', limit), 'send')  # SAFETY: a `SimpleNamespace` with the members that the function reads stands in for a run limit with a missing key field
     assert 'per_user' in raised.value.cause
 
@@ -120,7 +120,7 @@ def test_an_input_field_run_limit_without_a_key_field_is_a_defect() -> None:
 def test_a_hook_input_that_misses_a_fact_of_the_core_is_a_defect(
     end_kind: str, end_cause: dict[str, object], outcome: dict[str, object], missing: str  # SAFETY: the end cause and the outcome are the JSON objects that the core wrote into a hook input; each case drops one member
 ) -> None:
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         codec._decode_hook_end_value(  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
             end_kind_str=end_kind, end_cause=end_cause, outcome=outcome, ended_at=_ENDED_AT, out_tp=object, err_tp=object
         )
@@ -129,21 +129,21 @@ def test_a_hook_input_that_misses_a_fact_of_the_core_is_a_defect(
 
 
 def test_a_retry_policy_that_misses_the_delay_of_its_kind_is_a_defect() -> None:
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         retry_declaration(Retry(kind='FIXED', max_attempts=2))
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         retry_declaration(Retry(kind='EXPONENTIAL', max_attempts=2, max_delay=timedelta(seconds=5)))
 
 
 def test_a_driver_result_without_an_integer_row_count_is_a_defect() -> None:
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         _generic_rowcount(object())
-    with pytest.raises(HorsiesDefect):
+    with pytest.raises(PerennialDefect):
         _generic_rowcount(SimpleNamespace(rowcount='3'))
 
 
 def test_a_driver_that_cannot_tell_its_row_count_is_a_defect_and_a_non_negative_count_is_returned() -> None:
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         _generic_rowcount(SimpleNamespace(rowcount=-1))
     assert 'rowcount -1' in raised.value.cause
     assert _generic_rowcount(SimpleNamespace(rowcount=4)) == 4
@@ -200,7 +200,7 @@ def test_an_attempt_stopped_at_a_stop_request_without_its_cancel_cause_is_a_defe
     """The attempts read names the cancel cause of a stopped attempt, so the client never makes one up."""
     cause = wo.ReadAttemptsAnsAttemptsItemCauseStoppedAtStopRequest()
     item = cast('Any', SimpleNamespace(cause=cause, error_data=None, ended_by='WORKER'))  # SAFETY: a `SimpleNamespace` with the members that `_decode_attempt_end` reads stands in for one attempt row of the core
-    with pytest.raises(HorsiesDefect, match='never as a stop request'):
+    with pytest.raises(PerennialDefect, match='never as a stop request'):
         _decode_attempt_end(item, _ENDED_AT)
 
 
@@ -314,15 +314,15 @@ def test_a_reason_with_no_label_fails_loudly_and_does_not_get_the_invalid_call_l
 
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:
     connection = SimpleNamespace(execute=lambda _sql, _params: object())  # pyright: ignore[reportUnknownLambdaType]  # SAFETY: the stand-in `execute` takes any arguments and returns a bare object: a driver result without rows, a list or a row count
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         # SAFETY: the stand-in connection has the `execute` member that `_exec_generic_sync` reads
         _exec_generic_sync(cast('Any', connection), _Statement(sql='select 1', named_sql='select 1', params=[], shape='ROWS'))
     assert raised.value.subject == 'caller_tx'
 
 
 def test_a_signal_class_without_a_buffer_limit_is_a_defect() -> None:
-    from horsies.core.compile import _declared_buffer_limit  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+    from perennial.core.compile import _declared_buffer_limit  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
-    with pytest.raises(HorsiesDefect) as raised:
+    with pytest.raises(PerennialDefect) as raised:
         _declared_buffer_limit(_UndecoratedSignal)
     assert '_UndecoratedSignal' in raised.value.cause

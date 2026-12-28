@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Instant } from "../../horsies/src/engine/value_kinds.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Instant } from "../../perennial/src/engine/value_kinds.ts";
 import { decodeSchemaBytes, encodeSchemaBytes } from "../support/schema_throwing.ts";
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
@@ -95,13 +95,13 @@ describe("what h.instant() writes", () => {
   });
 
   test("an instant outside the years 1 to 9999, and an invalid Date, are a defect of the code that makes them", () => {
-    assert.throws(() => Instant.fromEpochMicroseconds(253_402_300_800_000_000n), { name: "HorsiesDefect" });
-    assert.throws(() => Instant.fromEpochMicroseconds(-62_135_596_800_000_001n), { name: "HorsiesDefect" });
-    assert.throws(() => Instant.fromDate(new Date(Number.NaN)), { name: "HorsiesDefect" });
+    assert.throws(() => Instant.fromEpochMicroseconds(253_402_300_800_000_000n), { name: "PerennialDefect" });
+    assert.throws(() => Instant.fromEpochMicroseconds(-62_135_596_800_000_001n), { name: "PerennialDefect" });
+    assert.throws(() => Instant.fromDate(new Date(Number.NaN)), { name: "PerennialDefect" });
 
     const value = new Date(Date.UTC(2026, 0, 1));
 
     value.setUTCFullYear(10_000);
-    assert.throws(() => Instant.fromDate(value), { name: "HorsiesDefect" });
+    assert.throws(() => Instant.fromDate(value), { name: "PerennialDefect" });
   });
 });

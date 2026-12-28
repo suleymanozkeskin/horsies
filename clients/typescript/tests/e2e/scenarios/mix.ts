@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -25,7 +25,7 @@ export const RECOVERY_BOUND = H.Duration.milliseconds(DEATH_SPAN_MS + 2 * REAPER
 export const LOOP_BLOCK_BOUND = H.Duration.seconds(120);
 
 export async function sendTask(
-  app: H.Horsies,
+  app: H.Perennial,
   task: invariants.AnyTaskDefinition,
   value: unknown,
 ): Promise<invariants.AnyTaskRunRef> {
@@ -88,7 +88,7 @@ export function killChild(worker: WorkerProcess, pid: number): void {
 }
 
 export async function taskStepRun(
-  app: H.Horsies,
+  app: H.Perennial,
   root: invariants.AnyWorkflowRunRef,
   number: number,
   task: invariants.AnyTaskDefinition,
@@ -132,7 +132,7 @@ export function stateChangeTime(
 }
 
 export async function waitStateChange(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   state: H.WorkflowRunStateCode,
   cause: H.StateChangeCause,
@@ -172,7 +172,7 @@ export async function effectTime(url: string, effect: string, key: string): Prom
   return found;
 }
 
-export async function waitNotEnded(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+export async function waitNotEnded(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<void> {
   const waited = await invariants.waitWorkflow(app, run, H.Duration.microseconds(0));
 
   assert.equal(waited.kind, "STILL_OPEN", `${run.id.toText()} ended while a thread body still runs: ${JSON.stringify(waited)}`);
@@ -184,7 +184,7 @@ export async function waitNotEnded(app: H.Horsies, run: invariants.AnyWorkflowRu
  * the caller gave at the start) while the thread body stands at `threadGate`. The run is then ending and has not
  * ended; then the gate opens. Gives the time of the ENDING state change and the end of the run. */
 export async function stopRunWhileThreadBodyRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   root: invariants.AnyWorkflowRunRef,
   key: string,
@@ -229,7 +229,7 @@ export async function stopRunWhileThreadBodyRuns(
 /** history_matches_effects: the thread body applied its effect after the run began to end; its attempt ended after
  * that and before the run's end event; the step ended cancelled by the workflow ending. */
 export async function checkThreadStepEndedBetween(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   root: invariants.AnyWorkflowRunRef,
   threadRun: invariants.AnyTaskRunRef,

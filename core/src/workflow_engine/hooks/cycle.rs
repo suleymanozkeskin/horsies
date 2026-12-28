@@ -1,4 +1,4 @@
-//! The hook graph check of `horsies check`: a cycle that holds a hook edge.
+//! The hook graph check of `perennial check`: a cycle that holds a hook edge.
 //!
 //! The graph's nodes are workflow definitions. An edge from W to X is a hook
 //! edge when a run hook or a step hook of W targets X, and a child edge when W

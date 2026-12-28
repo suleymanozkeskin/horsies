@@ -7,7 +7,7 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    default-bounds, glibc bytes in use on fast; ``derive_l49_parent_memory_bounds``); fused
    batches <= 64 rows and <= 8 MiB (except one row); queue_full == 0; held count back to 0; no
    end given up at its span end
-   (``horsies_finalize_span_ended_total`` unchanged per worker); each held result stored once by
+   (``perennial_finalize_span_ended_total`` unchanged per worker); each held result stored once by
    the worker. The child RSS slope over the held count is diagnostics only: the child reads its
    RSS when it builds the frame of an end, while that result is alive.
 2. ``L49-count-fill`` (variant b): 64 KiB results; the count fills first (16 held ends per
@@ -26,7 +26,7 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    ``wave_two_release_s`` (17 s fast / 71 s default), so their spans are open the return
    allowance after the return (28 s fast / 119 s default). Each cut end is judged by its own
    span: given up and recovered ``WORKER_CRASHED``, stored once, or either in the band between.
-   ``horsies_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
+   ``perennial_finalize_span_ended_total`` matches, held count returns to 0, workers stay up. A cut
    end not read by the beat read bound is INCONCLUSIVE. This is not the full failover past the
    span: on fast the span equals ``RB``, so a full outage past the span ends in exit 79.
 
@@ -62,7 +62,7 @@ from uuid import UUID
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
 from faults.tier1.harness.compat_api import Succeeded, TaskHandle, is_ok
 from faults.tier1.harness.docker_ctl import ContainerState
@@ -553,7 +553,7 @@ def _cut_ends_from_090_sources(
         row = cut_end_row(read)
         # In 0.9.0 there is no per-task AttemptRecordEndWriteSpanEnded event;
         # SPAN_ENDED_METRIC checks exact equality between recovered cut ends
-        # and horsies_end_path_span_ended_total delta per worker.
+        # and perennial_end_path_span_ended_total delta per worker.
         span_event = (
             L49SpanEndedEvent.ROW_UNCHANGED
             if row is L49CutEndRow.RECOVERED_WORKER_CRASHED
@@ -705,7 +705,7 @@ async def _start_l49_stack(
     *,
     start_reaper: bool,
     memory_limit_bytes: int,
-) -> tuple[Horsies, Any, Any, dict[str, ContainerState], dict[str, L49WorkerMetricsSnapshot]]:
+) -> tuple[Perennial, Any, Any, dict[str, ContainerState], dict[str, L49WorkerMetricsSnapshot]]:
     """Reset the sync cluster, start PgBouncer + wire tap + 4 L49 workers under a memory limit.
 
     The parent memory logs of earlier sub-cases are removed before the workers start.
@@ -764,7 +764,7 @@ async def _start_l49_stack(
         await tier2_env.wait_worker_liveness_held(wid)
 
     hc = await prod_app.send(fault_l49_echo, {'label': 'l49_warmup'})
-    if not isinstance(hc, horsies.Sent):
+    if not isinstance(hc, perennial.Sent):
         raise _PreFaultSetupError(f'L49 warmup send failed: {hc}')
     await wait_task_detail(prod_app, UUID(db_uuid_of(hc.run)), timeout_s=WARMUP_TASK_TIMEOUT_S)
 
@@ -777,7 +777,7 @@ async def _start_l49_stack(
 
 async def _occupy_all_64_seats(
     tier2_env: Tier2FaultEnv,
-    prod_app: horsies.AsyncHorsies,
+    prod_app: perennial.AsyncPerennial,
     *,
     run_id: str,
     prefix: str,
@@ -805,7 +805,7 @@ async def _occupy_all_64_seats(
                 'hold_timeout_s': hold_timeout_s,
             },
         )
-        if not isinstance(res, horsies.Sent):
+        if not isinstance(res, perennial.Sent):
             raise _PreFaultSetupError(f'Failed to enqueue {case_id}: {res}')
         tid = UUID(db_uuid_of(res.run))
         if ref_map is not None:
@@ -845,7 +845,7 @@ def _write_gate_payload(tier2_env: Tier2FaultEnv, run_id: str, gate_name: str, t
 
 async def _cleanup_l49_stack(
     tier2_env: Tier2FaultEnv,
-    prod_app: horsies.AsyncHorsies | None,
+    prod_app: perennial.AsyncPerennial | None,
     run_id: str,
     all_gates: list[str],
 ) -> list[str]:
@@ -962,7 +962,7 @@ async def _run_short_failover_variant(
         results_per_worker=ends_per_worker,
     )
 
-    prod_app: horsies.AsyncHorsies | None = None
+    prod_app: perennial.AsyncPerennial | None = None
     ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
@@ -1093,7 +1093,7 @@ async def _run_short_failover_variant(
         if variant is L49Variant.BYTES_FILL and prod_repointed:
             for p_idx in range(L49_CLAIM_PROBE_COUNT):
                 p_res = await prod_app.send(fault_l49_echo, {'label': f'{run_id}_claim_probe_{p_idx:02d}'})
-                if not isinstance(p_res, horsies.Sent):
+                if not isinstance(p_res, perennial.Sent):
                     raise _L49ObservationError(f'claim probe {p_idx} send failed: {p_res}')
                 p_tid = UUID(db_uuid_of(p_res.run))
                 probe_task_ids.append(p_tid)
@@ -1150,7 +1150,7 @@ async def _run_short_failover_variant(
             stored_once = (
                 detail.task_row.status == 'COMPLETED'
                 and len(detail.attempts) == 1
-                and isinstance(res, horsies.Completed)
+                and isinstance(res, perennial.Completed)
                 and isinstance(res.value, str)
                 and len(res.value) == payload_bytes
                 and res.value.startswith(f'{case_id}:')
@@ -1355,7 +1355,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         + 4 * core_bounds.per_end_payload_bytes
     )
 
-    prod_app: horsies.AsyncHorsies | None = None
+    prod_app: perennial.AsyncPerennial | None = None
     ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
@@ -1446,7 +1446,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
                         'hold_timeout_s': hold_timeout_s,
                     },
                 )
-                if not isinstance(sent, horsies.Sent):
+                if not isinstance(sent, perennial.Sent):
                     raise _PreFaultSetupError(f'enqueue {case_id} refused: {sent}')
                 tid = UUID(db_uuid_of(sent.run))
                 ref_map[tid] = sent.run
@@ -1470,7 +1470,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             with psycopg.connect(tier2_env.primary_direct_db_url, autocommit=True, connect_timeout=5) as wconn:
                 with wconn.cursor() as wcur:
                     wcur.execute(
-                        'SELECT worker_id FROM horsies.horsies_workers WHERE hostname = %s '
+                        'SELECT worker_id FROM perennial.perennial_workers WHERE hostname = %s '
                         'ORDER BY worker_id DESC LIMIT 1',
                         (target_state.hostname,),
                     )
@@ -1578,7 +1578,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             with psycopg.connect(tier2_env.standby_direct_db_url, autocommit=True, connect_timeout=5) as dconn:
                 with dconn.cursor() as dcur:
                     dcur.execute(
-                        'SELECT dead_at IS NOT NULL FROM horsies.horsies_workers WHERE worker_id = %s',
+                        'SELECT dead_at IS NOT NULL FROM perennial.perennial_workers WHERE worker_id = %s',
                         (target_worker_db_id,),
                     )
                     drow = dcur.fetchone()
@@ -1717,7 +1717,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
         results_per_worker=L49_BYTES_VARIANT_ENDS_PER_WORKER,
     )
 
-    prod_app: horsies.AsyncHorsies | None = None
+    prod_app: perennial.AsyncPerennial | None = None
     ref_map: dict[UUID, Any] = {}
     all_gates: list[str] = []
     expected_task_ids: list[str] = []
@@ -1794,7 +1794,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
                 with wconn.cursor() as wcur:
                     for svc in L49_WORKER_SERVICES:
                         wcur.execute(
-                            'SELECT worker_id FROM horsies.horsies_workers WHERE hostname = %s '
+                            'SELECT worker_id FROM perennial.perennial_workers WHERE hostname = %s '
                             'ORDER BY worker_id DESC LIMIT 1',
                             (worker_states[svc].hostname,),
                         )
@@ -1935,7 +1935,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
             with psycopg.connect(tier2_env.standby_direct_db_url, autocommit=True, connect_timeout=5) as dconn:
                 with dconn.cursor() as dcur:
                     dcur.execute(
-                        'SELECT COUNT(*) FROM horsies.horsies_workers '
+                        'SELECT COUNT(*) FROM perennial.perennial_workers '
                         'WHERE worker_id = ANY(%s) AND dead_at IS NOT NULL',
                         (worker_db_ids,),
                     )

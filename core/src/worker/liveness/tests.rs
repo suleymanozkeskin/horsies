@@ -211,7 +211,7 @@ async fn register_worker_allocates_fresh_worker_id_per_start() {
 
     let beat_counts: Vec<i64> = client
         .query(
-            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = ANY($1) ORDER BY worker_id",
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = ANY($1) ORDER BY worker_id",
             &[&vec![first.worker_id, second.worker_id]],
         )
         .await
@@ -257,7 +257,7 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
 
     let stored_count: i64 = client
         .query_one(
-            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -269,8 +269,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     let drain_cmd_id = uuid::Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET drain_requested_at = horsies.horsies_now(), drain_command_id = $2 \
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = $2 \
              WHERE worker_id = $1",
             &[&ids.worker_id, &drain_cmd_id],
         )
@@ -291,8 +291,8 @@ async fn write_worker_beat_updates_counter_returns_drain_and_detects_declared_de
     // Reaper marks worker dead: next beat returns DeclaredDead (0 rows).
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&ids.worker_id],
         )
@@ -364,7 +364,7 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
     loop {
         let count: i64 = client
             .query_one(
-                "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+                "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
                 &[&ids.worker_id],
             )
             .await
@@ -390,12 +390,12 @@ async fn beat_runtime_advances_beats_emits_leases_and_triggers_drain_token() {
         }
     }
 
-    // Trigger operator drain on horsies_workers and verify drain_token + gate close.
+    // Trigger operator drain on perennial_workers and verify drain_token + gate close.
     let drain_cmd_id = uuid::Uuid::new_v4();
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET drain_requested_at = horsies.horsies_now(), drain_command_id = $2 \
+            "UPDATE perennial.perennial_workers \
+             SET drain_requested_at = perennial.perennial_now(), drain_command_id = $2 \
              WHERE worker_id = $1",
             &[&ids.worker_id, &drain_cmd_id],
         )
@@ -479,14 +479,17 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // Block all beat updates on horsies_workers using an exclusive table lock
+    // Block all beat updates on perennial_workers using an exclusive table lock
     // in a separate transaction while keeping the main pool healthy.
     let mut blocker = db.connect().await;
     let blocker_tx = blocker.transaction().await.expect("start lock tx");
     blocker_tx
-        .execute("LOCK TABLE horsies.horsies_workers IN EXCLUSIVE MODE", &[])
+        .execute(
+            "LOCK TABLE perennial.perennial_workers IN EXCLUSIVE MODE",
+            &[],
+        )
         .await
-        .expect("acquire exclusive lock on horsies_workers");
+        .expect("acquire exclusive lock on perennial_workers");
 
     // Verify main pool remains completely healthy while beats are blocked.
     let ping_stmt = crate::db::TypedStatement::new("main_pool_ping", "SELECT 1::int4 AS ok", &[]);
@@ -498,7 +501,7 @@ async fn watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy(
             WorkDeadline::caller_work(Duration::from_secs(5)),
         )
         .await
-        .expect("main pool stays healthy while horsies_workers is locked");
+        .expect("main pool stays healthy while perennial_workers is locked");
     assert_eq!(ping_rows.len(), 1);
 
     // Wait for the monotonic watchdog to fire self-stop.
@@ -616,8 +619,8 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
     // Reaper marks this worker dead.
     client
         .execute(
-            "UPDATE horsies.horsies_workers \
-             SET dead_at = greatest(horsies.horsies_now(), alive_at) \
+            "UPDATE perennial.perennial_workers \
+             SET dead_at = greatest(perennial.perennial_now(), alive_at) \
              WHERE worker_id = $1",
             &[&ids.worker_id],
         )
@@ -660,7 +663,7 @@ async fn beat_runtime_self_stops_immediately_when_declared_dead_by_reaper() {
 /// stop comes from the end path.
 #[tokio::test]
 async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exit_5() {
-    const NO_SERVER_URL: &str = "postgresql://horsies@127.0.0.1:1/horsies";
+    const NO_SERVER_URL: &str = "postgresql://perennial@127.0.0.1:1/perennial";
     const STOP_SEEN_WITHIN: Duration = Duration::from_secs(5);
     let beat_pool = Arc::new(test_beat_pool(NO_SERVER_URL));
     let liveness = LivenessState::new(CancellationToken::new());
@@ -844,7 +847,7 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
         .expect("register worker");
     let recorded: i64 = client
         .query_one(
-            "SELECT schema_version FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT schema_version FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&ids.worker_id],
         )
         .await
@@ -854,7 +857,7 @@ async fn a_beat_reads_the_schema_maxima_and_the_worker_records_its_schema_versio
 
     client
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'compatible later', now(), '\\x00'::bytea, 0, 1), \
@@ -958,7 +961,7 @@ async fn a_beat_that_reads_a_minimum_above_the_build_stops_the_worker_without_th
 
     client
         .execute(
-            "INSERT INTO horsies.horsies_migrations \
+            "INSERT INTO perennial.perennial_migrations \
                  (version, description, installed_on, checksum, execution_time, \
                   min_compatible_version) \
              VALUES (2, 'breaking later', now(), '\\x00'::bytea, 0, 2)",
@@ -1071,7 +1074,7 @@ async fn a_worker_that_is_declared_dead_stops_at_the_notice() {
 async fn beat_count_of(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
     client
         .query_one(
-            "SELECT beat_count FROM horsies.horsies_workers WHERE worker_id = $1",
+            "SELECT beat_count FROM perennial.perennial_workers WHERE worker_id = $1",
             &[&worker_id],
         )
         .await
@@ -1099,7 +1102,7 @@ async fn declare_dead_as_a_reaper(db: &TestDatabase, client: &tokio_postgres::Cl
     }
     assert_eq!(declared.len(), 1);
     client
-        .batch_execute("SELECT horsies.horsies_send_owed_notices(100)")
+        .batch_execute("SELECT perennial.perennial_send_owed_notices(100)")
         .await
         .expect("send the owed notices");
     pool.close();

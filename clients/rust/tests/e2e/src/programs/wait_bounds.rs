@@ -20,8 +20,8 @@
 use std::fmt::{self, Debug};
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, ChangeOf, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, EndRequest, Execution, NoError,
@@ -143,7 +143,7 @@ fn check_stand_gate(answer: Result<StoppableGateAnswer, LedgerError>) {
 
 pub struct Tick;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for Tick {
     const NAME: &'static str = "dur01_tick";
     type Input = OfDesk;
@@ -166,7 +166,7 @@ macro_rules! async_program {
 
             pub struct Stand;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Stand {
                 const NAME: &'static str = "dur01_stand";
                 type Input = OfDesk;
@@ -190,7 +190,7 @@ macro_rules! async_program {
 
             pub struct Courier;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Courier {
                 const NAME: &'static str = "dur01_courier";
                 type Input = OfDesk;
@@ -213,7 +213,7 @@ macro_rules! async_program {
 
             pub struct Desk;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Desk {
                 const NAME: &'static str = "dur01_desk";
                 const VERSION: u16 = 1;
@@ -295,7 +295,7 @@ pub mod shared_thread {
 
     pub struct Stand;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Stand {
         const NAME: &'static str = "dur01_stand";
         type Input = OfDesk;
@@ -315,7 +315,7 @@ pub mod shared_thread {
 
     pub struct Courier;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for Courier {
         const NAME: &'static str = "dur01_courier";
         type Input = OfDesk;
@@ -335,7 +335,7 @@ pub mod shared_thread {
 
     pub struct Desk;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for Desk {
         const NAME: &'static str = "dur01_desk";
         const VERSION: u16 = 1;

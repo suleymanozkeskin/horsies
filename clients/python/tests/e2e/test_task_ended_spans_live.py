@@ -16,7 +16,7 @@ import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
-import horsies
+import perennial
 from tests.e2e import task_behaviour_apps as apps
 from tests.e2e.test_six_programs_live_worker import (
     _producer,
@@ -141,10 +141,10 @@ def _start_collector() -> tuple[http.server.ThreadingHTTPServer, Collector]:
 async def _spans_named(collector: Collector, task_name: str, *, wait_s: float = 12.0) -> list[SpanFacts]:
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        found = [s for s in collector.spans() if s.attributes.get('horsies.task.name') == task_name]
+        found = [s for s in collector.spans() if s.attributes.get('perennial.task.name') == task_name]
         if found:
             await asyncio.sleep(3.0)  # a second span for the same attempt would arrive within the flush interval
-            return [s for s in collector.spans() if s.attributes.get('horsies.task.name') == task_name]
+            return [s for s in collector.spans() if s.attributes.get('perennial.task.name') == task_name]
         await asyncio.sleep(0.2)
     raise AssertionError(f'no span for {task_name}: {len(collector.bodies)} POST bodies, spans={collector.spans()}')
 
@@ -153,18 +153,18 @@ async def _spans_of_each(collector: Collector, task_names: tuple[str, ...], *, w
     """The spans of each task name, once every name has one and a late second span for the same attempt had time to come."""
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        seen = {span.attributes.get('horsies.task.name') for span in collector.spans()}
+        seen = {span.attributes.get('perennial.task.name') for span in collector.spans()}
         if all(name in seen for name in task_names):
             await asyncio.sleep(3.0)
             break
         await asyncio.sleep(0.2)
     spans = collector.spans()
-    return {name: [s for s in spans if s.attributes.get('horsies.task.name') == name] for name in task_names}
+    return {name: [s for s in spans if s.attributes.get('perennial.task.name') == name] for name in task_names}
 
 
 def _tracer() -> trace.Tracer:
     provider = TracerProvider()
-    return provider.get_tracer('horsies-test')
+    return provider.get_tracer('perennial-test')
 
 
 @pytest.mark.e2e
@@ -175,7 +175,7 @@ async def test_an_isolated_task_killed_at_its_timeout_gets_one_worker_made_span_
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-send') as sending:
@@ -186,11 +186,11 @@ async def test_an_isolated_task_killed_at_its_timeout_gets_one_worker_made_span_
     finally:
         server.shutdown()
     # guarantee: O5
-    assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+    assert _failure_code(out) is perennial.BuiltInCode.TASK_TIMEOUT
     assert len(spans) == 1, spans
     span = spans[0]
     assert span.attributes['error.type'] == 'TASK_TIMEOUT'
-    assert span.attributes['horsies.attempt'] == 1
+    assert span.attributes['perennial.attempt'] == 1
     assert span.trace_id == sent_trace
     assert span.status_code == 2  # STATUS_CODE_ERROR
 
@@ -203,12 +203,12 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-start'):
                     started = await _start_ready(app, apps.timeout_graph, apps.Hold(seconds=60, path=str(tmp_path / 'p')))
-                    assert isinstance(started, horsies.Started), started
+                    assert isinstance(started, perennial.Started), started
                 await _end(app, started.run)
                 spans = await _spans_named(collector, 'lv_hold_isolated')
     finally:
@@ -216,9 +216,9 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     assert len(spans) == 1, spans
     span = spans[0]
     assert span.attributes['error.type'] == 'TASK_TIMEOUT'
-    assert span.attributes['horsies.step.seq'] == 1, span.attributes
-    assert 'horsies.workflow.node_index' not in span.attributes, span.attributes
-    assert span.attributes['horsies.workflow.root_id'] == started.run.id.to_text(), span.attributes
+    assert span.attributes['perennial.step.seq'] == 1, span.attributes
+    assert 'perennial.workflow.node_index' not in span.attributes, span.attributes
+    assert span.attributes['perennial.workflow.root_id'] == started.run.id.to_text(), span.attributes
 
 
 @pytest.mark.e2e
@@ -227,12 +227,12 @@ async def test_a_graph_node_span_is_in_the_trace_of_the_start_of_its_graph(db_ur
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-start') as starting:
                     started = await _start_ready(app, apps.chain_graph, 1)
-                    assert isinstance(started, horsies.Started), started
+                    assert isinstance(started, perennial.Started), started
                     start_trace = f'{starting.get_span_context().trace_id:032x}'
                 await _end(app, started.run)
                 spans = await _spans_of_each(collector, _CHAIN_NODES)
@@ -276,20 +276,20 @@ async def test_a_send_with_a_carrier_over_the_bound_goes_on_with_no_trace_and_th
     set_global_textmap(_HugePropagator())
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-send'):
                     sent = await app.send(apps.async_value, 7)
-                assert isinstance(sent, horsies.Sent), sent
+                assert isinstance(sent, perennial.Sent), sent
                 ended = await _end(app, sent.run)
                 state = await app.state(sent.run)
     finally:
         server.shutdown()
         set_global_textmap(original)
-    assert isinstance(ended, horsies.Completed), ended
+    assert isinstance(ended, perennial.Completed), ended
     assert ended.value == 7
-    assert isinstance(state, horsies.Found), state
+    assert isinstance(state, perennial.Found), state
     assert state.value.trace_id is None
 
 
@@ -301,7 +301,7 @@ async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_w
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 run = await _sent(app, apps.shared_timeout_2s, apps.Hold(seconds=60, path=str(tmp_path / 'p')))
@@ -309,11 +309,11 @@ async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_w
                 spans = await _spans_named(collector, 'lv_shared_timeout_2s')
     finally:
         server.shutdown()
-    assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+    assert _failure_code(out) is perennial.BuiltInCode.TASK_TIMEOUT
     assert len(spans) == 1, spans
     assert spans[0].attributes['error.type'] == 'TASK_TIMEOUT'
-    assert spans[0].attributes['horsies.execution'] in {'SHARED_ASYNC', 'shared_async'}
-    assert spans[0].attributes['horsies.attempt.end'] == 'timed_out'
+    assert spans[0].attributes['perennial.execution'] in {'SHARED_ASYNC', 'shared_async'}
+    assert spans[0].attributes['perennial.attempt.end'] == 'timed_out'
     assert spans[0].status_code == 2  # STATUS_CODE_ERROR
 
 
@@ -328,12 +328,12 @@ async def test_a_shared_task_that_its_child_ended_at_its_deadline_has_one_span_w
     ],
 )
 async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_send(
-    db_url: str, task: horsies.Task[int, int, Never], task_name: str, execution: str
+    db_url: str, task: perennial.Task[int, int, Never], task_name: str, execution: str
 ) -> None:
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-send') as sending:
@@ -343,16 +343,16 @@ async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_
                 spans = await _spans_named(collector, task_name)
     finally:
         server.shutdown()
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
     assert len(spans) == 1, spans
     span = spans[0]
     assert span.trace_id == f'{sent_context.trace_id:032x}'
     assert span.parent_span_id == f'{sent_context.span_id:016x}'
-    assert span.attributes['horsies.attempt'] == 1
-    assert span.attributes['horsies.execution'] == execution
-    assert span.attributes['horsies.attempt.end'] == 'returned'
+    assert span.attributes['perennial.attempt'] == 1
+    assert span.attributes['perennial.execution'] == execution
+    assert span.attributes['perennial.attempt.end'] == 'returned'
     assert 'error.type' not in span.attributes
-    assert 'horsies.workflow.id' not in span.attributes
+    assert 'perennial.workflow.id' not in span.attributes
     assert span.status_code == 0  # STATUS_CODE_UNSET
 
 
@@ -362,7 +362,7 @@ async def test_a_task_that_its_child_completed_has_one_span_in_the_trace_of_its_
     ('task', 'task_name', 'argument', 'error_type', 'ended_as'),
     [
         pytest.param(apps.declared_failure, 'lv_declared_failure', 'no good', 'LV_DECLARED_FAILURE', apps.DeclaredFailure, id='declared_error_isolated'),
-        pytest.param(apps.raises_unhandled, 'lv_raises_unhandled', 3, 'UNHANDLED_EXCEPTION', horsies.NotCompleted, id='raised_shared_async'),
+        pytest.param(apps.raises_unhandled, 'lv_raises_unhandled', 3, 'UNHANDLED_EXCEPTION', perennial.NotCompleted, id='raised_shared_async'),
     ],
 )
 async def test_a_task_that_its_child_failed_has_one_span_with_its_error_code(
@@ -371,7 +371,7 @@ async def test_a_task_that_its_child_failed_has_one_span_with_its_error_code(
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 with _tracer().start_as_current_span('test-send') as sending:
@@ -385,7 +385,7 @@ async def test_a_task_that_its_child_failed_has_one_span_with_its_error_code(
     assert len(spans) == 1, spans
     span = spans[0]
     assert span.trace_id == sent_trace
-    assert span.attributes['horsies.attempt.end'] == 'failed'
+    assert span.attributes['perennial.attempt.end'] == 'failed'
     assert span.attributes['error.type'] == error_type
     assert span.status_code == 2  # STATUS_CODE_ERROR
 
@@ -401,15 +401,15 @@ def _assert_chain_spans_name_their_nodes(
     for name, found in spans.items():
         assert len(found) == 1, (name, found)
         attributes = found[0].attributes
-        assert attributes['horsies.workflow.id'] == workflow_id, (name, attributes)
-        assert attributes['horsies.workflow.root_id'] == root_id, (name, attributes)
-        assert attributes['horsies.attempt.end'] == 'returned', (name, attributes)
-        step_number = attributes['horsies.step.seq']
+        assert attributes['perennial.workflow.id'] == workflow_id, (name, attributes)
+        assert attributes['perennial.workflow.root_id'] == root_id, (name, attributes)
+        assert attributes['perennial.attempt.end'] == 'returned', (name, attributes)
+        step_number = attributes['perennial.step.seq']
         assert isinstance(step_number, int), (name, attributes)
-        assert 'horsies.workflow.node_index' not in attributes, (name, attributes)
+        assert 'perennial.workflow.node_index' not in attributes, (name, attributes)
         step_numbers.append(step_number)
     assert step_numbers == [1, 2, 3], step_numbers
-    assert [spans[name][0].attributes['horsies.execution'] for name in _CHAIN_NODES] == [
+    assert [spans[name][0].attributes['perennial.execution'] for name in _CHAIN_NODES] == [
         'SHARED_THREAD',
         'ISOLATED',
         'SHARED_THREAD',
@@ -424,16 +424,16 @@ async def test_each_node_of_a_graph_that_its_children_completed_has_a_span_that_
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 started = await _start_ready(app, apps.chain_graph, 1)
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 out = await _end(app, started.run)
                 spans = await _spans_of_each(collector, _CHAIN_NODES)
     finally:
         server.shutdown()
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
     run_id = started.run.id.to_text()
     _assert_chain_spans_name_their_nodes(spans, workflow_id=run_id, root_id=run_id)
 
@@ -446,18 +446,18 @@ async def test_each_node_of_a_graph_that_a_durable_body_ran_as_a_child_names_the
     server, collector = _start_collector()
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 started = await _start_ready(app, apps.graph_under_durable, 1)
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 out = await _end(app, started.run)
                 spans = await _spans_of_each(collector, _CHAIN_NODES)
     finally:
         server.shutdown()
-    assert isinstance(out, horsies.Completed), out
+    assert isinstance(out, perennial.Completed), out
     root_id = started.run.id.to_text()
-    workflow_ids = {found[0].attributes['horsies.workflow.id'] for found in spans.values()}
+    workflow_ids = {found[0].attributes['perennial.workflow.id'] for found in spans.values()}
     assert len(workflow_ids) == 1, workflow_ids
     (graph_id,) = workflow_ids
     assert graph_id != root_id  # the graph is a child run: its nodes name it, and the durable run as the root
@@ -471,23 +471,23 @@ async def test_a_send_and_a_start_made_by_a_durable_body_continue_the_trace_of_t
     body_trace_id = f'{uuid.uuid4().int:032x}'
     try:
         endpoint = f'http://127.0.0.1:{server.server_address[1]}/v1/traces'
-        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'HORSIES_OTLP_ENDPOINT': endpoint}):
+        async with _running_worker(_locator('live_spans_app'), db_url, extra_env={'PERENNIAL_OTLP_ENDPOINT': endpoint}):
             async with _producer(apps.LIVE_DEFS, db_url) as app:
                 await _wait_for_live_worker(app)
                 started = await _start_ready(app, apps.trace_parent, apps.Traced(trace_id=body_trace_id, value=5))
-                assert isinstance(started, horsies.Started), started
+                assert isinstance(started, perennial.Started), started
                 out = await _end(app, started.run)
                 spans = await _spans_of_each(collector, ('lv_async_value',))
-                assert isinstance(out, horsies.Completed), out
-                child_id = horsies.WorkflowRunId.parse(out.value)
-                assert isinstance(child_id, horsies.Ok), child_id
-                child_state = await app.state(horsies.DurableRunRef.of_id(child_id.value))
+                assert isinstance(out, perennial.Completed), out
+                child_id = perennial.WorkflowRunId.parse(out.value)
+                assert isinstance(child_id, perennial.Ok), child_id
+                child_state = await app.state(perennial.DurableRunRef.of_id(child_id.value))
     finally:
         server.shutdown()
     sent_spans = spans['lv_async_value']
     assert len(sent_spans) == 1, sent_spans
     assert sent_spans[0].trace_id == body_trace_id
     assert sent_spans[0].parent_span_id == f'{apps.BODY_SPAN_ID:016x}'
-    assert isinstance(child_state, horsies.Found), child_state
+    assert isinstance(child_state, perennial.Found), child_state
     assert child_state.value.trace_id is not None
     assert uuid.UUID(child_state.value.trace_id).int == int(body_trace_id, 16)

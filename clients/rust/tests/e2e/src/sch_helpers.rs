@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Timelike, Utc};
-use horsies::{
+use perennial::{
     Client, Fire, FireRefusalCode, PageRequest, Timestamp, WorkflowRef, WorkflowRunFacts,
     WorkflowRunId,
 };
@@ -38,7 +38,7 @@ pub fn fire_time(entry: &Fire) -> Timestamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiredFire {
     pub fire_time: Timestamp,
-    pub run_id: horsies::RunId,
+    pub run_id: perennial::RunId,
     pub skipped_before: u32,
 }
 
@@ -153,8 +153,8 @@ pub async fn check_catch_up<W>(
         fires_after.len()
     );
     let first_run = match &fires_after[0].run_id {
-        horsies::RunId::Workflow(id) => id.clone(),
-        horsies::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
+        perennial::RunId::Workflow(id) => id.clone(),
+        perennial::RunId::Task(id) => panic!("{subject}: a fired run of a task schedule: {id}"),
     };
     let first = app
         .state(&target_ref(first_run))

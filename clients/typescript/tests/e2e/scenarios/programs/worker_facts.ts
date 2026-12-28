@@ -11,7 +11,7 @@ import {
   type TaskDefinition,
   type TaskImplementation,
   type Worker,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { RETENTION, scenarioDefinitions } from "./common.ts";
 

@@ -1,7 +1,7 @@
 // The `ts` code blocks of the agent skill files, built into one module per page so that a block cannot drift from the
 // client.
 //
-// Skill files: `horsies/.agents/skills/horsies/*.md`. A page is checked in two steps: `tsc --noEmit` over its module
+// Skill files: `perennial/.agents/skills/perennial/*.md`. A page is checked in two steps: `tsc --noEmit` over its module
 // with the strictness of `tests/tsconfig.json`, and an import of it. A block marked `run NAME` also names an
 // `export async function NAME(url: string): Promise<void>` that the test calls on a fresh test database.
 //
@@ -24,7 +24,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-export const SKILL_DIR: string = path.resolve(import.meta.dirname, "../../horsies/.agents/skills/horsies");
+export const SKILL_DIR: string = path.resolve(import.meta.dirname, "../../perennial/.agents/skills/perennial");
 const TESTS_ROOT: string = path.resolve(import.meta.dirname, "..");
 const CLIENT_ROOT: string = path.resolve(TESTS_ROOT, "..");
 const TSC: string = path.join(TESTS_ROOT, "node_modules/typescript/bin/tsc");
@@ -243,10 +243,10 @@ export function skillPages(): string[] {
     .sort();
 }
 
-/** `HORSIES_SKILL_PAGE=tasks.md` limits `allModules` to one page, for work on a page. */
+/** `PERENNIAL_SKILL_PAGE=tasks.md` limits `allModules` to one page, for work on a page. */
 export function allModules(): SkillModule[] {
   const modules: SkillModule[] = [];
-  const only = process.env["HORSIES_SKILL_PAGE"];
+  const only = process.env["PERENNIAL_SKILL_PAGE"];
 
   for (const page of skillPages()) {
     if (only !== undefined && page !== only) {
@@ -277,7 +277,7 @@ export function writeModules(modules: readonly SkillModule[], folder: string): v
   const config = {
     extends: path.join(TESTS_ROOT, "tsconfig.json"),
     compilerOptions: {
-      paths: { horsies: [path.join(CLIENT_ROOT, "horsies/src/index.ts")] },
+      paths: { "perennial-engine": [path.join(CLIENT_ROOT, "perennial/src/index.ts")] },
       typeRoots: [path.join(CLIENT_ROOT, "node_modules/@types")],
       // An example shows names that it may not use again, and a page defines a name once.
       noUnusedLocals: false,

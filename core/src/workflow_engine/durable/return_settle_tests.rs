@@ -127,7 +127,7 @@ async fn end_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<Vec<u8>>, Option
         .db
         .client()
         .query_one(
-            "SELECT state, result_or_error, ending_cause FROM horsies.horsies_workflow_runs \
+            "SELECT state, result_or_error, ending_cause FROM perennial.perennial_workflow_runs \
              WHERE id = $1",
             &[&run],
         )
@@ -277,7 +277,7 @@ async fn queued_step_tasks_of(fx: &DurableFixture, run: Uuid) -> i64 {
     fx.db
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+            "SELECT count(*) FROM perennial.perennial_attempt_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -376,7 +376,7 @@ async fn segment_facts_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i32>, 
         .db
         .client()
         .query_one(
-            "SELECT state, segment, wake_up_state FROM horsies.horsies_workflow_runs \
+            "SELECT state, segment, wake_up_state FROM perennial.perennial_workflow_runs \
              WHERE id = $1",
             &[&run],
         )
@@ -542,7 +542,7 @@ async fn after_the_release_delay(fx: &DurableFixture) {
     fx.db
         .client()
         .execute(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '61 seconds')",
             &[],
         )
         .await

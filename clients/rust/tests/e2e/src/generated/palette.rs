@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDatabaseStepSpec, BlockingDatabaseStepTask,
     BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec,
     BuiltInCode, CallerTransaction, DatabaseStepCall, DatabaseStepSpec, DatabaseStepStop,
@@ -24,7 +24,7 @@ use crate::generated::palette_types::{
 
 pub const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 pub const GATED_BODY_TIMEOUT: Duration = Duration::from_secs(360);
-pub const HOLD_VARIABLE: &str = "HORSIES_GEN_HOLD";
+pub const HOLD_VARIABLE: &str = "PERENNIAL_GEN_HOLD";
 
 pub fn body_timeout() -> Duration {
     if std::env::var(HOLD_VARIABLE).is_ok() {
@@ -126,7 +126,7 @@ pub fn retry_for(name: &str) -> Retry<GenError> {
         | "gen_hook_task" => Retry::none(),
         "gen_task_declared" => Retry::fixed(3, FAST_RETRY_DELAY).on(GenError::GEN_ERROR),
         "gen_task_loss" => {
-            if std::env::var("HORSIES_GEN_PLANT").is_ok_and(|value| value == "no_loss_retry") {
+            if std::env::var("PERENNIAL_GEN_PLANT").is_ok_and(|value| value == "no_loss_retry") {
                 Retry::none()
             } else {
                 Retry::fixed(3, FAST_RETRY_DELAY).on_built_in(&LOSS_CODES)
@@ -339,7 +339,7 @@ pub fn hook_body_blocking(
 macro_rules! palette_task {
     ($ty:ident, $name:literal, async, $exec:expr) => {
         pub struct $ty;
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $ty {
             const NAME: &'static str = $name;
             type Input = WorkIn;
@@ -358,7 +358,7 @@ macro_rules! palette_task {
     };
     ($ty:ident, $name:literal, blocking, $exec:expr) => {
         pub struct $ty;
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $ty {
             const NAME: &'static str = $name;
             type Input = WorkIn;
@@ -419,7 +419,7 @@ macro_rules! palette_db_task {
 macro_rules! palette_hook_task {
     ($ty:ident, async, $exec:expr) => {
         pub struct $ty;
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $ty {
             const NAME: &'static str = "gen_hook_task";
             type Input = StepEndHookInput<WorkIn, TaskOutput, GenError>;
@@ -438,7 +438,7 @@ macro_rules! palette_hook_task {
     };
     ($ty:ident, blocking, $exec:expr) => {
         pub struct $ty;
-        #[horsies::task]
+        #[perennial::task]
         impl BlockingTask for $ty {
             const NAME: &'static str = "gen_hook_task";
             type Input = StepEndHookInput<WorkIn, TaskOutput, GenError>;
@@ -485,10 +485,10 @@ pub struct PaletteOps {
     pub blocking_new_segment:
         fn(&blocking::WorkflowContext, u8, RunIn) -> Result<NewSegment, NewSegmentReason>,
     pub durable_v1_ref:
-        fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
+        fn(perennial::WorkflowRunId) -> perennial::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
     pub durable_v2_ref:
-        fn(horsies::WorkflowRunId) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
-    pub graph_ref: fn(horsies::WorkflowRunId) -> horsies::GraphRunRef<RunIn, PaletteNodeValue>,
+        fn(perennial::WorkflowRunId) -> perennial::DurableRunRef<RunIn, PaletteNodeValue, GenError>,
+    pub graph_ref: fn(perennial::WorkflowRunId) -> perennial::GraphRunRef<RunIn, PaletteNodeValue>,
     pub definitions: fn() -> Definitions,
 }
 
@@ -572,7 +572,7 @@ macro_rules! add_durable {
 
 macro_rules! define_durable {
     (async, $ty:ident, $version:literal, $mode:expr, [$($task:ident),+], $db:ident, $dbr:ident, $hook:ident, $v1:ident, $v2:ident, $graph:ident) => {
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl DurableFunction for $ty {
             const NAME: &'static str = "gen_durable";
             const VERSION: u16 = $version;
@@ -602,7 +602,7 @@ macro_rules! define_durable {
         }
     };
     (blocking, $ty:ident, $version:literal, $mode:expr, [$($task:ident),+], $db:ident, $dbr:ident, $hook:ident, $v1:ident, $v2:ident, $graph:ident) => {
-        #[horsies::workflow]
+        #[perennial::workflow]
         impl BlockingDurableFunction for $ty {
             const NAME: &'static str = "gen_durable";
             const VERSION: u16 = $version;
@@ -732,7 +732,7 @@ macro_rules! define_mode {
             define_durable!($durable_form, DurableV1, 1, $mode, [$( $task_ty ),+], $db_step, $db_retry, $hook_ty, DurableV1, DurableV2, GenGraph);
             define_durable!($durable_form, DurableV2, 2, $mode, [$( $task_ty ),+], $db_step, $db_retry, $hook_ty, DurableV1, DurableV2, GenGraph);
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for GenGraph {
                 const NAME: &'static str = "gen_graph";
                 const VERSION: u16 = 1;
@@ -835,20 +835,20 @@ macro_rules! define_mode {
             define_new_segment!($durable_form, DurableV1, DurableV2);
 
             pub fn durable_v1_ref(
-                id: horsies::WorkflowRunId,
-            ) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError> {
+                id: perennial::WorkflowRunId,
+            ) -> perennial::DurableRunRef<RunIn, PaletteNodeValue, GenError> {
                 DurableV1::ref_of(id)
             }
 
             pub fn durable_v2_ref(
-                id: horsies::WorkflowRunId,
-            ) -> horsies::DurableRunRef<RunIn, PaletteNodeValue, GenError> {
+                id: perennial::WorkflowRunId,
+            ) -> perennial::DurableRunRef<RunIn, PaletteNodeValue, GenError> {
                 DurableV2::ref_of(id)
             }
 
             pub fn graph_ref(
-                id: horsies::WorkflowRunId,
-            ) -> horsies::GraphRunRef<RunIn, PaletteNodeValue> {
+                id: perennial::WorkflowRunId,
+            ) -> perennial::GraphRunRef<RunIn, PaletteNodeValue> {
                 GenGraph::ref_of(id)
             }
 

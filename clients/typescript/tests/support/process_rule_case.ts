@@ -1,13 +1,13 @@
 // A child process of `native_process_rules.test.ts`: it runs one case that sets a process-wide rule (the panic rule, the
 // defect rule), and writes its outcome as one line on stdout. Each such case runs in its own process.
 
-import { envelopeValue } from "../../horsies/src/native/call/envelope.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
-import { Definitions, defineTask, Horsies, implement, Retention } from "../../horsies/src/index.ts";
-import { getAddon } from "../../horsies/src/engine/bridge.ts";
-import { ok } from "../../horsies/src/engine/results.ts";
-import { h } from "../../horsies/src/engine/schema.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { envelopeValue } from "../../perennial/src/native/call/envelope.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
+import { Definitions, defineTask, Perennial, implement, Retention } from "../../perennial/src/index.ts";
+import { getAddon } from "../../perennial/src/engine/bridge.ts";
+import { ok } from "../../perennial/src/engine/results.ts";
+import { h } from "../../perennial/src/engine/schema.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 requireDevAddon();
 
@@ -45,11 +45,11 @@ function defect(): string {
 
 function startTaskChild(): void {
   setRule("ABORT_PROCESS");
-  addon.logClientWarning("horsies.app", "a process rule case starts the log forwarder");
+  addon.logClientWarning("perennial.app", "a process rule case starts the log forwarder");
 }
 
 /** A database that no case reaches. */
-const UNUSED_DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
+const UNUSED_DATABASE_URL = "postgresql://perennial@127.0.0.1:1/none";
 
 /** A handle that never connected closes at once, with no connection to its database. */
 async function neverConnectedClose(): Promise<string> {
@@ -62,7 +62,7 @@ async function neverConnectedClose(): Promise<string> {
     retention: Retention.days(1),
   });
 
-  const created = Horsies.create(Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input))] }), {
+  const created = Perennial.create(Definitions({ tasks: [implement(Work, async (_attempt, input) => ok(input))] }), {
     database: { url: UNUSED_DATABASE_URL },
   });
 

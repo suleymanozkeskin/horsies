@@ -25,14 +25,14 @@ use crate::workflow_engine::signals::MatchKeyRule;
 static DROPPED_VERSIONS: TypedStatement = TypedStatement::new(
     "check_live_dropped_versions",
     "SELECT f.name AS workflow, v.version, \
-            (SELECT count(*) FROM (SELECT 1 FROM horsies.horsies_workflow_runs w \
+            (SELECT count(*) FROM (SELECT 1 FROM perennial.perennial_workflow_runs w \
               WHERE w.workflow_version_id = v.workflow_version_id AND w.ended_at IS NULL \
               LIMIT $3::bigint) c) AS open_runs \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
      WHERE NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::smallint[]) AS d(name, version) \
                        WHERE d.name = f.name AND d.version = v.version) \
-       AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs w \
+       AND EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs w \
                    WHERE w.workflow_version_id = v.workflow_version_id AND w.ended_at IS NULL) \
      ORDER BY f.name, v.version LIMIT $4::bigint",
     &[
@@ -47,12 +47,12 @@ static AWAITED_SIGNALS: TypedStatement = TypedStatement::new(
     "check_live_awaited_signals",
     "SELECT f.name AS workflow, sn.name AS signal, \
             count(DISTINCT ow.workflow_run_id) AS awaiting_runs \
-     FROM horsies.horsies_workflow_run_open_waits ow \
-     JOIN horsies.horsies_workflow_run_steps s \
+     FROM perennial.perennial_workflow_run_open_waits ow \
+     JOIN perennial.perennial_workflow_run_steps s \
        ON s.workflow_run_id = ow.workflow_run_id AND s.step_seq = ow.step_seq \
      CROSS JOIN LATERAL unnest(s.signal_name_ids) AS u(signal_name_id) \
-     JOIN horsies.horsies_signal_names sn ON sn.signal_name_id = u.signal_name_id \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = sn.workflow_id \
+     JOIN perennial.perennial_signal_names sn ON sn.signal_name_id = u.signal_name_id \
+     JOIN perennial.perennial_workflows f ON f.workflow_id = sn.workflow_id \
      WHERE sn.name <> $3 \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS d(workflow, signal) \
                        WHERE d.workflow = f.name AND d.signal = sn.name) \
@@ -72,8 +72,8 @@ static SIGNAL_RULES: TypedStatement = TypedStatement::new(
     "check_live_signal_match_key_rules",
     "SELECT d.workflow, d.signal, sn.match_key_rule AS stored, d.rule AS declared \
      FROM unnest($1::text[], $2::text[], $3::smallint[]) AS d(workflow, signal, rule) \
-     JOIN horsies.horsies_workflows f ON f.name = d.workflow \
-     JOIN horsies.horsies_signal_names sn ON sn.workflow_id = f.workflow_id AND sn.name = d.signal \
+     JOIN perennial.perennial_workflows f ON f.name = d.workflow \
+     JOIN perennial.perennial_signal_names sn ON sn.workflow_id = f.workflow_id AND sn.name = d.signal \
      WHERE sn.match_key_rule <> d.rule \
      ORDER BY d.workflow, d.signal \
      LIMIT $4::bigint",
@@ -90,23 +90,23 @@ static REFERENCED_TASKS: TypedStatement = TypedStatement::new(
     concat!(
         "SELECT * FROM ( \
            SELECT tn.name AS task, f.name AS workflow, v.version, 1::smallint AS reference \
-           FROM horsies.horsies_workflow_version_waits w \
-           JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = w.workflow_version_id \
-           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
-           JOIN horsies.horsies_task_names tn \
+           FROM perennial.perennial_workflow_version_waits w \
+           JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = w.workflow_version_id \
+           JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
+           JOIN perennial.perennial_task_names tn \
              ON w.target_kind = 1 AND tn.task_name_id = w.target_id \
            WHERE tn.name <> ALL ($1::text[]) AND ",
-        "EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs r \
+        "EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs r \
                  WHERE r.workflow_version_id = v.workflow_version_id AND r.ended_at IS NULL) \
            UNION ALL \
            SELECT tn.name, f.name, v.version, 2::smallint \
-           FROM horsies.horsies_workflow_versions v \
-           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
-           JOIN horsies.horsies_hook_targets h \
+           FROM perennial.perennial_workflow_versions v \
+           JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
+           JOIN perennial.perennial_hook_targets h \
              ON h.kind = 1 AND h.hook_target_id = ANY (v.hook_target_ids) \
-           JOIN horsies.horsies_task_names tn ON tn.task_name_id = h.task_name_id \
+           JOIN perennial.perennial_task_names tn ON tn.task_name_id = h.task_name_id \
            WHERE tn.name <> ALL ($1::text[]) AND \
-                 EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs r \
+                 EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs r \
                          WHERE r.workflow_version_id = v.workflow_version_id \
                            AND r.ended_at IS NULL) \
          ) u ORDER BY task, workflow, version, reference LIMIT $2::bigint"
@@ -117,15 +117,15 @@ static REFERENCED_TASKS: TypedStatement = TypedStatement::new(
 static UNBUILT_GRAPHS: TypedStatement = TypedStatement::new(
     "check_live_unbuilt_graphs",
     "SELECT f.name AS workflow, v.version, \
-            (SELECT count(*) FROM (SELECT 1 FROM horsies.horsies_workflow_runs w \
+            (SELECT count(*) FROM (SELECT 1 FROM perennial.perennial_workflow_runs w \
               WHERE w.workflow_version_id = v.workflow_version_id AND w.ended_at IS NULL \
                 AND w.build_stage = 2 LIMIT $3::bigint) c) AS unbuilt_runs \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+     FROM perennial.perennial_workflow_versions v \
+     JOIN perennial.perennial_workflows f ON f.workflow_id = v.workflow_id \
      WHERE f.form = 1 \
        AND NOT EXISTS (SELECT 1 FROM unnest($1::text[], $2::smallint[]) AS d(name, version) \
                        WHERE d.name = f.name AND d.version = v.version) \
-       AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs w \
+       AND EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs w \
                    WHERE w.workflow_version_id = v.workflow_version_id \
                      AND w.ended_at IS NULL AND w.build_stage = 2) \
      ORDER BY f.name, v.version LIMIT $4::bigint",
@@ -140,7 +140,7 @@ static UNBUILT_GRAPHS: TypedStatement = TypedStatement::new(
 static LIMIT_SEEDS: TypedStatement = TypedStatement::new(
     "check_live_limit_seeds",
     "SELECT l.name, l.max_open, d.seed \
-     FROM horsies.horsies_run_limits l \
+     FROM perennial.perennial_run_limits l \
      JOIN unnest($1::text[], $2::integer[]) AS d(name, seed) ON d.name = l.name \
      WHERE d.seed <> l.max_open \
      ORDER BY l.name LIMIT $3::bigint",

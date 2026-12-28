@@ -1,33 +1,33 @@
 //! Scenario OBS-02: deploy checks. `ops().check_live` with open runs that a deploy would break, a database URL that
 //! the configuration refuses, a port with no server, and work that no live worker serves.
 //!
-//! The command line `check --live` of a Rust program (`horsies::cli::run`) is the scenario `cli_01_commands`: its exit
+//! The command line `check --live` of a Rust program (`perennial::cli::run`) is the scenario `cli_01_commands`: its exit
 //! codes 0/1/2/3 and its output lines. This scenario checks the in-process causes that the command reports (malformed
 //! URL, refused URL setting, unreachable port) through `Client::create` and `ops().check_live`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     CancelScope, CheckProblemCode, CheckSeverity, Client, CommandOutcome, Config, Database, Reason,
     ReasonCode, RunEndKind, SendOutcome, SignalOutcome, StartOutcome, StepKind, WaitAnswer,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
-use horsies_e2e::invariants::{self, completed_text, effect_set};
-use horsies_e2e::obs_ver_helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
+use perennial_e2e::invariants::{self, completed_text, effect_set};
+use perennial_e2e::obs_ver_helpers::{
     CheckRow, check_fresh_app_reads, program_problem_rows, route_problems, server_problems,
     wait_suspended_in,
 };
-use horsies_e2e::programs::deploy_check::{
+use perennial_e2e::programs::deploy_check::{
     self, FILE_PERMIT_TASK_NAME, Filed, LOOKUP_TASK_NAME, PERMIT_WORKFLOW, Permit, PermitReviewRef,
     VERDICT_SIGNAL, Verdict,
 };
-use horsies_e2e::selection::{Build, Mode, Program, Selection};
-use horsies_program_test_support::database::url_with_query_parameter;
+use perennial_e2e::selection::{Build, Mode, Program, Selection};
+use perennial_program_test_support::database::url_with_query_parameter;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(60);
-const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/horsies";
+const UNREACHABLE_URL: &str = "postgresql://postgres:unused@127.0.0.1:1/perennial";
 const P1: &str = "P1";
 const P2: &str = "P2";
 
@@ -157,7 +157,7 @@ async fn run_scenario() {
         "{other_service:?}"
     );
 
-    // GAP: the CLI `horsies check --live` commands of the Python scenario do not exist in this crate. The same
+    // GAP: the CLI `perennial check --live` commands of the Python scenario do not exist in this crate. The same
     // causes are checked in process: a URL that the configuration refuses never reaches the database, and a port
     // with no server is a transient fault of the connect.
     let scheme = Client::create(

@@ -10,8 +10,8 @@
 -- their constraint names (the order of PostgreSQL), and the first broken rule raises check_violation (23514)
 -- with the name of its constraint. Apply after 0001_schema.sql and before any leaf partition is made.
 
--- horsies_task_names: 4 rules
-CREATE FUNCTION horsies_task_names_row_rules(
+-- perennial_task_names: 4 rules
+CREATE FUNCTION perennial_task_names_row_rules(
     "run_limit_id" integer,
     "queue_id" smallint,
     "kind" smallint,
@@ -31,40 +31,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (execution_mode IN (1, 2, 3)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_names',
-            CONSTRAINT = 'horsies_task_names_mode_known',
-            MESSAGE = 'new row for relation "horsies_task_names" violates check constraint "horsies_task_names_mode_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_mode_known',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_mode_known"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_names',
-            CONSTRAINT = 'horsies_task_names_name_length',
-            MESSAGE = 'new row for relation "horsies_task_names" violates check constraint "horsies_task_names_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_name_length',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_name_length"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR (run_limit_scope IN (1, 2, 3) AND kind = 1))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_names',
-            CONSTRAINT = 'horsies_task_names_run_limit_shape',
-            MESSAGE = 'new row for relation "horsies_task_names" violates check constraint "horsies_task_names_run_limit_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_run_limit_shape',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_run_limit_shape"';
     END IF;
     IF NOT (kind IN (1, 2) AND (kind = 1) = (queue_id IS NOT NULL) AND (kind = 1) = (execution_mode IS NOT NULL) AND (kind = 1) = (retention_class_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_names',
-            CONSTRAINT = 'horsies_task_names_shape_by_kind',
-            MESSAGE = 'new row for relation "horsies_task_names" violates check constraint "horsies_task_names_shape_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_names',
+            CONSTRAINT = 'perennial_task_names_shape_by_kind',
+            MESSAGE = 'new row for relation "perennial_task_names" violates check constraint "perennial_task_names_shape_by_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_names_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_names_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_names
-    DROP CONSTRAINT horsies_task_names_mode_known,
-    DROP CONSTRAINT horsies_task_names_name_length,
-    DROP CONSTRAINT horsies_task_names_run_limit_shape,
-    DROP CONSTRAINT horsies_task_names_shape_by_kind,
-    ADD CONSTRAINT horsies_task_names_row_rules CHECK (horsies_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id));
-COMMENT ON CONSTRAINT horsies_task_names_row_rules ON horsies_task_names IS
+ALTER TABLE perennial_task_names
+    DROP CONSTRAINT perennial_task_names_mode_known,
+    DROP CONSTRAINT perennial_task_names_name_length,
+    DROP CONSTRAINT perennial_task_names_run_limit_shape,
+    DROP CONSTRAINT perennial_task_names_shape_by_kind,
+    ADD CONSTRAINT perennial_task_names_row_rules CHECK (perennial_task_names_row_rules(run_limit_id, queue_id, kind, execution_mode, run_limit_scope, name, retention_class_id));
+COMMENT ON CONSTRAINT perennial_task_names_row_rules ON perennial_task_names IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_queues: 3 rules
-CREATE FUNCTION horsies_queues_row_rules(
+-- perennial_queues: 3 rules
+CREATE FUNCTION perennial_queues_row_rules(
     "priority" smallint,
     "permit_cap_kind" smallint,
     "name" text
@@ -79,34 +79,34 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queues',
-            CONSTRAINT = 'horsies_queues_name_length',
-            MESSAGE = 'new row for relation "horsies_queues" violates check constraint "horsies_queues_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queues',
+            CONSTRAINT = 'perennial_queues_name_length',
+            MESSAGE = 'new row for relation "perennial_queues" violates check constraint "perennial_queues_name_length"';
     END IF;
     IF NOT (permit_cap_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queues',
-            CONSTRAINT = 'horsies_queues_permit_cap_kind_known',
-            MESSAGE = 'new row for relation "horsies_queues" violates check constraint "horsies_queues_permit_cap_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queues',
+            CONSTRAINT = 'perennial_queues_permit_cap_kind_known',
+            MESSAGE = 'new row for relation "perennial_queues" violates check constraint "perennial_queues_permit_cap_kind_known"';
     END IF;
     IF NOT (priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queues',
-            CONSTRAINT = 'horsies_queues_priority_range',
-            MESSAGE = 'new row for relation "horsies_queues" violates check constraint "horsies_queues_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queues',
+            CONSTRAINT = 'perennial_queues_priority_range',
+            MESSAGE = 'new row for relation "perennial_queues" violates check constraint "perennial_queues_priority_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_queues_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_queues_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_queues
-    DROP CONSTRAINT horsies_queues_name_length,
-    DROP CONSTRAINT horsies_queues_permit_cap_kind_known,
-    DROP CONSTRAINT horsies_queues_priority_range,
-    ADD CONSTRAINT horsies_queues_row_rules CHECK (horsies_queues_row_rules(priority, permit_cap_kind, name));
-COMMENT ON CONSTRAINT horsies_queues_row_rules ON horsies_queues IS
+ALTER TABLE perennial_queues
+    DROP CONSTRAINT perennial_queues_name_length,
+    DROP CONSTRAINT perennial_queues_permit_cap_kind_known,
+    DROP CONSTRAINT perennial_queues_priority_range,
+    ADD CONSTRAINT perennial_queues_row_rules CHECK (perennial_queues_row_rules(priority, permit_cap_kind, name));
+COMMENT ON CONSTRAINT perennial_queues_row_rules ON perennial_queues IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflows: 2 rules
-CREATE FUNCTION horsies_workflows_row_rules(
+-- perennial_workflows: 2 rules
+CREATE FUNCTION perennial_workflows_row_rules(
     "form" smallint,
     "name" text
 ) RETURNS boolean
@@ -119,28 +119,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (form IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflows',
-            CONSTRAINT = 'horsies_workflows_form_known',
-            MESSAGE = 'new row for relation "horsies_workflows" violates check constraint "horsies_workflows_form_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflows',
+            CONSTRAINT = 'perennial_workflows_form_known',
+            MESSAGE = 'new row for relation "perennial_workflows" violates check constraint "perennial_workflows_form_known"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflows',
-            CONSTRAINT = 'horsies_workflows_name_length',
-            MESSAGE = 'new row for relation "horsies_workflows" violates check constraint "horsies_workflows_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflows',
+            CONSTRAINT = 'perennial_workflows_name_length',
+            MESSAGE = 'new row for relation "perennial_workflows" violates check constraint "perennial_workflows_name_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflows_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflows_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflows
-    DROP CONSTRAINT horsies_workflows_form_known,
-    DROP CONSTRAINT horsies_workflows_name_length,
-    ADD CONSTRAINT horsies_workflows_row_rules CHECK (horsies_workflows_row_rules(form, name));
-COMMENT ON CONSTRAINT horsies_workflows_row_rules ON horsies_workflows IS
+ALTER TABLE perennial_workflows
+    DROP CONSTRAINT perennial_workflows_form_known,
+    DROP CONSTRAINT perennial_workflows_name_length,
+    ADD CONSTRAINT perennial_workflows_row_rules CHECK (perennial_workflows_row_rules(form, name));
+COMMENT ON CONSTRAINT perennial_workflows_row_rules ON perennial_workflows IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_versions: 7 rules
-CREATE FUNCTION horsies_workflow_versions_row_rules(
+-- perennial_workflow_versions: 7 rules
+CREATE FUNCTION perennial_workflow_versions_row_rules(
     "run_deadline_length" interval,
     "run_limit_id" integer,
     "wake_up_priority" smallint,
@@ -165,58 +165,58 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (hook_target_ids IS NULL OR (array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_hooks_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_hooks_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_hooks_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_hooks_shape"';
     END IF;
     IF NOT (execution_mode IN (1, 2, 3)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_mode_known',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_mode_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_mode_known',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_mode_known"';
     END IF;
     IF NOT (run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval '0')) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_run_deadline_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_run_deadline_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_run_deadline_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_run_deadline_shape"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_run_limit_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_run_limit_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_run_limit_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_run_limit_shape"';
     END IF;
     IF NOT (signal_name_ids IS NULL OR (array_ndims(signal_name_ids) = 1 AND array_lower(signal_name_ids, 1) = 1 AND cardinality(signal_name_ids) BETWEEN 1 AND 1001 AND array_position(signal_name_ids, NULL) IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_signals_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_signals_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_signals_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_signals_shape"';
     END IF;
     IF NOT (version >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_version_positive',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_version_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_version_positive',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_version_positive"';
     END IF;
     IF NOT (wake_up_priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_versions',
-            CONSTRAINT = 'horsies_workflow_versions_wake_up_priority_range',
-            MESSAGE = 'new row for relation "horsies_workflow_versions" violates check constraint "horsies_workflow_versions_wake_up_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_versions',
+            CONSTRAINT = 'perennial_workflow_versions_wake_up_priority_range',
+            MESSAGE = 'new row for relation "perennial_workflow_versions" violates check constraint "perennial_workflow_versions_wake_up_priority_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_versions_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_versions_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_versions
-    DROP CONSTRAINT horsies_workflow_versions_hooks_shape,
-    DROP CONSTRAINT horsies_workflow_versions_mode_known,
-    DROP CONSTRAINT horsies_workflow_versions_run_deadline_shape,
-    DROP CONSTRAINT horsies_workflow_versions_run_limit_shape,
-    DROP CONSTRAINT horsies_workflow_versions_signals_shape,
-    DROP CONSTRAINT horsies_workflow_versions_version_positive,
-    DROP CONSTRAINT horsies_workflow_versions_wake_up_priority_range,
-    ADD CONSTRAINT horsies_workflow_versions_row_rules CHECK (horsies_workflow_versions_row_rules(run_deadline_length, run_limit_id, wake_up_priority, version, execution_mode, run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids));
-COMMENT ON CONSTRAINT horsies_workflow_versions_row_rules ON horsies_workflow_versions IS
+ALTER TABLE perennial_workflow_versions
+    DROP CONSTRAINT perennial_workflow_versions_hooks_shape,
+    DROP CONSTRAINT perennial_workflow_versions_mode_known,
+    DROP CONSTRAINT perennial_workflow_versions_run_deadline_shape,
+    DROP CONSTRAINT perennial_workflow_versions_run_limit_shape,
+    DROP CONSTRAINT perennial_workflow_versions_signals_shape,
+    DROP CONSTRAINT perennial_workflow_versions_version_positive,
+    DROP CONSTRAINT perennial_workflow_versions_wake_up_priority_range,
+    ADD CONSTRAINT perennial_workflow_versions_row_rules CHECK (perennial_workflow_versions_row_rules(run_deadline_length, run_limit_id, wake_up_priority, version, execution_mode, run_limit_scope, run_deadline_kind, hook_target_ids, signal_name_ids));
+COMMENT ON CONSTRAINT perennial_workflow_versions_row_rules ON perennial_workflow_versions IS
     'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_limits: 8 rules
-CREATE FUNCTION horsies_run_limits_row_rules(
+-- perennial_run_limits: 8 rules
+CREATE FUNCTION perennial_run_limits_row_rules(
     "max_open" integer,
     "place_reuse_after" interval,
     "when_full" smallint,
@@ -241,64 +241,64 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (initial_max_open BETWEEN 1 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_initial_max_open_range',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_initial_max_open_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_initial_max_open_range',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_initial_max_open_range"';
     END IF;
     IF NOT (key_field IS NULL OR octet_length(key_field) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_key_field_length',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_key_field_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_key_field_length',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_key_field_length"';
     END IF;
     IF NOT (max_open BETWEEN 1 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_max_open_range',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_max_open_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_max_open_range',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_max_open_range"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_name_length',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_name_length',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_name_length"';
     END IF;
     IF NOT ((place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_reuse_from_matches_reuse',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_reuse_from_matches_reuse"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_reuse_from_matches_reuse',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_reuse_from_matches_reuse"';
     END IF;
     IF NOT (place_reuse_after IS NULL OR place_reuse_after > interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_reuse_range',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_reuse_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_reuse_range',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_reuse_range"';
     END IF;
     IF NOT (scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_scope_matches_key_field',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_scope_matches_key_field"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_scope_matches_key_field',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_scope_matches_key_field"';
     END IF;
     IF NOT (when_full IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limits',
-            CONSTRAINT = 'horsies_run_limits_when_full_known',
-            MESSAGE = 'new row for relation "horsies_run_limits" violates check constraint "horsies_run_limits_when_full_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limits',
+            CONSTRAINT = 'perennial_run_limits_when_full_known',
+            MESSAGE = 'new row for relation "perennial_run_limits" violates check constraint "perennial_run_limits_when_full_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_limits_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_limits_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_limits
-    DROP CONSTRAINT horsies_run_limits_initial_max_open_range,
-    DROP CONSTRAINT horsies_run_limits_key_field_length,
-    DROP CONSTRAINT horsies_run_limits_max_open_range,
-    DROP CONSTRAINT horsies_run_limits_name_length,
-    DROP CONSTRAINT horsies_run_limits_reuse_from_matches_reuse,
-    DROP CONSTRAINT horsies_run_limits_reuse_range,
-    DROP CONSTRAINT horsies_run_limits_scope_matches_key_field,
-    DROP CONSTRAINT horsies_run_limits_when_full_known,
-    ADD CONSTRAINT horsies_run_limits_row_rules CHECK (horsies_run_limits_row_rules(max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open, place_reuse_from));
-COMMENT ON CONSTRAINT horsies_run_limits_row_rules ON horsies_run_limits IS
+ALTER TABLE perennial_run_limits
+    DROP CONSTRAINT perennial_run_limits_initial_max_open_range,
+    DROP CONSTRAINT perennial_run_limits_key_field_length,
+    DROP CONSTRAINT perennial_run_limits_max_open_range,
+    DROP CONSTRAINT perennial_run_limits_name_length,
+    DROP CONSTRAINT perennial_run_limits_reuse_from_matches_reuse,
+    DROP CONSTRAINT perennial_run_limits_reuse_range,
+    DROP CONSTRAINT perennial_run_limits_scope_matches_key_field,
+    DROP CONSTRAINT perennial_run_limits_when_full_known,
+    ADD CONSTRAINT perennial_run_limits_row_rules CHECK (perennial_run_limits_row_rules(max_open, place_reuse_after, when_full, name, key_field, scope, initial_max_open, place_reuse_from));
+COMMENT ON CONSTRAINT perennial_run_limits_row_rules ON perennial_run_limits IS
     'the 8 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_hook_targets: 1 rule
-CREATE FUNCTION horsies_hook_targets_row_rules(
+-- perennial_hook_targets: 1 rule
+CREATE FUNCTION perennial_hook_targets_row_rules(
     "task_name_id" integer,
     "workflow_version_id" integer,
     "deadline_length" interval,
@@ -313,22 +313,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (kind IN (1, 2) AND (kind = 1) = (task_name_id IS NOT NULL) AND (kind = 2) = (workflow_version_id IS NOT NULL) AND (kind = 1) = (deadline_kind IS NOT NULL) AND (deadline_kind IS NULL OR deadline_kind IN (1, 2)) AND (deadline_kind IS NOT NULL AND deadline_kind = 1) = (deadline_length IS NOT NULL) AND (deadline_length IS NULL OR deadline_length > interval '0')) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_hook_targets',
-            CONSTRAINT = 'horsies_hook_targets_shape',
-            MESSAGE = 'new row for relation "horsies_hook_targets" violates check constraint "horsies_hook_targets_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_hook_targets',
+            CONSTRAINT = 'perennial_hook_targets_shape',
+            MESSAGE = 'new row for relation "perennial_hook_targets" violates check constraint "perennial_hook_targets_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_hook_targets_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_hook_targets_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_hook_targets
-    DROP CONSTRAINT horsies_hook_targets_shape,
-    ADD CONSTRAINT horsies_hook_targets_row_rules CHECK (horsies_hook_targets_row_rules(task_name_id, workflow_version_id, deadline_length, kind, deadline_kind));
-COMMENT ON CONSTRAINT horsies_hook_targets_row_rules ON horsies_hook_targets IS
+ALTER TABLE perennial_hook_targets
+    DROP CONSTRAINT perennial_hook_targets_shape,
+    ADD CONSTRAINT perennial_hook_targets_row_rules CHECK (perennial_hook_targets_row_rules(task_name_id, workflow_version_id, deadline_length, kind, deadline_kind));
+COMMENT ON CONSTRAINT perennial_hook_targets_row_rules ON perennial_hook_targets IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_version_waits: 2 rules
-CREATE FUNCTION horsies_workflow_version_waits_row_rules(
+-- perennial_workflow_version_waits: 2 rules
+CREATE FUNCTION perennial_workflow_version_waits_row_rules(
     "edge_kind" smallint,
     "target_kind" smallint,
     "lowest_target_version" smallint
@@ -342,28 +342,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (edge_kind IN (1, 2) AND target_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_version_waits',
-            CONSTRAINT = 'horsies_workflow_version_waits_kinds',
-            MESSAGE = 'new row for relation "horsies_workflow_version_waits" violates check constraint "horsies_workflow_version_waits_kinds"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_version_waits',
+            CONSTRAINT = 'perennial_workflow_version_waits_kinds',
+            MESSAGE = 'new row for relation "perennial_workflow_version_waits" violates check constraint "perennial_workflow_version_waits_kinds"';
     END IF;
     IF NOT ((edge_kind = 1 AND target_kind = 2) = (lowest_target_version IS NOT NULL) AND (lowest_target_version IS NULL OR lowest_target_version >= 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_version_waits',
-            CONSTRAINT = 'horsies_workflow_version_waits_lowest_version_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_version_waits" violates check constraint "horsies_workflow_version_waits_lowest_version_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_version_waits',
+            CONSTRAINT = 'perennial_workflow_version_waits_lowest_version_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_version_waits" violates check constraint "perennial_workflow_version_waits_lowest_version_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_version_waits_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_version_waits_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_version_waits
-    DROP CONSTRAINT horsies_workflow_version_waits_kinds,
-    DROP CONSTRAINT horsies_workflow_version_waits_lowest_version_shape,
-    ADD CONSTRAINT horsies_workflow_version_waits_row_rules CHECK (horsies_workflow_version_waits_row_rules(edge_kind, target_kind, lowest_target_version));
-COMMENT ON CONSTRAINT horsies_workflow_version_waits_row_rules ON horsies_workflow_version_waits IS
+ALTER TABLE perennial_workflow_version_waits
+    DROP CONSTRAINT perennial_workflow_version_waits_kinds,
+    DROP CONSTRAINT perennial_workflow_version_waits_lowest_version_shape,
+    ADD CONSTRAINT perennial_workflow_version_waits_row_rules CHECK (perennial_workflow_version_waits_row_rules(edge_kind, target_kind, lowest_target_version));
+COMMENT ON CONSTRAINT perennial_workflow_version_waits_row_rules ON perennial_workflow_version_waits IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_claim_routes: 3 rules
-CREATE FUNCTION horsies_claim_routes_row_rules(
+-- perennial_claim_routes: 3 rules
+CREATE FUNCTION perennial_claim_routes_row_rules(
     "workflow_version_id" integer,
     "kind" smallint,
     "execution_mode" smallint
@@ -378,34 +378,34 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_claim_routes',
-            CONSTRAINT = 'horsies_claim_routes_kind_known',
-            MESSAGE = 'new row for relation "horsies_claim_routes" violates check constraint "horsies_claim_routes_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_claim_routes',
+            CONSTRAINT = 'perennial_claim_routes_kind_known',
+            MESSAGE = 'new row for relation "perennial_claim_routes" violates check constraint "perennial_claim_routes_kind_known"';
     END IF;
     IF NOT (execution_mode IN (1, 2, 3)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_claim_routes',
-            CONSTRAINT = 'horsies_claim_routes_mode_known',
-            MESSAGE = 'new row for relation "horsies_claim_routes" violates check constraint "horsies_claim_routes_mode_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_claim_routes',
+            CONSTRAINT = 'perennial_claim_routes_mode_known',
+            MESSAGE = 'new row for relation "perennial_claim_routes" violates check constraint "perennial_claim_routes_mode_known"';
     END IF;
     IF NOT ((kind = 1 AND workflow_version_id IS NULL) OR (kind = 2 AND workflow_version_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_claim_routes',
-            CONSTRAINT = 'horsies_claim_routes_shape_by_kind',
-            MESSAGE = 'new row for relation "horsies_claim_routes" violates check constraint "horsies_claim_routes_shape_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_claim_routes',
+            CONSTRAINT = 'perennial_claim_routes_shape_by_kind',
+            MESSAGE = 'new row for relation "perennial_claim_routes" violates check constraint "perennial_claim_routes_shape_by_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_claim_routes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_claim_routes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_claim_routes
-    DROP CONSTRAINT horsies_claim_routes_kind_known,
-    DROP CONSTRAINT horsies_claim_routes_mode_known,
-    DROP CONSTRAINT horsies_claim_routes_shape_by_kind,
-    ADD CONSTRAINT horsies_claim_routes_row_rules CHECK (horsies_claim_routes_row_rules(workflow_version_id, kind, execution_mode));
-COMMENT ON CONSTRAINT horsies_claim_routes_row_rules ON horsies_claim_routes IS
+ALTER TABLE perennial_claim_routes
+    DROP CONSTRAINT perennial_claim_routes_kind_known,
+    DROP CONSTRAINT perennial_claim_routes_mode_known,
+    DROP CONSTRAINT perennial_claim_routes_shape_by_kind,
+    ADD CONSTRAINT perennial_claim_routes_row_rules CHECK (perennial_claim_routes_row_rules(workflow_version_id, kind, execution_mode));
+COMMENT ON CONSTRAINT perennial_claim_routes_row_rules ON perennial_claim_routes IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_route_priorities: 1 rule
-CREATE FUNCTION horsies_route_priorities_row_rules(
+-- perennial_route_priorities: 1 rule
+CREATE FUNCTION perennial_route_priorities_row_rules(
     "priority" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -416,22 +416,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_route_priorities',
-            CONSTRAINT = 'horsies_route_priorities_priority_range',
-            MESSAGE = 'new row for relation "horsies_route_priorities" violates check constraint "horsies_route_priorities_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_route_priorities',
+            CONSTRAINT = 'perennial_route_priorities_priority_range',
+            MESSAGE = 'new row for relation "perennial_route_priorities" violates check constraint "perennial_route_priorities_priority_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_route_priorities_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_route_priorities_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_route_priorities
-    DROP CONSTRAINT horsies_route_priorities_priority_range,
-    ADD CONSTRAINT horsies_route_priorities_row_rules CHECK (horsies_route_priorities_row_rules(priority));
-COMMENT ON CONSTRAINT horsies_route_priorities_row_rules ON horsies_route_priorities IS
+ALTER TABLE perennial_route_priorities
+    DROP CONSTRAINT perennial_route_priorities_priority_range,
+    ADD CONSTRAINT perennial_route_priorities_row_rules CHECK (perennial_route_priorities_row_rules(priority));
+COMMENT ON CONSTRAINT perennial_route_priorities_row_rules ON perennial_route_priorities IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_retention_classes: 2 rules
-CREATE FUNCTION horsies_retention_classes_row_rules(
+-- perennial_retention_classes: 2 rules
+CREATE FUNCTION perennial_retention_classes_row_rules(
     "family" smallint,
     "kind" smallint,
     "period_days" smallint,
@@ -446,28 +446,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (family IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_retention_classes',
-            CONSTRAINT = 'horsies_retention_classes_family_known',
-            MESSAGE = 'new row for relation "horsies_retention_classes" violates check constraint "horsies_retention_classes_family_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_retention_classes',
+            CONSTRAINT = 'perennial_retention_classes_family_known',
+            MESSAGE = 'new row for relation "perennial_retention_classes" violates check constraint "perennial_retention_classes_family_known"';
     END IF;
     IF NOT ((kind = 1 AND period_days IS NOT NULL AND period_days BETWEEN 1 AND 18250 AND leaf_days IS NOT NULL AND leaf_days = greatest(1, ceil(period_days / 16.0))::smallint) OR (kind = 2 AND period_days IS NULL AND leaf_days IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_retention_classes',
-            CONSTRAINT = 'horsies_retention_classes_shape_by_kind',
-            MESSAGE = 'new row for relation "horsies_retention_classes" violates check constraint "horsies_retention_classes_shape_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_retention_classes',
+            CONSTRAINT = 'perennial_retention_classes_shape_by_kind',
+            MESSAGE = 'new row for relation "perennial_retention_classes" violates check constraint "perennial_retention_classes_shape_by_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_retention_classes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_retention_classes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_retention_classes
-    DROP CONSTRAINT horsies_retention_classes_family_known,
-    DROP CONSTRAINT horsies_retention_classes_shape_by_kind,
-    ADD CONSTRAINT horsies_retention_classes_row_rules CHECK (horsies_retention_classes_row_rules(family, kind, period_days, leaf_days));
-COMMENT ON CONSTRAINT horsies_retention_classes_row_rules ON horsies_retention_classes IS
+ALTER TABLE perennial_retention_classes
+    DROP CONSTRAINT perennial_retention_classes_family_known,
+    DROP CONSTRAINT perennial_retention_classes_shape_by_kind,
+    ADD CONSTRAINT perennial_retention_classes_row_rules CHECK (perennial_retention_classes_row_rules(family, kind, period_days, leaf_days));
+COMMENT ON CONSTRAINT perennial_retention_classes_row_rules ON perennial_retention_classes IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_error_codes: 1 rule
-CREATE FUNCTION horsies_error_codes_row_rules(
+-- perennial_error_codes: 1 rule
+CREATE FUNCTION perennial_error_codes_row_rules(
     "code" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -478,22 +478,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (code ~ '^[A-Z0-9_]{1,64}$') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_error_codes',
-            CONSTRAINT = 'horsies_error_codes_code_shape',
-            MESSAGE = 'new row for relation "horsies_error_codes" violates check constraint "horsies_error_codes_code_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_error_codes',
+            CONSTRAINT = 'perennial_error_codes_code_shape',
+            MESSAGE = 'new row for relation "perennial_error_codes" violates check constraint "perennial_error_codes_code_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_error_codes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_error_codes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_error_codes
-    DROP CONSTRAINT horsies_error_codes_code_shape,
-    ADD CONSTRAINT horsies_error_codes_row_rules CHECK (horsies_error_codes_row_rules(code));
-COMMENT ON CONSTRAINT horsies_error_codes_row_rules ON horsies_error_codes IS
+ALTER TABLE perennial_error_codes
+    DROP CONSTRAINT perennial_error_codes_code_shape,
+    ADD CONSTRAINT perennial_error_codes_row_rules CHECK (perennial_error_codes_row_rules(code));
+COMMENT ON CONSTRAINT perennial_error_codes_row_rules ON perennial_error_codes IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_signal_names: 3 rules
-CREATE FUNCTION horsies_signal_names_row_rules(
+-- perennial_signal_names: 3 rules
+CREATE FUNCTION perennial_signal_names_row_rules(
     "buffer_limit" integer,
     "match_key_rule" smallint,
     "name" text
@@ -508,34 +508,34 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (buffer_limit BETWEEN 1 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
-            CONSTRAINT = 'horsies_signal_names_buffer_range',
-            MESSAGE = 'new row for relation "horsies_signal_names" violates check constraint "horsies_signal_names_buffer_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_signal_names',
+            CONSTRAINT = 'perennial_signal_names_buffer_range',
+            MESSAGE = 'new row for relation "perennial_signal_names" violates check constraint "perennial_signal_names_buffer_range"';
     END IF;
     IF NOT (match_key_rule IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
-            CONSTRAINT = 'horsies_signal_names_match_key_rule_known',
-            MESSAGE = 'new row for relation "horsies_signal_names" violates check constraint "horsies_signal_names_match_key_rule_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_signal_names',
+            CONSTRAINT = 'perennial_signal_names_match_key_rule_known',
+            MESSAGE = 'new row for relation "perennial_signal_names" violates check constraint "perennial_signal_names_match_key_rule_known"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_signal_names',
-            CONSTRAINT = 'horsies_signal_names_name_length',
-            MESSAGE = 'new row for relation "horsies_signal_names" violates check constraint "horsies_signal_names_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_signal_names',
+            CONSTRAINT = 'perennial_signal_names_name_length',
+            MESSAGE = 'new row for relation "perennial_signal_names" violates check constraint "perennial_signal_names_name_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_signal_names_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_signal_names_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_signal_names
-    DROP CONSTRAINT horsies_signal_names_buffer_range,
-    DROP CONSTRAINT horsies_signal_names_match_key_rule_known,
-    DROP CONSTRAINT horsies_signal_names_name_length,
-    ADD CONSTRAINT horsies_signal_names_row_rules CHECK (horsies_signal_names_row_rules(buffer_limit, match_key_rule, name));
-COMMENT ON CONSTRAINT horsies_signal_names_row_rules ON horsies_signal_names IS
+ALTER TABLE perennial_signal_names
+    DROP CONSTRAINT perennial_signal_names_buffer_range,
+    DROP CONSTRAINT perennial_signal_names_match_key_rule_known,
+    DROP CONSTRAINT perennial_signal_names_name_length,
+    ADD CONSTRAINT perennial_signal_names_row_rules CHECK (perennial_signal_names_row_rules(buffer_limit, match_key_rule, name));
+COMMENT ON CONSTRAINT perennial_signal_names_row_rules ON perennial_signal_names IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_value_names: 2 rules
-CREATE FUNCTION horsies_value_names_row_rules(
+-- perennial_value_names: 2 rules
+CREATE FUNCTION perennial_value_names_row_rules(
     "workflow_id" integer,
     "task_name_id" integer,
     "owner_kind" smallint,
@@ -550,28 +550,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_value_names',
-            CONSTRAINT = 'horsies_value_names_name_length',
-            MESSAGE = 'new row for relation "horsies_value_names" violates check constraint "horsies_value_names_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_value_names',
+            CONSTRAINT = 'perennial_value_names_name_length',
+            MESSAGE = 'new row for relation "perennial_value_names" violates check constraint "perennial_value_names_name_length"';
     END IF;
     IF NOT (owner_kind IN (1, 2) AND (owner_kind = 1) = (task_name_id IS NOT NULL) AND (owner_kind = 2) = (workflow_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_value_names',
-            CONSTRAINT = 'horsies_value_names_owner',
-            MESSAGE = 'new row for relation "horsies_value_names" violates check constraint "horsies_value_names_owner"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_value_names',
+            CONSTRAINT = 'perennial_value_names_owner',
+            MESSAGE = 'new row for relation "perennial_value_names" violates check constraint "perennial_value_names_owner"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_value_names_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_value_names_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_value_names
-    DROP CONSTRAINT horsies_value_names_name_length,
-    DROP CONSTRAINT horsies_value_names_owner,
-    ADD CONSTRAINT horsies_value_names_row_rules CHECK (horsies_value_names_row_rules(workflow_id, task_name_id, owner_kind, name));
-COMMENT ON CONSTRAINT horsies_value_names_row_rules ON horsies_value_names IS
+ALTER TABLE perennial_value_names
+    DROP CONSTRAINT perennial_value_names_name_length,
+    DROP CONSTRAINT perennial_value_names_owner,
+    ADD CONSTRAINT perennial_value_names_row_rules CHECK (perennial_value_names_row_rules(workflow_id, task_name_id, owner_kind, name));
+COMMENT ON CONSTRAINT perennial_value_names_row_rules ON perennial_value_names IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_schedule_names: 1 rule
-CREATE FUNCTION horsies_schedule_names_row_rules(
+-- perennial_schedule_names: 1 rule
+CREATE FUNCTION perennial_schedule_names_row_rules(
     "name" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -582,22 +582,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_names',
-            CONSTRAINT = 'horsies_schedule_names_name_length',
-            MESSAGE = 'new row for relation "horsies_schedule_names" violates check constraint "horsies_schedule_names_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_names',
+            CONSTRAINT = 'perennial_schedule_names_name_length',
+            MESSAGE = 'new row for relation "perennial_schedule_names" violates check constraint "perennial_schedule_names_name_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_schedule_names_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_schedule_names_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_schedule_names
-    DROP CONSTRAINT horsies_schedule_names_name_length,
-    ADD CONSTRAINT horsies_schedule_names_row_rules CHECK (horsies_schedule_names_row_rules(name));
-COMMENT ON CONSTRAINT horsies_schedule_names_row_rules ON horsies_schedule_names IS
+ALTER TABLE perennial_schedule_names
+    DROP CONSTRAINT perennial_schedule_names_name_length,
+    ADD CONSTRAINT perennial_schedule_names_row_rules CHECK (perennial_schedule_names_row_rules(name));
+COMMENT ON CONSTRAINT perennial_schedule_names_row_rules ON perennial_schedule_names IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_schedule_definitions: 1 rule
-CREATE FUNCTION horsies_schedule_definitions_row_rules(
+-- perennial_schedule_definitions: 1 rule
+CREATE FUNCTION perennial_schedule_definitions_row_rules(
     "command_id" uuid,
     "deadline_after" interval,
     "task_name_id" integer,
@@ -620,22 +620,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_definitions',
-            CONSTRAINT = 'horsies_schedule_definitions_shape',
-            MESSAGE = 'new row for relation "horsies_schedule_definitions" violates check constraint "horsies_schedule_definitions_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_definitions',
+            CONSTRAINT = 'perennial_schedule_definitions_shape',
+            MESSAGE = 'new row for relation "perennial_schedule_definitions" violates check constraint "perennial_schedule_definitions_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_schedule_definitions_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_schedule_definitions_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_schedule_definitions
-    DROP CONSTRAINT horsies_schedule_definitions_shape,
-    ADD CONSTRAINT horsies_schedule_definitions_row_rules CHECK (horsies_schedule_definitions_row_rules(command_id, deadline_after, task_name_id, workflow_id, workflow_version, catch_up, priority, owner, target_kind, input, pattern, time_zone, schedule_set));
-COMMENT ON CONSTRAINT horsies_schedule_definitions_row_rules ON horsies_schedule_definitions IS
+ALTER TABLE perennial_schedule_definitions
+    DROP CONSTRAINT perennial_schedule_definitions_shape,
+    ADD CONSTRAINT perennial_schedule_definitions_row_rules CHECK (perennial_schedule_definitions_row_rules(command_id, deadline_after, task_name_id, workflow_id, workflow_version, catch_up, priority, owner, target_kind, input, pattern, time_zone, schedule_set));
+COMMENT ON CONSTRAINT perennial_schedule_definitions_row_rules ON perennial_schedule_definitions IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_schedule_sets: 1 rule
-CREATE FUNCTION horsies_schedule_sets_row_rules(
+-- perennial_schedule_sets: 1 rule
+CREATE FUNCTION perennial_schedule_sets_row_rules(
     "name" text
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -646,22 +646,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_sets',
-            CONSTRAINT = 'horsies_schedule_sets_name_length',
-            MESSAGE = 'new row for relation "horsies_schedule_sets" violates check constraint "horsies_schedule_sets_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_sets',
+            CONSTRAINT = 'perennial_schedule_sets_name_length',
+            MESSAGE = 'new row for relation "perennial_schedule_sets" violates check constraint "perennial_schedule_sets_name_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_schedule_sets_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_schedule_sets_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_schedule_sets
-    DROP CONSTRAINT horsies_schedule_sets_name_length,
-    ADD CONSTRAINT horsies_schedule_sets_row_rules CHECK (horsies_schedule_sets_row_rules(name));
-COMMENT ON CONSTRAINT horsies_schedule_sets_row_rules ON horsies_schedule_sets IS
+ALTER TABLE perennial_schedule_sets
+    DROP CONSTRAINT perennial_schedule_sets_name_length,
+    ADD CONSTRAINT perennial_schedule_sets_row_rules CHECK (perennial_schedule_sets_row_rules(name));
+COMMENT ON CONSTRAINT perennial_schedule_sets_row_rules ON perennial_schedule_sets IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_graph_shapes: 1 rule
-CREATE FUNCTION horsies_graph_shapes_row_rules(
+-- perennial_graph_shapes: 1 rule
+CREATE FUNCTION perennial_graph_shapes_row_rules(
     "node_count" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -672,22 +672,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (node_count BETWEEN 1 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_graph_shapes',
-            CONSTRAINT = 'horsies_graph_shapes_node_count_range',
-            MESSAGE = 'new row for relation "horsies_graph_shapes" violates check constraint "horsies_graph_shapes_node_count_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_graph_shapes',
+            CONSTRAINT = 'perennial_graph_shapes_node_count_range',
+            MESSAGE = 'new row for relation "perennial_graph_shapes" violates check constraint "perennial_graph_shapes_node_count_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_graph_shapes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_graph_shapes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_graph_shapes
-    DROP CONSTRAINT horsies_graph_shapes_node_count_range,
-    ADD CONSTRAINT horsies_graph_shapes_row_rules CHECK (horsies_graph_shapes_row_rules(node_count));
-COMMENT ON CONSTRAINT horsies_graph_shapes_row_rules ON horsies_graph_shapes IS
+ALTER TABLE perennial_graph_shapes
+    DROP CONSTRAINT perennial_graph_shapes_node_count_range,
+    ADD CONSTRAINT perennial_graph_shapes_row_rules CHECK (perennial_graph_shapes_row_rules(node_count));
+COMMENT ON CONSTRAINT perennial_graph_shapes_row_rules ON perennial_graph_shapes IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workers: 19 rules
-CREATE FUNCTION horsies_workers_row_rules(
+-- perennial_workers: 19 rules
+CREATE FUNCTION perennial_workers_row_rules(
     "beat_count" bigint,
     "death_span" interval,
     "settle_span" interval,
@@ -748,130 +748,130 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (beat_count >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_beat_count_nonnegative',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_beat_count_nonnegative"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_beat_count_nonnegative',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_beat_count_nonnegative"';
     END IF;
     IF NOT (claim_lease > interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_claim_lease_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_claim_lease_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_claim_lease_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_claim_lease_positive"';
     END IF;
     IF NOT (least(beat_interval, self_stop_after, drain_timeout) > interval '0' AND claims_past_seats >= 0 AND connections >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_configuration_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_configuration_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_configuration_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_configuration_positive"';
     END IF;
     IF NOT (num_nulls(beat_interval, self_stop_after, drain_timeout, claims_past_seats, connections) IN (0, 5)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_configuration_whole',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_configuration_whole"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_configuration_whole',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_configuration_whole"';
     END IF;
     IF NOT (dead_at IS NULL OR dead_at >= alive_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_dead_after_alive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_dead_after_alive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_dead_after_alive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_dead_after_alive"';
     END IF;
     IF NOT (death_span > interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_death_span_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_death_span_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_death_span_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_death_span_positive"';
     END IF;
     IF NOT ((drain_requested_at IS NULL) = (drain_command_id IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_drain_pair',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_drain_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_drain_pair',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_drain_pair"';
     END IF;
     IF NOT (least(isolated_children, isolated_connections, isolated_replaced_after_tasks) >= 1 AND isolated_replaced_above_bytes >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_isolated_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_isolated_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_isolated_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_isolated_positive"';
     END IF;
     IF NOT (num_nulls(isolated_children, isolated_connections) IN (0, 2) AND (isolated_children IS NOT NULL OR num_nonnulls(isolated_replaced_after_tasks, isolated_replaced_above_bytes) = 0) AND (isolated_children IS NULL OR beat_interval IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_isolated_whole',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_isolated_whole"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_isolated_whole',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_isolated_whole"';
     END IF;
     IF NOT (stopped_at IS NULL OR dead_at IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_not_stopped_and_dead',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_not_stopped_and_dead"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_not_stopped_and_dead',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_not_stopped_and_dead"';
     END IF;
     IF NOT (reaped_at IS NULL OR (dead_at IS NOT NULL AND reaped_at >= dead_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_reaped_after_dead',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_reaped_after_dead"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_reaped_after_dead',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_reaped_after_dead"';
     END IF;
     IF NOT (settle_span > interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_settle_span_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_settle_span_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_settle_span_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_settle_span_positive"';
     END IF;
     IF NOT (least(shared_async_children, shared_async_connections, shared_async_seats, shared_async_replaced_after_tasks) >= 1 AND shared_async_replaced_above_bytes >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_shared_async_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_shared_async_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_shared_async_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_async_positive"';
     END IF;
     IF NOT (num_nulls(shared_async_children, shared_async_connections, shared_async_seats) IN (0, 3) AND (shared_async_children IS NOT NULL OR num_nonnulls(shared_async_replaced_after_tasks, shared_async_replaced_above_bytes) = 0) AND (shared_async_children IS NULL OR beat_interval IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_shared_async_whole',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_shared_async_whole"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_shared_async_whole',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_async_whole"';
     END IF;
     IF NOT (least(shared_thread_children, shared_thread_connections, shared_thread_seats, shared_thread_replaced_after_tasks) >= 1 AND shared_thread_replaced_above_bytes >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_shared_thread_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_shared_thread_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_shared_thread_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_thread_positive"';
     END IF;
     IF NOT (num_nulls(shared_thread_children, shared_thread_connections, shared_thread_seats) IN (0, 3) AND (shared_thread_children IS NOT NULL OR num_nonnulls(shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes) = 0) AND (shared_thread_children IS NULL OR beat_interval IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_shared_thread_whole',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_shared_thread_whole"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_shared_thread_whole',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_shared_thread_whole"';
     END IF;
     IF NOT (stopped_at IS NULL OR stopped_at >= alive_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_stopped_after_alive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_stopped_after_alive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_stopped_after_alive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_stopped_after_alive"';
     END IF;
     IF NOT (turn_linger >= interval '0' AND least(turn_time_slice, turn_time_limit) > interval '0' AND turn_crash_limit >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_turns_positive',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_turns_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_turns_positive',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_turns_positive"';
     END IF;
     IF NOT (num_nulls(turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit) IN (0, 4) AND (turn_crash_limit IS NULL OR beat_interval IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workers',
-            CONSTRAINT = 'horsies_workers_turns_whole',
-            MESSAGE = 'new row for relation "horsies_workers" violates check constraint "horsies_workers_turns_whole"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workers',
+            CONSTRAINT = 'perennial_workers_turns_whole',
+            MESSAGE = 'new row for relation "perennial_workers" violates check constraint "perennial_workers_turns_whole"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workers_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workers_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workers
-    DROP CONSTRAINT horsies_workers_beat_count_nonnegative,
-    DROP CONSTRAINT horsies_workers_claim_lease_positive,
-    DROP CONSTRAINT horsies_workers_configuration_positive,
-    DROP CONSTRAINT horsies_workers_configuration_whole,
-    DROP CONSTRAINT horsies_workers_dead_after_alive,
-    DROP CONSTRAINT horsies_workers_death_span_positive,
-    DROP CONSTRAINT horsies_workers_drain_pair,
-    DROP CONSTRAINT horsies_workers_isolated_positive,
-    DROP CONSTRAINT horsies_workers_isolated_whole,
-    DROP CONSTRAINT horsies_workers_not_stopped_and_dead,
-    DROP CONSTRAINT horsies_workers_reaped_after_dead,
-    DROP CONSTRAINT horsies_workers_settle_span_positive,
-    DROP CONSTRAINT horsies_workers_shared_async_positive,
-    DROP CONSTRAINT horsies_workers_shared_async_whole,
-    DROP CONSTRAINT horsies_workers_shared_thread_positive,
-    DROP CONSTRAINT horsies_workers_shared_thread_whole,
-    DROP CONSTRAINT horsies_workers_stopped_after_alive,
-    DROP CONSTRAINT horsies_workers_turns_positive,
-    DROP CONSTRAINT horsies_workers_turns_whole,
-    ADD CONSTRAINT horsies_workers_row_rules CHECK (horsies_workers_row_rules(beat_count, death_span, settle_span, claim_lease, alive_at, dead_at, reaped_at, drain_requested_at, drain_command_id, stopped_at, beat_interval, self_stop_after, drain_timeout, turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit, claims_past_seats, connections, isolated_children, isolated_connections, isolated_replaced_after_tasks, isolated_replaced_above_bytes, shared_async_children, shared_async_seats, shared_async_connections, shared_async_replaced_after_tasks, shared_async_replaced_above_bytes, shared_thread_children, shared_thread_seats, shared_thread_connections, shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes));
-COMMENT ON CONSTRAINT horsies_workers_row_rules ON horsies_workers IS
+ALTER TABLE perennial_workers
+    DROP CONSTRAINT perennial_workers_beat_count_nonnegative,
+    DROP CONSTRAINT perennial_workers_claim_lease_positive,
+    DROP CONSTRAINT perennial_workers_configuration_positive,
+    DROP CONSTRAINT perennial_workers_configuration_whole,
+    DROP CONSTRAINT perennial_workers_dead_after_alive,
+    DROP CONSTRAINT perennial_workers_death_span_positive,
+    DROP CONSTRAINT perennial_workers_drain_pair,
+    DROP CONSTRAINT perennial_workers_isolated_positive,
+    DROP CONSTRAINT perennial_workers_isolated_whole,
+    DROP CONSTRAINT perennial_workers_not_stopped_and_dead,
+    DROP CONSTRAINT perennial_workers_reaped_after_dead,
+    DROP CONSTRAINT perennial_workers_settle_span_positive,
+    DROP CONSTRAINT perennial_workers_shared_async_positive,
+    DROP CONSTRAINT perennial_workers_shared_async_whole,
+    DROP CONSTRAINT perennial_workers_shared_thread_positive,
+    DROP CONSTRAINT perennial_workers_shared_thread_whole,
+    DROP CONSTRAINT perennial_workers_stopped_after_alive,
+    DROP CONSTRAINT perennial_workers_turns_positive,
+    DROP CONSTRAINT perennial_workers_turns_whole,
+    ADD CONSTRAINT perennial_workers_row_rules CHECK (perennial_workers_row_rules(beat_count, death_span, settle_span, claim_lease, alive_at, dead_at, reaped_at, drain_requested_at, drain_command_id, stopped_at, beat_interval, self_stop_after, drain_timeout, turn_linger, turn_time_slice, turn_time_limit, turn_crash_limit, claims_past_seats, connections, isolated_children, isolated_connections, isolated_replaced_after_tasks, isolated_replaced_above_bytes, shared_async_children, shared_async_seats, shared_async_connections, shared_async_replaced_after_tasks, shared_async_replaced_above_bytes, shared_thread_children, shared_thread_seats, shared_thread_connections, shared_thread_replaced_after_tasks, shared_thread_replaced_above_bytes));
+COMMENT ON CONSTRAINT perennial_workers_row_rules ON perennial_workers IS
     'the 19 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_queue_permit_pools: 4 rules
-CREATE FUNCTION horsies_queue_permit_pools_row_rules(
+-- perennial_queue_permit_pools: 4 rules
+CREATE FUNCTION perennial_queue_permit_pools_row_rules(
     "permit_limit" integer,
     "queue_id" smallint,
     "kind" smallint,
@@ -888,40 +888,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queue_permit_pools',
-            CONSTRAINT = 'horsies_queue_permit_pools_kind_known',
-            MESSAGE = 'new row for relation "horsies_queue_permit_pools" violates check constraint "horsies_queue_permit_pools_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queue_permit_pools',
+            CONSTRAINT = 'perennial_queue_permit_pools_kind_known',
+            MESSAGE = 'new row for relation "perennial_queue_permit_pools" violates check constraint "perennial_queue_permit_pools_kind_known"';
     END IF;
     IF NOT (permit_limit >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queue_permit_pools',
-            CONSTRAINT = 'horsies_queue_permit_pools_limit_positive',
-            MESSAGE = 'new row for relation "horsies_queue_permit_pools" violates check constraint "horsies_queue_permit_pools_limit_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queue_permit_pools',
+            CONSTRAINT = 'perennial_queue_permit_pools_limit_positive',
+            MESSAGE = 'new row for relation "perennial_queue_permit_pools" violates check constraint "perennial_queue_permit_pools_limit_positive"';
     END IF;
     IF NOT ((kind = 1) = (queue_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queue_permit_pools',
-            CONSTRAINT = 'horsies_queue_permit_pools_queue_by_kind',
-            MESSAGE = 'new row for relation "horsies_queue_permit_pools" violates check constraint "horsies_queue_permit_pools_queue_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queue_permit_pools',
+            CONSTRAINT = 'perennial_queue_permit_pools_queue_by_kind',
+            MESSAGE = 'new row for relation "perennial_queue_permit_pools" violates check constraint "perennial_queue_permit_pools_queue_by_kind"';
     END IF;
     IF NOT (stripe_count BETWEEN 1 AND 64 AND stripe_count <= permit_limit) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queue_permit_pools',
-            CONSTRAINT = 'horsies_queue_permit_pools_stripes_range',
-            MESSAGE = 'new row for relation "horsies_queue_permit_pools" violates check constraint "horsies_queue_permit_pools_stripes_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queue_permit_pools',
+            CONSTRAINT = 'perennial_queue_permit_pools_stripes_range',
+            MESSAGE = 'new row for relation "perennial_queue_permit_pools" violates check constraint "perennial_queue_permit_pools_stripes_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_queue_permit_pools_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_queue_permit_pools_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_queue_permit_pools
-    DROP CONSTRAINT horsies_queue_permit_pools_kind_known,
-    DROP CONSTRAINT horsies_queue_permit_pools_limit_positive,
-    DROP CONSTRAINT horsies_queue_permit_pools_queue_by_kind,
-    DROP CONSTRAINT horsies_queue_permit_pools_stripes_range,
-    ADD CONSTRAINT horsies_queue_permit_pools_row_rules CHECK (horsies_queue_permit_pools_row_rules(permit_limit, queue_id, kind, stripe_count));
-COMMENT ON CONSTRAINT horsies_queue_permit_pools_row_rules ON horsies_queue_permit_pools IS
+ALTER TABLE perennial_queue_permit_pools
+    DROP CONSTRAINT perennial_queue_permit_pools_kind_known,
+    DROP CONSTRAINT perennial_queue_permit_pools_limit_positive,
+    DROP CONSTRAINT perennial_queue_permit_pools_queue_by_kind,
+    DROP CONSTRAINT perennial_queue_permit_pools_stripes_range,
+    ADD CONSTRAINT perennial_queue_permit_pools_row_rules CHECK (perennial_queue_permit_pools_row_rules(permit_limit, queue_id, kind, stripe_count));
+COMMENT ON CONSTRAINT perennial_queue_permit_pools_row_rules ON perennial_queue_permit_pools IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_cluster_settings: 4 rules
-CREATE FUNCTION horsies_cluster_settings_row_rules(
+-- perennial_cluster_settings: 4 rules
+CREATE FUNCTION perennial_cluster_settings_row_rules(
     "stored_value_limit" bigint,
     "cluster_cap" integer,
     "worker_snapshot_days" smallint,
@@ -940,40 +940,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (batches_at_once BETWEEN 0 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_cluster_settings',
-            CONSTRAINT = 'horsies_cluster_settings_batches_range',
-            MESSAGE = 'new row for relation "horsies_cluster_settings" violates check constraint "horsies_cluster_settings_batches_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_batches_range',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_batches_range"';
     END IF;
     IF NOT (cluster_cap IS NULL OR cluster_cap >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_cluster_settings',
-            CONSTRAINT = 'horsies_cluster_settings_cluster_cap_range',
-            MESSAGE = 'new row for relation "horsies_cluster_settings" violates check constraint "horsies_cluster_settings_cluster_cap_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_cluster_cap_range',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_cluster_cap_range"';
     END IF;
     IF NOT (stored_value_limit BETWEEN 1024 AND 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_cluster_settings',
-            CONSTRAINT = 'horsies_cluster_settings_stored_value_limit_range',
-            MESSAGE = 'new row for relation "horsies_cluster_settings" violates check constraint "horsies_cluster_settings_stored_value_limit_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_stored_value_limit_range',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_stored_value_limit_range"';
     END IF;
     IF NOT (request_record_days BETWEEN 1 AND 1825 AND worker_snapshot_days BETWEEN 1 AND 1825 AND incident_record_days BETWEEN 1 AND 1825) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_cluster_settings',
-            CONSTRAINT = 'horsies_cluster_settings_windows_range',
-            MESSAGE = 'new row for relation "horsies_cluster_settings" violates check constraint "horsies_cluster_settings_windows_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_cluster_settings',
+            CONSTRAINT = 'perennial_cluster_settings_windows_range',
+            MESSAGE = 'new row for relation "perennial_cluster_settings" violates check constraint "perennial_cluster_settings_windows_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_cluster_settings_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_cluster_settings_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_cluster_settings
-    DROP CONSTRAINT horsies_cluster_settings_batches_range,
-    DROP CONSTRAINT horsies_cluster_settings_cluster_cap_range,
-    DROP CONSTRAINT horsies_cluster_settings_stored_value_limit_range,
-    DROP CONSTRAINT horsies_cluster_settings_windows_range,
-    ADD CONSTRAINT horsies_cluster_settings_row_rules CHECK (horsies_cluster_settings_row_rules(stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once));
-COMMENT ON CONSTRAINT horsies_cluster_settings_row_rules ON horsies_cluster_settings IS
+ALTER TABLE perennial_cluster_settings
+    DROP CONSTRAINT perennial_cluster_settings_batches_range,
+    DROP CONSTRAINT perennial_cluster_settings_cluster_cap_range,
+    DROP CONSTRAINT perennial_cluster_settings_stored_value_limit_range,
+    DROP CONSTRAINT perennial_cluster_settings_windows_range,
+    ADD CONSTRAINT perennial_cluster_settings_row_rules CHECK (perennial_cluster_settings_row_rules(stored_value_limit, cluster_cap, worker_snapshot_days, incident_record_days, request_record_days, batches_at_once));
+COMMENT ON CONSTRAINT perennial_cluster_settings_row_rules ON perennial_cluster_settings IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_sweep_marks: 2 rules
-CREATE FUNCTION horsies_sweep_marks_row_rules(
+-- perennial_sweep_marks: 2 rules
+CREATE FUNCTION perennial_sweep_marks_row_rules(
     "deleted_below" timestamptz,
     "record_kind" smallint
 ) RETURNS boolean
@@ -986,28 +986,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (record_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_sweep_marks',
-            CONSTRAINT = 'horsies_sweep_marks_kind_known',
-            MESSAGE = 'new row for relation "horsies_sweep_marks" violates check constraint "horsies_sweep_marks_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_sweep_marks',
+            CONSTRAINT = 'perennial_sweep_marks_kind_known',
+            MESSAGE = 'new row for relation "perennial_sweep_marks" violates check constraint "perennial_sweep_marks_kind_known"';
     END IF;
     IF NOT (deleted_below <> 'infinity'::timestamptz) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_sweep_marks',
-            CONSTRAINT = 'horsies_sweep_marks_not_plus_infinity',
-            MESSAGE = 'new row for relation "horsies_sweep_marks" violates check constraint "horsies_sweep_marks_not_plus_infinity"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_sweep_marks',
+            CONSTRAINT = 'perennial_sweep_marks_not_plus_infinity',
+            MESSAGE = 'new row for relation "perennial_sweep_marks" violates check constraint "perennial_sweep_marks_not_plus_infinity"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_sweep_marks_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_sweep_marks_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_sweep_marks
-    DROP CONSTRAINT horsies_sweep_marks_kind_known,
-    DROP CONSTRAINT horsies_sweep_marks_not_plus_infinity,
-    ADD CONSTRAINT horsies_sweep_marks_row_rules CHECK (horsies_sweep_marks_row_rules(deleted_below, record_kind));
-COMMENT ON CONSTRAINT horsies_sweep_marks_row_rules ON horsies_sweep_marks IS
+ALTER TABLE perennial_sweep_marks
+    DROP CONSTRAINT perennial_sweep_marks_kind_known,
+    DROP CONSTRAINT perennial_sweep_marks_not_plus_infinity,
+    ADD CONSTRAINT perennial_sweep_marks_row_rules CHECK (perennial_sweep_marks_row_rules(deleted_below, record_kind));
+COMMENT ON CONSTRAINT perennial_sweep_marks_row_rules ON perennial_sweep_marks IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_attempt_queue: 16 rules
-CREATE FUNCTION horsies_attempt_queue_row_rules(
+-- perennial_attempt_queue: 16 rules
+CREATE FUNCTION perennial_attempt_queue_row_rules(
     "workflow_run_id" uuid,
     "limit_key_digest" uuid,
     "due_at" timestamptz,
@@ -1056,112 +1056,112 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_arrival_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_arrival_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_arrival_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_arrival_by_state"';
     END IF;
     IF NOT (attempt BETWEEN 1 AND 32767 AND origin BETWEEN 1 AND 8 AND suspect_count BETWEEN 0 AND 2 AND claims >= 0 AND (state IN (1, 4, 6, 7) OR claims >= 1) AND (origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_attempt_shape',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_attempt_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_attempt_shape',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_attempt_shape"';
     END IF;
     IF NOT ((state IN (3, 5)) = (begun_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_begun_at_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_begun_at_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_begun_at_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_begun_at_by_state"';
     END IF;
     IF NOT ((state IN (2, 3, 5)) = (claimed_at IS NOT NULL) AND (begun_at IS NULL OR begun_at >= claimed_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_claimed_at_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_claimed_at_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_claimed_at_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_claimed_at_by_state"';
     END IF;
     IF NOT (failed_begins >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_failed_begins_range',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_failed_begins_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_failed_begins_range',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_failed_begins_range"';
     END IF;
     IF NOT ((state IN (2, 3, 5)) = (claim_generation IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_generation_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_generation_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_generation_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_generation_by_state"';
     END IF;
     IF NOT ((state IN (2, 3, 5)) = (lease_until IS NOT NULL) AND (lease_until IS NULL OR lease_until > claimed_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_lease_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_lease_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_lease_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_lease_by_state"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_limit_pair',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_limit_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_limit_pair',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_limit_pair"';
     END IF;
     IF NOT ((state = 6) = (limit_wait_seq IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_limit_wait_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_limit_wait_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_limit_wait_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_limit_wait_by_state"';
     END IF;
     IF NOT ((state IN (4, 6, 7)) = (parked_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_parked_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_parked_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_parked_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_parked_by_state"';
     END IF;
     IF NOT (state IN (2, 3, 5) OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_permits_only_when_claimed_or_begun',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_permits_only_when_claimed_or_begun"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_permits_only_when_claimed_or_begun',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_permits_only_when_claimed_or_begun"';
     END IF;
     IF NOT (priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_priority_range',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_priority_range',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_priority_range"';
     END IF;
     IF NOT (state IN (1, 2, 3, 4, 5, 6, 7)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_state_known',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_state_known',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_state_known"';
     END IF;
     IF NOT ((origin = 4) = (step_seq IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_step_by_origin',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_step_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_step_by_origin',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_step_by_origin"';
     END IF;
     IF NOT ((state = 5) = (stop_cause IS NOT NULL) AND (state = 5) = (stop_requested_at IS NOT NULL) AND (stop_cause IS NULL OR (stop_cause IN (3, 7) AND origin IN (1, 2, 3, 5, 6, 7, 8)) OR (stop_cause IN (4, 6) AND origin = 4)) AND (stop_requested_at IS NULL OR stop_requested_at >= begun_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_stop_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_stop_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_stop_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_stop_by_state"';
     END IF;
     IF NOT ((state IN (2, 3, 5)) = (worker_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_queue',
-            CONSTRAINT = 'horsies_attempt_queue_worker_by_state',
-            MESSAGE = 'new row for relation "horsies_attempt_queue" violates check constraint "horsies_attempt_queue_worker_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_queue',
+            CONSTRAINT = 'perennial_attempt_queue_worker_by_state',
+            MESSAGE = 'new row for relation "perennial_attempt_queue" violates check constraint "perennial_attempt_queue_worker_by_state"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_attempt_queue_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_attempt_queue_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_attempt_queue
-    DROP CONSTRAINT horsies_attempt_queue_arrival_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_attempt_shape,
-    DROP CONSTRAINT horsies_attempt_queue_begun_at_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_claimed_at_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_failed_begins_range,
-    DROP CONSTRAINT horsies_attempt_queue_generation_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_lease_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_limit_pair,
-    DROP CONSTRAINT horsies_attempt_queue_limit_wait_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_parked_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_permits_only_when_claimed_or_begun,
-    DROP CONSTRAINT horsies_attempt_queue_priority_range,
-    DROP CONSTRAINT horsies_attempt_queue_state_known,
-    DROP CONSTRAINT horsies_attempt_queue_step_by_origin,
-    DROP CONSTRAINT horsies_attempt_queue_stop_by_state,
-    DROP CONSTRAINT horsies_attempt_queue_worker_by_state,
-    ADD CONSTRAINT horsies_attempt_queue_row_rules CHECK (horsies_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
-COMMENT ON CONSTRAINT horsies_attempt_queue_row_rules ON horsies_attempt_queue IS
+ALTER TABLE perennial_attempt_queue
+    DROP CONSTRAINT perennial_attempt_queue_arrival_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_attempt_shape,
+    DROP CONSTRAINT perennial_attempt_queue_begun_at_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_claimed_at_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_failed_begins_range,
+    DROP CONSTRAINT perennial_attempt_queue_generation_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_lease_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_limit_pair,
+    DROP CONSTRAINT perennial_attempt_queue_limit_wait_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_parked_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_permits_only_when_claimed_or_begun,
+    DROP CONSTRAINT perennial_attempt_queue_priority_range,
+    DROP CONSTRAINT perennial_attempt_queue_state_known,
+    DROP CONSTRAINT perennial_attempt_queue_step_by_origin,
+    DROP CONSTRAINT perennial_attempt_queue_stop_by_state,
+    DROP CONSTRAINT perennial_attempt_queue_worker_by_state,
+    ADD CONSTRAINT perennial_attempt_queue_row_rules CHECK (perennial_attempt_queue_row_rules(workflow_run_id, limit_key_digest, due_at, arrives_at, lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, begun_at, stop_requested_at, worker_id, run_limit_id, step_seq, priority, state, attempt, claims, origin, suspect_count, failed_begins, stop_cause, queue_stripe, cluster_stripe));
+COMMENT ON CONSTRAINT perennial_attempt_queue_row_rules ON perennial_attempt_queue IS
     'the 16 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_wake_up_queue: 11 rules
-CREATE FUNCTION horsies_wake_up_queue_row_rules(
+-- perennial_wake_up_queue: 11 rules
+CREATE FUNCTION perennial_wake_up_queue_row_rules(
     "limit_key_digest" uuid,
     "due_at" timestamptz,
     "arrives_at" timestamptz,
@@ -1195,82 +1195,82 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((state = 7) = (arrives_at IS NOT NULL) AND (arrives_at IS NULL OR arrives_at = due_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_arrival_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_arrival_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_arrival_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_arrival_by_state"';
     END IF;
     IF NOT ((state = 2) = (claimed_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_claimed_at_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_claimed_at_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_claimed_at_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_claimed_at_by_state"';
     END IF;
     IF NOT (deadline IS NULL OR state = 6) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_deadline_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_deadline_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_deadline_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_deadline_by_state"';
     END IF;
     IF NOT ((state = 2) = (claim_generation IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_generation_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_generation_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_generation_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_generation_by_state"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (limit_key_digest IS NULL) AND (state NOT IN (6, 7) OR run_limit_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_limit_pair',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_limit_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_limit_pair',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_limit_pair"';
     END IF;
     IF NOT ((state = 6) = (limit_wait_seq IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_limit_wait_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_limit_wait_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_limit_wait_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_limit_wait_by_state"';
     END IF;
     IF NOT ((state IN (6, 7)) = (parked_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_parked_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_parked_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_parked_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_parked_by_state"';
     END IF;
     IF NOT (state = 2 OR (queue_stripe IS NULL AND cluster_stripe IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_permits_only_when_claimed',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_permits_only_when_claimed"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_permits_only_when_claimed',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_permits_only_when_claimed"';
     END IF;
     IF NOT (priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_priority_range',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_priority_range',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_priority_range"';
     END IF;
     IF NOT (state IN (1, 2, 6, 7)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_state_known',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_state_known',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_state_known"';
     END IF;
     IF NOT ((state = 2) = (worker_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_wake_up_queue',
-            CONSTRAINT = 'horsies_wake_up_queue_worker_by_state',
-            MESSAGE = 'new row for relation "horsies_wake_up_queue" violates check constraint "horsies_wake_up_queue_worker_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_wake_up_queue',
+            CONSTRAINT = 'perennial_wake_up_queue_worker_by_state',
+            MESSAGE = 'new row for relation "perennial_wake_up_queue" violates check constraint "perennial_wake_up_queue_worker_by_state"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_wake_up_queue_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_wake_up_queue_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_wake_up_queue
-    DROP CONSTRAINT horsies_wake_up_queue_arrival_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_claimed_at_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_deadline_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_generation_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_limit_pair,
-    DROP CONSTRAINT horsies_wake_up_queue_limit_wait_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_parked_by_state,
-    DROP CONSTRAINT horsies_wake_up_queue_permits_only_when_claimed,
-    DROP CONSTRAINT horsies_wake_up_queue_priority_range,
-    DROP CONSTRAINT horsies_wake_up_queue_state_known,
-    DROP CONSTRAINT horsies_wake_up_queue_worker_by_state,
-    ADD CONSTRAINT horsies_wake_up_queue_row_rules CHECK (horsies_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe));
-COMMENT ON CONSTRAINT horsies_wake_up_queue_row_rules ON horsies_wake_up_queue IS
+ALTER TABLE perennial_wake_up_queue
+    DROP CONSTRAINT perennial_wake_up_queue_arrival_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_claimed_at_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_deadline_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_generation_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_limit_pair,
+    DROP CONSTRAINT perennial_wake_up_queue_limit_wait_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_parked_by_state,
+    DROP CONSTRAINT perennial_wake_up_queue_permits_only_when_claimed,
+    DROP CONSTRAINT perennial_wake_up_queue_priority_range,
+    DROP CONSTRAINT perennial_wake_up_queue_state_known,
+    DROP CONSTRAINT perennial_wake_up_queue_worker_by_state,
+    ADD CONSTRAINT perennial_wake_up_queue_row_rules CHECK (perennial_wake_up_queue_row_rules(limit_key_digest, due_at, arrives_at, claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, worker_id, run_limit_id, priority, state, queue_stripe, cluster_stripe));
+COMMENT ON CONSTRAINT perennial_wake_up_queue_row_rules ON perennial_wake_up_queue IS
     'the 11 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_inbox: 2 rules
-CREATE FUNCTION horsies_workflow_run_inbox_row_rules(
+-- perennial_workflow_run_inbox: 2 rules
+CREATE FUNCTION perennial_workflow_run_inbox_row_rules(
     "other_run_id" uuid,
     "signal_seq" bigint,
     "step_seq" integer,
@@ -1289,28 +1289,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((command IS NOT NULL AND command IN (3, 5)) = (ending_task_policy IS NOT NULL) AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_inbox',
-            CONSTRAINT = 'horsies_workflow_run_inbox_policy_by_command',
-            MESSAGE = 'new row for relation "horsies_workflow_run_inbox" violates check constraint "horsies_workflow_run_inbox_policy_by_command"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_inbox',
+            CONSTRAINT = 'perennial_workflow_run_inbox_policy_by_command',
+            MESSAGE = 'new row for relation "perennial_workflow_run_inbox" violates check constraint "perennial_workflow_run_inbox_policy_by_command"';
     END IF;
     IF NOT ((kind = 1 AND step_seq IS NOT NULL AND outcome_kind IS NOT NULL AND outcome_kind IN (1, 2, 3) AND signal_seq IS NULL AND command IS NULL AND other_run_id IS NULL AND fact_kind IS NULL) OR (kind = 2 AND signal_seq IS NOT NULL AND step_seq IS NULL AND outcome_kind IS NULL AND command IS NULL AND other_run_id IS NULL AND fact_kind IS NULL) OR (kind = 3 AND step_seq IS NOT NULL AND outcome_kind IS NOT NULL AND outcome_kind IN (1, 2) AND signal_seq IS NULL AND command IS NULL AND other_run_id IS NULL AND fact_kind IS NULL) OR (kind = 4 AND command IS NOT NULL AND command BETWEEN 1 AND 8 AND step_seq IS NULL AND outcome_kind IS NULL AND signal_seq IS NULL AND other_run_id IS NULL AND fact_kind IS NULL) OR (kind = 5 AND other_run_id IS NOT NULL AND fact_kind IS NOT NULL AND fact_kind IN (1, 2, 3) AND step_seq IS NULL AND outcome_kind IS NULL AND signal_seq IS NULL AND command IS NULL) OR (kind = 6 AND other_run_id IS NOT NULL AND signal_seq IS NOT NULL AND step_seq IS NULL AND outcome_kind IS NULL AND command IS NULL AND fact_kind IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_inbox',
-            CONSTRAINT = 'horsies_workflow_run_inbox_shape_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_inbox" violates check constraint "horsies_workflow_run_inbox_shape_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_inbox',
+            CONSTRAINT = 'perennial_workflow_run_inbox_shape_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_inbox" violates check constraint "perennial_workflow_run_inbox_shape_by_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_inbox_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_inbox_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_inbox
-    DROP CONSTRAINT horsies_workflow_run_inbox_policy_by_command,
-    DROP CONSTRAINT horsies_workflow_run_inbox_shape_by_kind,
-    ADD CONSTRAINT horsies_workflow_run_inbox_row_rules CHECK (horsies_workflow_run_inbox_row_rules(other_run_id, signal_seq, step_seq, kind, outcome_kind, command, fact_kind, ending_task_policy));
-COMMENT ON CONSTRAINT horsies_workflow_run_inbox_row_rules ON horsies_workflow_run_inbox IS
+ALTER TABLE perennial_workflow_run_inbox
+    DROP CONSTRAINT perennial_workflow_run_inbox_policy_by_command,
+    DROP CONSTRAINT perennial_workflow_run_inbox_shape_by_kind,
+    ADD CONSTRAINT perennial_workflow_run_inbox_row_rules CHECK (perennial_workflow_run_inbox_row_rules(other_run_id, signal_seq, step_seq, kind, outcome_kind, command, fact_kind, ending_task_policy));
+COMMENT ON CONSTRAINT perennial_workflow_run_inbox_row_rules ON perennial_workflow_run_inbox IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_open_waits: 2 rules
-CREATE FUNCTION horsies_workflow_run_open_waits_row_rules(
+-- perennial_workflow_run_open_waits: 2 rules
+CREATE FUNCTION perennial_workflow_run_open_waits_row_rules(
     "due_at" timestamptz,
     "kind" smallint
 ) RETURNS boolean
@@ -1323,28 +1323,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((kind <> 5 OR due_at IS NOT NULL) AND (kind <> 15 OR due_at IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_open_waits',
-            CONSTRAINT = 'horsies_workflow_run_open_waits_due_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_open_waits" violates check constraint "horsies_workflow_run_open_waits_due_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_open_waits',
+            CONSTRAINT = 'perennial_workflow_run_open_waits_due_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_open_waits" violates check constraint "perennial_workflow_run_open_waits_due_by_kind"';
     END IF;
     IF NOT (kind IN (5, 6, 13, 14, 15)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_open_waits',
-            CONSTRAINT = 'horsies_workflow_run_open_waits_kind_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_open_waits" violates check constraint "horsies_workflow_run_open_waits_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_open_waits',
+            CONSTRAINT = 'perennial_workflow_run_open_waits_kind_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_open_waits" violates check constraint "perennial_workflow_run_open_waits_kind_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_open_waits_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_open_waits_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_open_waits
-    DROP CONSTRAINT horsies_workflow_run_open_waits_due_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_open_waits_kind_known,
-    ADD CONSTRAINT horsies_workflow_run_open_waits_row_rules CHECK (horsies_workflow_run_open_waits_row_rules(due_at, kind));
-COMMENT ON CONSTRAINT horsies_workflow_run_open_waits_row_rules ON horsies_workflow_run_open_waits IS
+ALTER TABLE perennial_workflow_run_open_waits
+    DROP CONSTRAINT perennial_workflow_run_open_waits_due_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_open_waits_kind_known,
+    ADD CONSTRAINT perennial_workflow_run_open_waits_row_rules CHECK (perennial_workflow_run_open_waits_row_rules(due_at, kind));
+COMMENT ON CONSTRAINT perennial_workflow_run_open_waits_row_rules ON perennial_workflow_run_open_waits IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_wait_answers: 1 rule
-CREATE FUNCTION horsies_workflow_run_wait_answers_row_rules(
+-- perennial_workflow_run_wait_answers: 1 rule
+CREATE FUNCTION perennial_workflow_run_wait_answers_row_rules(
     "member" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -1355,22 +1355,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (member BETWEEN 0 AND 9999) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wait_answers',
-            CONSTRAINT = 'horsies_workflow_run_wait_answers_member',
-            MESSAGE = 'new row for relation "horsies_workflow_run_wait_answers" violates check constraint "horsies_workflow_run_wait_answers_member"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wait_answers',
+            CONSTRAINT = 'perennial_workflow_run_wait_answers_member',
+            MESSAGE = 'new row for relation "perennial_workflow_run_wait_answers" violates check constraint "perennial_workflow_run_wait_answers_member"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_wait_answers_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_wait_answers_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_wait_answers
-    DROP CONSTRAINT horsies_workflow_run_wait_answers_member,
-    ADD CONSTRAINT horsies_workflow_run_wait_answers_row_rules CHECK (horsies_workflow_run_wait_answers_row_rules(member));
-COMMENT ON CONSTRAINT horsies_workflow_run_wait_answers_row_rules ON horsies_workflow_run_wait_answers IS
+ALTER TABLE perennial_workflow_run_wait_answers
+    DROP CONSTRAINT perennial_workflow_run_wait_answers_member,
+    ADD CONSTRAINT perennial_workflow_run_wait_answers_row_rules CHECK (perennial_workflow_run_wait_answers_row_rules(member));
+COMMENT ON CONSTRAINT perennial_workflow_run_wait_answers_row_rules ON perennial_workflow_run_wait_answers IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_quarantines: 1 rule
-CREATE FUNCTION horsies_workflow_run_quarantines_row_rules(
+-- perennial_workflow_run_quarantines: 1 rule
+CREATE FUNCTION perennial_workflow_run_quarantines_row_rules(
     "quarantine_reason" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -1381,22 +1381,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (quarantine_reason BETWEEN 1 AND 25) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_quarantines',
-            CONSTRAINT = 'horsies_workflow_run_quarantines_reason_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_quarantines" violates check constraint "horsies_workflow_run_quarantines_reason_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_quarantines',
+            CONSTRAINT = 'perennial_workflow_run_quarantines_reason_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_quarantines" violates check constraint "perennial_workflow_run_quarantines_reason_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_quarantines_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_quarantines_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_quarantines
-    DROP CONSTRAINT horsies_workflow_run_quarantines_reason_known,
-    ADD CONSTRAINT horsies_workflow_run_quarantines_row_rules CHECK (horsies_workflow_run_quarantines_row_rules(quarantine_reason));
-COMMENT ON CONSTRAINT horsies_workflow_run_quarantines_row_rules ON horsies_workflow_run_quarantines IS
+ALTER TABLE perennial_workflow_run_quarantines
+    DROP CONSTRAINT perennial_workflow_run_quarantines_reason_known,
+    ADD CONSTRAINT perennial_workflow_run_quarantines_row_rules CHECK (perennial_workflow_run_quarantines_row_rules(quarantine_reason));
+COMMENT ON CONSTRAINT perennial_workflow_run_quarantines_row_rules ON perennial_workflow_run_quarantines IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_queue_permit_stripes: 1 rule
-CREATE FUNCTION horsies_queue_permit_stripes_row_rules(
+-- perennial_queue_permit_stripes: 1 rule
+CREATE FUNCTION perennial_queue_permit_stripes_row_rules(
     "capacity" integer,
     "free" integer
 ) RETURNS boolean
@@ -1408,22 +1408,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (free BETWEEN 0 AND capacity) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_queue_permit_stripes',
-            CONSTRAINT = 'horsies_queue_permit_stripes_free_range',
-            MESSAGE = 'new row for relation "horsies_queue_permit_stripes" violates check constraint "horsies_queue_permit_stripes_free_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_queue_permit_stripes',
+            CONSTRAINT = 'perennial_queue_permit_stripes_free_range',
+            MESSAGE = 'new row for relation "perennial_queue_permit_stripes" violates check constraint "perennial_queue_permit_stripes_free_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_queue_permit_stripes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_queue_permit_stripes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_queue_permit_stripes
-    DROP CONSTRAINT horsies_queue_permit_stripes_free_range,
-    ADD CONSTRAINT horsies_queue_permit_stripes_row_rules CHECK (horsies_queue_permit_stripes_row_rules(capacity, free));
-COMMENT ON CONSTRAINT horsies_queue_permit_stripes_row_rules ON horsies_queue_permit_stripes IS
+ALTER TABLE perennial_queue_permit_stripes
+    DROP CONSTRAINT perennial_queue_permit_stripes_free_range,
+    ADD CONSTRAINT perennial_queue_permit_stripes_row_rules CHECK (perennial_queue_permit_stripes_row_rules(capacity, free));
+COMMENT ON CONSTRAINT perennial_queue_permit_stripes_row_rules ON perennial_queue_permit_stripes IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_limit_keys: 1 rule
-CREATE FUNCTION horsies_run_limit_keys_row_rules(
+-- perennial_run_limit_keys: 1 rule
+CREATE FUNCTION perennial_run_limit_keys_row_rules(
     "idle_from" timestamptz,
     "places" integer,
     "holders" integer,
@@ -1437,22 +1437,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (places BETWEEN 1 AND 10000 AND holders BETWEEN 0 AND places AND waiters >= 0 AND (waiters = 0 OR holders = places) AND (idle_from IS NOT NULL) = (holders = 0 AND waiters = 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limit_keys',
-            CONSTRAINT = 'horsies_run_limit_keys_counts',
-            MESSAGE = 'new row for relation "horsies_run_limit_keys" violates check constraint "horsies_run_limit_keys_counts"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limit_keys',
+            CONSTRAINT = 'perennial_run_limit_keys_counts',
+            MESSAGE = 'new row for relation "perennial_run_limit_keys" violates check constraint "perennial_run_limit_keys_counts"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_limit_keys_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_limit_keys_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_limit_keys
-    DROP CONSTRAINT horsies_run_limit_keys_counts,
-    ADD CONSTRAINT horsies_run_limit_keys_row_rules CHECK (horsies_run_limit_keys_row_rules(idle_from, places, holders, waiters));
-COMMENT ON CONSTRAINT horsies_run_limit_keys_row_rules ON horsies_run_limit_keys IS
+ALTER TABLE perennial_run_limit_keys
+    DROP CONSTRAINT perennial_run_limit_keys_counts,
+    ADD CONSTRAINT perennial_run_limit_keys_row_rules CHECK (perennial_run_limit_keys_row_rules(idle_from, places, holders, waiters));
+COMMENT ON CONSTRAINT perennial_run_limit_keys_row_rules ON perennial_run_limit_keys IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_limit_places: 2 rules
-CREATE FUNCTION horsies_run_limit_places_row_rules(
+-- perennial_run_limit_places: 2 rules
+CREATE FUNCTION perennial_run_limit_places_row_rules(
     "holder_id" uuid,
     "taken_from" timestamptz,
     "reuse_from" timestamptz,
@@ -1468,28 +1468,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((holder_id IS NULL) = (holder_kind IS NULL) AND (holder_id IS NULL) = (taken_from IS NULL) AND (holder_id IS NULL) = (reuse_from IS NOT NULL) AND (holder_kind IS NULL OR holder_kind IN (1, 2))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limit_places',
-            CONSTRAINT = 'horsies_run_limit_places_holder_shape',
-            MESSAGE = 'new row for relation "horsies_run_limit_places" violates check constraint "horsies_run_limit_places_holder_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limit_places',
+            CONSTRAINT = 'perennial_run_limit_places_holder_shape',
+            MESSAGE = 'new row for relation "perennial_run_limit_places" violates check constraint "perennial_run_limit_places_holder_shape"';
     END IF;
     IF NOT (place BETWEEN 1 AND 10000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limit_places',
-            CONSTRAINT = 'horsies_run_limit_places_place_range',
-            MESSAGE = 'new row for relation "horsies_run_limit_places" violates check constraint "horsies_run_limit_places_place_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limit_places',
+            CONSTRAINT = 'perennial_run_limit_places_place_range',
+            MESSAGE = 'new row for relation "perennial_run_limit_places" violates check constraint "perennial_run_limit_places_place_range"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_limit_places_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_limit_places_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_limit_places
-    DROP CONSTRAINT horsies_run_limit_places_holder_shape,
-    DROP CONSTRAINT horsies_run_limit_places_place_range,
-    ADD CONSTRAINT horsies_run_limit_places_row_rules CHECK (horsies_run_limit_places_row_rules(holder_id, taken_from, reuse_from, place, holder_kind));
-COMMENT ON CONSTRAINT horsies_run_limit_places_row_rules ON horsies_run_limit_places IS
+ALTER TABLE perennial_run_limit_places
+    DROP CONSTRAINT perennial_run_limit_places_holder_shape,
+    DROP CONSTRAINT perennial_run_limit_places_place_range,
+    ADD CONSTRAINT perennial_run_limit_places_row_rules CHECK (perennial_run_limit_places_row_rules(holder_id, taken_from, reuse_from, place, holder_kind));
+COMMENT ON CONSTRAINT perennial_run_limit_places_row_rules ON perennial_run_limit_places IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_limit_waiters: 1 rule
-CREATE FUNCTION horsies_run_limit_waiters_row_rules(
+-- perennial_run_limit_waiters: 1 rule
+CREATE FUNCTION perennial_run_limit_waiters_row_rules(
     "subject_kind" smallint
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -1500,22 +1500,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (subject_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_limit_waiters',
-            CONSTRAINT = 'horsies_run_limit_waiters_kind_known',
-            MESSAGE = 'new row for relation "horsies_run_limit_waiters" violates check constraint "horsies_run_limit_waiters_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_limit_waiters',
+            CONSTRAINT = 'perennial_run_limit_waiters_kind_known',
+            MESSAGE = 'new row for relation "perennial_run_limit_waiters" violates check constraint "perennial_run_limit_waiters_kind_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_limit_waiters_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_limit_waiters_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_limit_waiters
-    DROP CONSTRAINT horsies_run_limit_waiters_kind_known,
-    ADD CONSTRAINT horsies_run_limit_waiters_row_rules CHECK (horsies_run_limit_waiters_row_rules(subject_kind));
-COMMENT ON CONSTRAINT horsies_run_limit_waiters_row_rules ON horsies_run_limit_waiters IS
+ALTER TABLE perennial_run_limit_waiters
+    DROP CONSTRAINT perennial_run_limit_waiters_kind_known,
+    ADD CONSTRAINT perennial_run_limit_waiters_row_rules CHECK (perennial_run_limit_waiters_row_rules(subject_kind));
+COMMENT ON CONSTRAINT perennial_run_limit_waiters_row_rules ON perennial_run_limit_waiters IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_change_waiters: 3 rules
-CREATE FUNCTION horsies_run_change_waiters_row_rules(
+-- perennial_run_change_waiters: 3 rules
+CREATE FUNCTION perennial_run_change_waiters_row_rules(
     "waiter_step_seq" integer,
     "value_name_id" integer,
     "seen_state_change_seq" integer,
@@ -1533,34 +1533,34 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((fact_kind = 1 AND value_name_id = 0 AND seen_state_change_seq IS NULL AND seen_publish_count IS NULL) OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0 AND seen_state_change_seq IS NOT NULL AND seen_state_change_seq >= 1 AND seen_publish_count IS NULL) OR (fact_kind = 3 AND value_name_id > 0 AND seen_state_change_seq IS NULL AND seen_publish_count IS NOT NULL AND seen_publish_count >= 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_change_waiters',
-            CONSTRAINT = 'horsies_run_change_waiters_fact_shape',
-            MESSAGE = 'new row for relation "horsies_run_change_waiters" violates check constraint "horsies_run_change_waiters_fact_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_change_waiters',
+            CONSTRAINT = 'perennial_run_change_waiters_fact_shape',
+            MESSAGE = 'new row for relation "perennial_run_change_waiters" violates check constraint "perennial_run_change_waiters_fact_shape"';
     END IF;
     IF NOT (target_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_change_waiters',
-            CONSTRAINT = 'horsies_run_change_waiters_kind',
-            MESSAGE = 'new row for relation "horsies_run_change_waiters" violates check constraint "horsies_run_change_waiters_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_change_waiters',
+            CONSTRAINT = 'perennial_run_change_waiters_kind',
+            MESSAGE = 'new row for relation "perennial_run_change_waiters" violates check constraint "perennial_run_change_waiters_kind"';
     END IF;
     IF NOT (waiter_step_seq >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_change_waiters',
-            CONSTRAINT = 'horsies_run_change_waiters_step',
-            MESSAGE = 'new row for relation "horsies_run_change_waiters" violates check constraint "horsies_run_change_waiters_step"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_change_waiters',
+            CONSTRAINT = 'perennial_run_change_waiters_step',
+            MESSAGE = 'new row for relation "perennial_run_change_waiters" violates check constraint "perennial_run_change_waiters_step"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_change_waiters_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_change_waiters_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_change_waiters
-    DROP CONSTRAINT horsies_run_change_waiters_fact_shape,
-    DROP CONSTRAINT horsies_run_change_waiters_kind,
-    DROP CONSTRAINT horsies_run_change_waiters_step,
-    ADD CONSTRAINT horsies_run_change_waiters_row_rules CHECK (horsies_run_change_waiters_row_rules(waiter_step_seq, value_name_id, seen_state_change_seq, seen_publish_count, target_kind, fact_kind));
-COMMENT ON CONSTRAINT horsies_run_change_waiters_row_rules ON horsies_run_change_waiters IS
+ALTER TABLE perennial_run_change_waiters
+    DROP CONSTRAINT perennial_run_change_waiters_fact_shape,
+    DROP CONSTRAINT perennial_run_change_waiters_kind,
+    DROP CONSTRAINT perennial_run_change_waiters_step,
+    ADD CONSTRAINT perennial_run_change_waiters_row_rules CHECK (perennial_run_change_waiters_row_rules(waiter_step_seq, value_name_id, seen_state_change_seq, seen_publish_count, target_kind, fact_kind));
+COMMENT ON CONSTRAINT perennial_run_change_waiters_row_rules ON perennial_run_change_waiters IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_run_change_notices: 2 rules
-CREATE FUNCTION horsies_run_change_notices_row_rules(
+-- perennial_run_change_notices: 2 rules
+CREATE FUNCTION perennial_run_change_notices_row_rules(
     "value_name_id" integer,
     "target_kind" smallint,
     "fact_kind" smallint
@@ -1574,28 +1574,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((fact_kind = 1 AND value_name_id = 0) OR (fact_kind = 2 AND target_kind = 2 AND value_name_id = 0) OR (fact_kind = 3 AND value_name_id > 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_change_notices',
-            CONSTRAINT = 'horsies_run_change_notices_fact',
-            MESSAGE = 'new row for relation "horsies_run_change_notices" violates check constraint "horsies_run_change_notices_fact"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_change_notices',
+            CONSTRAINT = 'perennial_run_change_notices_fact',
+            MESSAGE = 'new row for relation "perennial_run_change_notices" violates check constraint "perennial_run_change_notices_fact"';
     END IF;
     IF NOT (target_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_run_change_notices',
-            CONSTRAINT = 'horsies_run_change_notices_kind',
-            MESSAGE = 'new row for relation "horsies_run_change_notices" violates check constraint "horsies_run_change_notices_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_run_change_notices',
+            CONSTRAINT = 'perennial_run_change_notices_kind',
+            MESSAGE = 'new row for relation "perennial_run_change_notices" violates check constraint "perennial_run_change_notices_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_run_change_notices_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_run_change_notices_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_run_change_notices
-    DROP CONSTRAINT horsies_run_change_notices_fact,
-    DROP CONSTRAINT horsies_run_change_notices_kind,
-    ADD CONSTRAINT horsies_run_change_notices_row_rules CHECK (horsies_run_change_notices_row_rules(value_name_id, target_kind, fact_kind));
-COMMENT ON CONSTRAINT horsies_run_change_notices_row_rules ON horsies_run_change_notices IS
+ALTER TABLE perennial_run_change_notices
+    DROP CONSTRAINT perennial_run_change_notices_fact,
+    DROP CONSTRAINT perennial_run_change_notices_kind,
+    ADD CONSTRAINT perennial_run_change_notices_row_rules CHECK (perennial_run_change_notices_row_rules(value_name_id, target_kind, fact_kind));
+COMMENT ON CONSTRAINT perennial_run_change_notices_row_rules ON perennial_run_change_notices IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_idempotency_keys: 5 rules
-CREATE FUNCTION horsies_idempotency_keys_row_rules(
+-- perennial_idempotency_keys: 5 rules
+CREATE FUNCTION perennial_idempotency_keys_row_rules(
     "expires_at" timestamptz,
     "keep" interval,
     "subject_kind" smallint,
@@ -1614,46 +1614,46 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((state = 2) = (end_kind IS NOT NULL) AND (end_kind IS NULL OR end_kind BETWEEN 1 AND 4)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_idempotency_keys',
-            CONSTRAINT = 'horsies_idempotency_keys_end_by_state',
-            MESSAGE = 'new row for relation "horsies_idempotency_keys" violates check constraint "horsies_idempotency_keys_end_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_idempotency_keys',
+            CONSTRAINT = 'perennial_idempotency_keys_end_by_state',
+            MESSAGE = 'new row for relation "perennial_idempotency_keys" violates check constraint "perennial_idempotency_keys_end_by_state"';
     END IF;
     IF NOT ((state = 2) = (expires_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_idempotency_keys',
-            CONSTRAINT = 'horsies_idempotency_keys_expiry_by_state',
-            MESSAGE = 'new row for relation "horsies_idempotency_keys" violates check constraint "horsies_idempotency_keys_expiry_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_idempotency_keys',
+            CONSTRAINT = 'perennial_idempotency_keys_expiry_by_state',
+            MESSAGE = 'new row for relation "perennial_idempotency_keys" violates check constraint "perennial_idempotency_keys_expiry_by_state"';
     END IF;
     IF NOT (keep IS NULL OR keep >= interval '0') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_idempotency_keys',
-            CONSTRAINT = 'horsies_idempotency_keys_keep_range',
-            MESSAGE = 'new row for relation "horsies_idempotency_keys" violates check constraint "horsies_idempotency_keys_keep_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_idempotency_keys',
+            CONSTRAINT = 'perennial_idempotency_keys_keep_range',
+            MESSAGE = 'new row for relation "perennial_idempotency_keys" violates check constraint "perennial_idempotency_keys_keep_range"';
     END IF;
     IF NOT (state IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_idempotency_keys',
-            CONSTRAINT = 'horsies_idempotency_keys_state_known',
-            MESSAGE = 'new row for relation "horsies_idempotency_keys" violates check constraint "horsies_idempotency_keys_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_idempotency_keys',
+            CONSTRAINT = 'perennial_idempotency_keys_state_known',
+            MESSAGE = 'new row for relation "perennial_idempotency_keys" violates check constraint "perennial_idempotency_keys_state_known"';
     END IF;
     IF NOT (subject_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_idempotency_keys',
-            CONSTRAINT = 'horsies_idempotency_keys_subject_kind_known',
-            MESSAGE = 'new row for relation "horsies_idempotency_keys" violates check constraint "horsies_idempotency_keys_subject_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_idempotency_keys',
+            CONSTRAINT = 'perennial_idempotency_keys_subject_kind_known',
+            MESSAGE = 'new row for relation "perennial_idempotency_keys" violates check constraint "perennial_idempotency_keys_subject_kind_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_idempotency_keys_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_idempotency_keys_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_idempotency_keys
-    DROP CONSTRAINT horsies_idempotency_keys_end_by_state,
-    DROP CONSTRAINT horsies_idempotency_keys_expiry_by_state,
-    DROP CONSTRAINT horsies_idempotency_keys_keep_range,
-    DROP CONSTRAINT horsies_idempotency_keys_state_known,
-    DROP CONSTRAINT horsies_idempotency_keys_subject_kind_known,
-    ADD CONSTRAINT horsies_idempotency_keys_row_rules CHECK (horsies_idempotency_keys_row_rules(expires_at, keep, subject_kind, state, end_kind));
-COMMENT ON CONSTRAINT horsies_idempotency_keys_row_rules ON horsies_idempotency_keys IS
+ALTER TABLE perennial_idempotency_keys
+    DROP CONSTRAINT perennial_idempotency_keys_end_by_state,
+    DROP CONSTRAINT perennial_idempotency_keys_expiry_by_state,
+    DROP CONSTRAINT perennial_idempotency_keys_keep_range,
+    DROP CONSTRAINT perennial_idempotency_keys_state_known,
+    DROP CONSTRAINT perennial_idempotency_keys_subject_kind_known,
+    ADD CONSTRAINT perennial_idempotency_keys_row_rules CHECK (perennial_idempotency_keys_row_rules(expires_at, keep, subject_kind, state, end_kind));
+COMMENT ON CONSTRAINT perennial_idempotency_keys_row_rules ON perennial_idempotency_keys IS
     'the 5 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_task_runs: 23 rules
-CREATE FUNCTION horsies_task_runs_row_rules(
+-- perennial_task_runs: 23 rules
+CREATE FUNCTION perennial_task_runs_row_rules(
     "workflow_run_id" uuid,
     "sent_by_workflow_run_id" uuid,
     "limit_key_digest" uuid,
@@ -1716,154 +1716,154 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (answer_limit_kind IS NULL OR (answer_limit_kind IN (1, 2, 3, 4) AND (answer_limit_kind = 1) = (run_limit_id IS NULL) AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL) AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_answer_limit_shape',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_answer_limit_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_answer_limit_shape',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_answer_limit_shape"';
     END IF;
     IF NOT (deadline IS NULL OR deadline > due_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_deadline_after_due',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_deadline_after_due"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_deadline_after_due',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_deadline_after_due"';
     END IF;
     IF NOT ((deadline IS NULL) = (deadline_scope IS NULL) AND (deadline_scope IS NULL OR deadline_scope IN (1, 2))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_deadline_scope',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_deadline_scope"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_deadline_scope',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_deadline_scope"';
     END IF;
     IF NOT ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_fire_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_fire_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_fire_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_fire_by_origin"';
     END IF;
     IF NOT ((hook_index IS NOT NULL) = (origin IN (5, 6)) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_hook_index_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_hook_index_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_hook_index_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_hook_index_by_origin"';
     END IF;
     IF NOT (octet_length(input) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_input_length',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_input_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_input_length',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_input_length"';
     END IF;
     IF NOT (invocation = 1 OR origin = 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_invocation_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_invocation_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_invocation_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_invocation_by_origin"';
     END IF;
     IF NOT (invocation IN (1, 2, 3)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_invocation_known',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_invocation_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_invocation_known',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_invocation_known"';
     END IF;
     IF NOT (key_digest IS NULL OR origin IN (1, 3, 7, 8)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_key_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_key_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_key_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_key_by_origin"';
     END IF;
     IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_key_text_pair',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_key_text_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_key_text_pair',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_key_text_pair"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (limit_key_digest IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_limit_pair',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_limit_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_limit_pair',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_limit_pair"';
     END IF;
     IF NOT (max_attempts BETWEEN 1 AND 32767) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_max_attempts_range',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_max_attempts_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_max_attempts_range',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_max_attempts_range"';
     END IF;
     IF NOT (origin BETWEEN 1 AND 8) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_origin_known',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_origin_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_origin_known',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_origin_known"';
     END IF;
     IF NOT ((origin IN (4, 5, 6)) = (workflow_run_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_owner_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_owner_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_owner_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_owner_by_origin"';
     END IF;
     IF NOT (priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_priority_range',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_priority_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_priority_range',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_priority_range"';
     END IF;
     IF NOT ((origin IN (1, 2, 3, 8)) = (request_digest IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_request_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_request_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_request_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_request_by_origin"';
     END IF;
     IF NOT ((origin = 3) = (rerun_of_task_run_id IS NOT NULL) AND (rerun_of_task_run_id IS NULL) = (rerun_root_task_run_id IS NULL) AND (origin = 3) = (rerun_epoch IS NOT NULL) AND (rerun_epoch IS NULL OR rerun_epoch >= 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_rerun_pair',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_rerun_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_rerun_pair',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_rerun_pair"';
     END IF;
     IF NOT ((invocation = 1) = (route_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_route_by_invocation',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_route_by_invocation"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_route_by_invocation',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_route_by_invocation"';
     END IF;
     IF NOT ((schedule_name_id IS NOT NULL) = (origin = 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_schedule_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_schedule_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_schedule_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_schedule_by_origin"';
     END IF;
     IF NOT ((origin = 7 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NOT NULL) OR (origin = 8 AND sent_by_workflow_run_id IS NOT NULL AND sent_by_step_seq IS NULL) OR (origin = 3 AND (sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)) OR (origin IN (1, 2, 4, 5, 6) AND sent_by_workflow_run_id IS NULL AND sent_by_step_seq IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_sent_by_shape',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_sent_by_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_sent_by_shape',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_sent_by_shape"';
     END IF;
     IF NOT ((step_seq IS NOT NULL) = (origin IN (4, 5))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_step_by_origin',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_step_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_step_by_origin',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_step_by_origin"';
     END IF;
     IF NOT (octet_length(trace_carrier) <= 4096) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_trace_carrier_length',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_trace_carrier_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_trace_carrier_length',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_trace_carrier_length"';
     END IF;
     IF NOT ((trace_carrier IS NULL) = (trace_id IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_runs',
-            CONSTRAINT = 'horsies_task_runs_trace_pair',
-            MESSAGE = 'new row for relation "horsies_task_runs" violates check constraint "horsies_task_runs_trace_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_runs',
+            CONSTRAINT = 'perennial_task_runs_trace_pair',
+            MESSAGE = 'new row for relation "perennial_task_runs" violates check constraint "perennial_task_runs_trace_pair"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_runs_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_runs_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_runs
-    DROP CONSTRAINT horsies_task_runs_answer_limit_shape,
-    DROP CONSTRAINT horsies_task_runs_deadline_after_due,
-    DROP CONSTRAINT horsies_task_runs_deadline_scope,
-    DROP CONSTRAINT horsies_task_runs_fire_by_origin,
-    DROP CONSTRAINT horsies_task_runs_hook_index_by_origin,
-    DROP CONSTRAINT horsies_task_runs_input_length,
-    DROP CONSTRAINT horsies_task_runs_invocation_by_origin,
-    DROP CONSTRAINT horsies_task_runs_invocation_known,
-    DROP CONSTRAINT horsies_task_runs_key_by_origin,
-    DROP CONSTRAINT horsies_task_runs_key_text_pair,
-    DROP CONSTRAINT horsies_task_runs_limit_pair,
-    DROP CONSTRAINT horsies_task_runs_max_attempts_range,
-    DROP CONSTRAINT horsies_task_runs_origin_known,
-    DROP CONSTRAINT horsies_task_runs_owner_by_origin,
-    DROP CONSTRAINT horsies_task_runs_priority_range,
-    DROP CONSTRAINT horsies_task_runs_request_by_origin,
-    DROP CONSTRAINT horsies_task_runs_rerun_pair,
-    DROP CONSTRAINT horsies_task_runs_route_by_invocation,
-    DROP CONSTRAINT horsies_task_runs_schedule_by_origin,
-    DROP CONSTRAINT horsies_task_runs_sent_by_shape,
-    DROP CONSTRAINT horsies_task_runs_step_by_origin,
-    DROP CONSTRAINT horsies_task_runs_trace_carrier_length,
-    DROP CONSTRAINT horsies_task_runs_trace_pair,
-    ADD CONSTRAINT horsies_task_runs_row_rules CHECK (horsies_task_runs_row_rules(workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, due_at, deadline, route_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, rerun_epoch, priority, max_attempts, origin, hook_index, fired_by, deadline_scope, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, invocation, input, trace_carrier, key_text));
-COMMENT ON CONSTRAINT horsies_task_runs_row_rules ON horsies_task_runs IS
+ALTER TABLE perennial_task_runs
+    DROP CONSTRAINT perennial_task_runs_answer_limit_shape,
+    DROP CONSTRAINT perennial_task_runs_deadline_after_due,
+    DROP CONSTRAINT perennial_task_runs_deadline_scope,
+    DROP CONSTRAINT perennial_task_runs_fire_by_origin,
+    DROP CONSTRAINT perennial_task_runs_hook_index_by_origin,
+    DROP CONSTRAINT perennial_task_runs_input_length,
+    DROP CONSTRAINT perennial_task_runs_invocation_by_origin,
+    DROP CONSTRAINT perennial_task_runs_invocation_known,
+    DROP CONSTRAINT perennial_task_runs_key_by_origin,
+    DROP CONSTRAINT perennial_task_runs_key_text_pair,
+    DROP CONSTRAINT perennial_task_runs_limit_pair,
+    DROP CONSTRAINT perennial_task_runs_max_attempts_range,
+    DROP CONSTRAINT perennial_task_runs_origin_known,
+    DROP CONSTRAINT perennial_task_runs_owner_by_origin,
+    DROP CONSTRAINT perennial_task_runs_priority_range,
+    DROP CONSTRAINT perennial_task_runs_request_by_origin,
+    DROP CONSTRAINT perennial_task_runs_rerun_pair,
+    DROP CONSTRAINT perennial_task_runs_route_by_invocation,
+    DROP CONSTRAINT perennial_task_runs_schedule_by_origin,
+    DROP CONSTRAINT perennial_task_runs_sent_by_shape,
+    DROP CONSTRAINT perennial_task_runs_step_by_origin,
+    DROP CONSTRAINT perennial_task_runs_trace_carrier_length,
+    DROP CONSTRAINT perennial_task_runs_trace_pair,
+    ADD CONSTRAINT perennial_task_runs_row_rules CHECK (perennial_task_runs_row_rules(workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, trace_id, due_at, deadline, route_id, step_seq, sent_by_step_seq, run_limit_id, schedule_name_id, skipped_before, rerun_epoch, priority, max_attempts, origin, hook_index, fired_by, deadline_scope, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, invocation, input, trace_carrier, key_text));
+COMMENT ON CONSTRAINT perennial_task_runs_row_rules ON perennial_task_runs IS
     'the 23 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_task_run_ends: 20 rules
-CREATE FUNCTION horsies_task_run_ends_row_rules(
+-- perennial_task_run_ends: 20 rules
+CREATE FUNCTION perennial_task_run_ends_row_rules(
     "ended_at" timestamptz,
     "claimed_at" timestamptz,
     "began_at" timestamptz,
@@ -1909,136 +1909,136 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((final_attempt IS NULL) = (began_at IS NULL) AND (final_attempt IS NULL) = (claim_generation IS NULL) AND (final_attempt IS NULL) = (worker_id IS NULL) AND (final_attempt IS NULL) = (claimed_at IS NULL) AND (final_attempt IS NULL) = (claims IS NULL) AND (final_attempt IS NULL) = (ended_how IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_attempt_group',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_attempt_group"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_attempt_group',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_attempt_group"';
     END IF;
     IF NOT (final_attempt BETWEEN 1 AND 32767 AND claims >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_attempt_range',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_attempt_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_attempt_range',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_attempt_range"';
     END IF;
     IF NOT (began_at <= ended_at AND claimed_at <= began_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_began_before_end',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_began_before_end"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_began_before_end',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_began_before_end"';
     END IF;
     IF NOT ((outcome = 1) = (error_code_id IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_code_by_outcome',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_code_by_outcome"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_code_by_outcome',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_code_by_outcome"';
     END IF;
     IF NOT (ended_by BETWEEN 1 AND 10) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_ended_by_known',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_ended_by_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_ended_by_known',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_ended_by_known"';
     END IF;
     IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_ended_how_known',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_ended_how_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_ended_how_known',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_ended_how_known"';
     END IF;
     IF NOT (error_data IS NULL OR outcome = 2) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_error_data_by_outcome',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_error_data_by_outcome"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_error_data_by_outcome',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_error_data_by_outcome"';
     END IF;
     IF NOT (octet_length(error_data) <= 269484032) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_error_data_length',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_error_data_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_error_data_length',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_error_data_length"';
     END IF;
     IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how IS NULL OR ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_exit_by_seat_end',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_exit_by_seat_end"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_exit_by_seat_end',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_exit_by_seat_end"';
     END IF;
     IF NOT ((ended_by = 5) = (outcome = 4) AND (outcome <> 4 OR final_attempt IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_expiry_never_began',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_expiry_never_began"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_expiry_never_began',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_expiry_never_began"';
     END IF;
     IF NOT (error_message IS NULL OR outcome <> 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_message_by_outcome',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_message_by_outcome"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_message_by_outcome',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_message_by_outcome"';
     END IF;
     IF NOT (octet_length(error_message) <= 65536) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_message_length',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_message_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_message_length',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_message_length"';
     END IF;
     IF NOT (origin BETWEEN 1 AND 8) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_origin_known',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_origin_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_origin_known',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_origin_known"';
     END IF;
     IF NOT (outcome IN (1, 2, 3, 4)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_outcome_known',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_outcome_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_outcome_known',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_outcome_known"';
     END IF;
     IF NOT (ended_by <> 8 OR final_attempt IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_refused_never_began',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_refused_never_began"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_refused_never_began',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_refused_never_began"';
     END IF;
     IF NOT (result IS NULL OR outcome = 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_result_by_outcome',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_result_by_outcome"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_result_by_outcome',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_result_by_outcome"';
     END IF;
     IF NOT (octet_length(result) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_result_length',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_result_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_result_length',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_result_length"';
     END IF;
     IF NOT ((ended_by NOT IN (3, 4, 6, 7, 8) OR outcome = 3) AND (ended_how IS NULL OR ended_how <> 20 OR ended_by IN (3, 4, 6, 7))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_stop_ends_cancelled',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_stop_ends_cancelled"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_stop_ends_cancelled',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_stop_ends_cancelled"';
     END IF;
     IF NOT (ended_by NOT IN (9, 10) OR (outcome = 2 AND final_attempt IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_unbegun_never_began',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_unbegun_never_began"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_unbegun_never_began',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_unbegun_never_began"';
     END IF;
     IF NOT (ended_by NOT IN (1, 2) OR final_attempt IS NOT NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_ends',
-            CONSTRAINT = 'horsies_task_run_ends_worker_end_names_attempt',
-            MESSAGE = 'new row for relation "horsies_task_run_ends" violates check constraint "horsies_task_run_ends_worker_end_names_attempt"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_ends',
+            CONSTRAINT = 'perennial_task_run_ends_worker_end_names_attempt',
+            MESSAGE = 'new row for relation "perennial_task_run_ends" violates check constraint "perennial_task_run_ends_worker_end_names_attempt"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_run_ends_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_run_ends_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_run_ends
-    DROP CONSTRAINT horsies_task_run_ends_attempt_group,
-    DROP CONSTRAINT horsies_task_run_ends_attempt_range,
-    DROP CONSTRAINT horsies_task_run_ends_began_before_end,
-    DROP CONSTRAINT horsies_task_run_ends_code_by_outcome,
-    DROP CONSTRAINT horsies_task_run_ends_ended_by_known,
-    DROP CONSTRAINT horsies_task_run_ends_ended_how_known,
-    DROP CONSTRAINT horsies_task_run_ends_error_data_by_outcome,
-    DROP CONSTRAINT horsies_task_run_ends_error_data_length,
-    DROP CONSTRAINT horsies_task_run_ends_exit_by_seat_end,
-    DROP CONSTRAINT horsies_task_run_ends_expiry_never_began,
-    DROP CONSTRAINT horsies_task_run_ends_message_by_outcome,
-    DROP CONSTRAINT horsies_task_run_ends_message_length,
-    DROP CONSTRAINT horsies_task_run_ends_origin_known,
-    DROP CONSTRAINT horsies_task_run_ends_outcome_known,
-    DROP CONSTRAINT horsies_task_run_ends_refused_never_began,
-    DROP CONSTRAINT horsies_task_run_ends_result_by_outcome,
-    DROP CONSTRAINT horsies_task_run_ends_result_length,
-    DROP CONSTRAINT horsies_task_run_ends_stop_ends_cancelled,
-    DROP CONSTRAINT horsies_task_run_ends_unbegun_never_began,
-    DROP CONSTRAINT horsies_task_run_ends_worker_end_names_attempt,
-    ADD CONSTRAINT horsies_task_run_ends_row_rules CHECK (horsies_task_run_ends_row_rules(ended_at, claimed_at, began_at, claim_generation, worker_id, error_code_id, exit_value, final_attempt, claims, ended_how, exit_kind, outcome, ended_by, origin, error_message, result, error_data));
-COMMENT ON CONSTRAINT horsies_task_run_ends_row_rules ON horsies_task_run_ends IS
+ALTER TABLE perennial_task_run_ends
+    DROP CONSTRAINT perennial_task_run_ends_attempt_group,
+    DROP CONSTRAINT perennial_task_run_ends_attempt_range,
+    DROP CONSTRAINT perennial_task_run_ends_began_before_end,
+    DROP CONSTRAINT perennial_task_run_ends_code_by_outcome,
+    DROP CONSTRAINT perennial_task_run_ends_ended_by_known,
+    DROP CONSTRAINT perennial_task_run_ends_ended_how_known,
+    DROP CONSTRAINT perennial_task_run_ends_error_data_by_outcome,
+    DROP CONSTRAINT perennial_task_run_ends_error_data_length,
+    DROP CONSTRAINT perennial_task_run_ends_exit_by_seat_end,
+    DROP CONSTRAINT perennial_task_run_ends_expiry_never_began,
+    DROP CONSTRAINT perennial_task_run_ends_message_by_outcome,
+    DROP CONSTRAINT perennial_task_run_ends_message_length,
+    DROP CONSTRAINT perennial_task_run_ends_origin_known,
+    DROP CONSTRAINT perennial_task_run_ends_outcome_known,
+    DROP CONSTRAINT perennial_task_run_ends_refused_never_began,
+    DROP CONSTRAINT perennial_task_run_ends_result_by_outcome,
+    DROP CONSTRAINT perennial_task_run_ends_result_length,
+    DROP CONSTRAINT perennial_task_run_ends_stop_ends_cancelled,
+    DROP CONSTRAINT perennial_task_run_ends_unbegun_never_began,
+    DROP CONSTRAINT perennial_task_run_ends_worker_end_names_attempt,
+    ADD CONSTRAINT perennial_task_run_ends_row_rules CHECK (perennial_task_run_ends_row_rules(ended_at, claimed_at, began_at, claim_generation, worker_id, error_code_id, exit_value, final_attempt, claims, ended_how, exit_kind, outcome, ended_by, origin, error_message, result, error_data));
+COMMENT ON CONSTRAINT perennial_task_run_ends_row_rules ON perennial_task_run_ends IS
     'the 20 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_task_run_output: 1 rule
-CREATE FUNCTION horsies_task_run_output_row_rules(
+-- perennial_task_run_output: 1 rule
+CREATE FUNCTION perennial_task_run_output_row_rules(
     "bytes_through" bigint,
     "seq" integer,
     "attempt" smallint,
@@ -2053,22 +2053,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (kind IN (1, 2) AND attempt BETWEEN 1 AND 32767 AND seq >= 1 AND (kind = 1) = (data IS NOT NULL) AND (data IS NULL OR octet_length(data) BETWEEN 1 AND 65537) AND bytes_through >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_output',
-            CONSTRAINT = 'horsies_task_run_output_shape',
-            MESSAGE = 'new row for relation "horsies_task_run_output" violates check constraint "horsies_task_run_output_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_output',
+            CONSTRAINT = 'perennial_task_run_output_shape',
+            MESSAGE = 'new row for relation "perennial_task_run_output" violates check constraint "perennial_task_run_output_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_run_output_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_run_output_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_run_output
-    DROP CONSTRAINT horsies_task_run_output_shape,
-    ADD CONSTRAINT horsies_task_run_output_row_rules CHECK (horsies_task_run_output_row_rules(bytes_through, seq, attempt, kind, data));
-COMMENT ON CONSTRAINT horsies_task_run_output_row_rules ON horsies_task_run_output IS
+ALTER TABLE perennial_task_run_output
+    DROP CONSTRAINT perennial_task_run_output_shape,
+    ADD CONSTRAINT perennial_task_run_output_row_rules CHECK (perennial_task_run_output_row_rules(bytes_through, seq, attempt, kind, data));
+COMMENT ON CONSTRAINT perennial_task_run_output_row_rules ON perennial_task_run_output IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_task_run_published_values: 1 rule
-CREATE FUNCTION horsies_task_run_published_values_row_rules(
+-- perennial_task_run_published_values: 1 rule
+CREATE FUNCTION perennial_task_run_published_values_row_rules(
     "value_name_id" integer,
     "publish_count" integer,
     "attempt" smallint,
@@ -2082,22 +2082,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (publish_count >= 1 AND attempt BETWEEN 1 AND 32767 AND value_name_id > 0 AND octet_length(value) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_published_values',
-            CONSTRAINT = 'horsies_task_run_published_values_shape',
-            MESSAGE = 'new row for relation "horsies_task_run_published_values" violates check constraint "horsies_task_run_published_values_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_published_values',
+            CONSTRAINT = 'perennial_task_run_published_values_shape',
+            MESSAGE = 'new row for relation "perennial_task_run_published_values" violates check constraint "perennial_task_run_published_values_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_run_published_values_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_run_published_values_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_run_published_values
-    DROP CONSTRAINT horsies_task_run_published_values_shape,
-    ADD CONSTRAINT horsies_task_run_published_values_row_rules CHECK (horsies_task_run_published_values_row_rules(value_name_id, publish_count, attempt, value));
-COMMENT ON CONSTRAINT horsies_task_run_published_values_row_rules ON horsies_task_run_published_values IS
+ALTER TABLE perennial_task_run_published_values
+    DROP CONSTRAINT perennial_task_run_published_values_shape,
+    ADD CONSTRAINT perennial_task_run_published_values_row_rules CHECK (perennial_task_run_published_values_row_rules(value_name_id, publish_count, attempt, value));
+COMMENT ON CONSTRAINT perennial_task_run_published_values_row_rules ON perennial_task_run_published_values IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_task_run_superseded_attempts: 7 rules
-CREATE FUNCTION horsies_task_run_superseded_attempts_row_rules(
+-- perennial_task_run_superseded_attempts: 7 rules
+CREATE FUNCTION perennial_task_run_superseded_attempts_row_rules(
     "claimed_at" timestamptz,
     "began_at" timestamptz,
     "ended_at" timestamptz,
@@ -2125,58 +2125,58 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (attempt BETWEEN 1 AND 32766 AND claims >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_attempt_range',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_attempt_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_attempt_range',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_attempt_range"';
     END IF;
     IF NOT (ended_by IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_ended_by_known',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_ended_by_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_ended_by_known',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_ended_by_known"';
     END IF;
     IF NOT (ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_ended_how_known',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_ended_how_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_ended_how_known',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_ended_how_known"';
     END IF;
     IF NOT (octet_length(error_data) <= 269484032) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_error_data_length',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_error_data_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_error_data_length',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_error_data_length"';
     END IF;
     IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_exit_by_seat_end',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_exit_by_seat_end"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_exit_by_seat_end',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_exit_by_seat_end"';
     END IF;
     IF NOT (octet_length(error_message) <= 65536) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_message_length',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_message_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_message_length',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_message_length"';
     END IF;
     IF NOT (claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_task_run_superseded_attempts',
-            CONSTRAINT = 'horsies_task_run_superseded_attempts_times',
-            MESSAGE = 'new row for relation "horsies_task_run_superseded_attempts" violates check constraint "horsies_task_run_superseded_attempts_times"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_task_run_superseded_attempts',
+            CONSTRAINT = 'perennial_task_run_superseded_attempts_times',
+            MESSAGE = 'new row for relation "perennial_task_run_superseded_attempts" violates check constraint "perennial_task_run_superseded_attempts_times"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_task_run_superseded_attempts_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_task_run_superseded_attempts_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_task_run_superseded_attempts
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_attempt_range,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_error_data_length,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_exit_by_seat_end,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_message_length,
-    DROP CONSTRAINT horsies_task_run_superseded_attempts_times,
-    ADD CONSTRAINT horsies_task_run_superseded_attempts_row_rules CHECK (horsies_task_run_superseded_attempts_row_rules(claimed_at, began_at, ended_at, retry_due_at, exit_value, attempt, claims, ended_how, exit_kind, ended_by, error_message, error_data));
-COMMENT ON CONSTRAINT horsies_task_run_superseded_attempts_row_rules ON horsies_task_run_superseded_attempts IS
+ALTER TABLE perennial_task_run_superseded_attempts
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_attempt_range,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_ended_by_known,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_ended_how_known,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_error_data_length,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_exit_by_seat_end,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_message_length,
+    DROP CONSTRAINT perennial_task_run_superseded_attempts_times,
+    ADD CONSTRAINT perennial_task_run_superseded_attempts_row_rules CHECK (perennial_task_run_superseded_attempts_row_rules(claimed_at, began_at, ended_at, retry_due_at, exit_value, attempt, claims, ended_how, exit_kind, ended_by, error_message, error_data));
+COMMENT ON CONSTRAINT perennial_task_run_superseded_attempts_row_rules ON perennial_task_run_superseded_attempts IS
     'the 7 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_attempt_drain_releases: 2 rules
-CREATE FUNCTION horsies_attempt_drain_releases_row_rules(
+-- perennial_attempt_drain_releases: 2 rules
+CREATE FUNCTION perennial_attempt_drain_releases_row_rules(
     "claimed_at" timestamptz,
     "began_at" timestamptz,
     "released_at" timestamptz,
@@ -2192,28 +2192,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (attempt BETWEEN 1 AND 32767 AND claims >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_drain_releases',
-            CONSTRAINT = 'horsies_attempt_drain_releases_attempt_range',
-            MESSAGE = 'new row for relation "horsies_attempt_drain_releases" violates check constraint "horsies_attempt_drain_releases_attempt_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_drain_releases',
+            CONSTRAINT = 'perennial_attempt_drain_releases_attempt_range',
+            MESSAGE = 'new row for relation "perennial_attempt_drain_releases" violates check constraint "perennial_attempt_drain_releases_attempt_range"';
     END IF;
     IF NOT (claimed_at <= began_at AND began_at <= released_at) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_attempt_drain_releases',
-            CONSTRAINT = 'horsies_attempt_drain_releases_times',
-            MESSAGE = 'new row for relation "horsies_attempt_drain_releases" violates check constraint "horsies_attempt_drain_releases_times"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_attempt_drain_releases',
+            CONSTRAINT = 'perennial_attempt_drain_releases_times',
+            MESSAGE = 'new row for relation "perennial_attempt_drain_releases" violates check constraint "perennial_attempt_drain_releases_times"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_attempt_drain_releases_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_attempt_drain_releases_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_attempt_drain_releases
-    DROP CONSTRAINT horsies_attempt_drain_releases_attempt_range,
-    DROP CONSTRAINT horsies_attempt_drain_releases_times,
-    ADD CONSTRAINT horsies_attempt_drain_releases_row_rules CHECK (horsies_attempt_drain_releases_row_rules(claimed_at, began_at, released_at, attempt, claims));
-COMMENT ON CONSTRAINT horsies_attempt_drain_releases_row_rules ON horsies_attempt_drain_releases IS
+ALTER TABLE perennial_attempt_drain_releases
+    DROP CONSTRAINT perennial_attempt_drain_releases_attempt_range,
+    DROP CONSTRAINT perennial_attempt_drain_releases_times,
+    ADD CONSTRAINT perennial_attempt_drain_releases_row_rules CHECK (perennial_attempt_drain_releases_row_rules(claimed_at, began_at, released_at, attempt, claims));
+COMMENT ON CONSTRAINT perennial_attempt_drain_releases_row_rules ON perennial_attempt_drain_releases IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_runs: 37 rules
-CREATE FUNCTION horsies_workflow_runs_row_rules(
+-- perennial_workflow_runs: 37 rules
+CREATE FUNCTION perennial_workflow_runs_row_rules(
     "id" uuid,
     "root_workflow_run_id" uuid,
     "parent_workflow_run_id" uuid,
@@ -2328,238 +2328,238 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (answer_limit_kind IS NULL OR (answer_limit_kind IN (1, 2, 3, 4) AND (answer_limit_kind = 1) = (run_limit_id IS NULL) AND (answer_limit_kind = 3) = (answer_limit_wait_seq IS NOT NULL) AND (answer_limit_kind = 4) = (answer_limit_arrives_at IS NOT NULL))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_answer_limit_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_answer_limit_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_answer_limit_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_answer_limit_shape"';
     END IF;
     IF NOT (open_steps >= 0 AND failed_steps >= 0 AND next_ended_rank >= 1 AND wake_up_crash_count >= 0 AND wake_up_suspect_count BETWEEN 0 AND 2) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_counters',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_counters"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_counters',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_counters"';
     END IF;
     IF NOT (depth BETWEEN 0 AND 32) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_depth_range',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_depth_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_depth_range',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_depth_range"';
     END IF;
     IF NOT (due_at >= started_at AND (deadline IS NULL OR deadline > due_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_due_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_due_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_due_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_due_shape"';
     END IF;
     IF NOT ((ended_at IS NOT NULL) = (state BETWEEN 7 AND 10)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_end_time_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_end_time_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_end_time_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_end_time_by_state"';
     END IF;
     IF NOT ((state <> 9 OR ending_started_at IS NOT NULL OR end_window_ends_at IS NOT NULL) AND (end_window_ends_at IS NULL OR form = 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_end_window_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_end_window_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_end_window_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_end_window_shape"';
     END IF;
     IF NOT ((ended_xact_id IS NULL) = (ended_at IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_ended_xact_by_end',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_ended_xact_by_end"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_ended_xact_by_end',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_ended_xact_by_end"';
     END IF;
     IF NOT ((ending_started_at IS NULL) = (ending_cause IS NULL) AND (ending_cause IS NULL OR (coalesce(intended_end, state) = 7 AND ending_cause = 8) OR (coalesce(intended_end, state) = 8 AND ending_cause IN (8, 9, 15)) OR (coalesce(intended_end, state) = 9 AND ending_cause IN (2, 10, 11, 16, 19, 20, 22, 23)) OR (coalesce(intended_end, state) = 10 AND ending_cause IN (13, 17, 21)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_ending_cause_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_ending_cause_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_ending_cause_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_ending_cause_shape"';
     END IF;
     IF NOT ((ending_started_at IS NULL) = (ending_task_policy IS NULL) AND (state NOT IN (4, 5) OR ending_started_at IS NOT NULL) AND (state NOT IN (1, 2, 3, 6) OR ending_started_at IS NULL) AND (ending_task_policy IS NULL OR ending_task_policy IN (1, 2))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_ending_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_ending_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_ending_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_ending_shape"';
     END IF;
     IF NOT ((origin = 2) = (fired_by IS NOT NULL) AND (origin = 2) = (skipped_before IS NOT NULL) AND (fired_by IS NULL OR fired_by IN (1, 2)) AND (fired_by IS NOT NULL AND fired_by = 2) = (fire_command_id IS NOT NULL) AND (skipped_before IS NULL OR skipped_before >= 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_fire_by_origin',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_fire_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_fire_by_origin',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_fire_by_origin"';
     END IF;
     IF NOT (form IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_form_known',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_form_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_form_known',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_form_known"';
     END IF;
     IF NOT ((form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2) AND (build_stage = 1) = (shape_id IS NOT NULL) AND segment IS NULL AND segment_first_seq IS NULL) OR (form = 2 AND build_stage IS NULL AND shape_id IS NULL AND segment IS NOT NULL AND segment_first_seq IS NOT NULL AND segment >= 1 AND segment_first_seq >= 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_graph_facts_by_form',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_graph_facts_by_form"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_graph_facts_by_form',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_graph_facts_by_form"';
     END IF;
     IF NOT (octet_length(input) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_input_length',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_input_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_input_length',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_input_length"';
     END IF;
     IF NOT ((state IN (4, 5) AND intended_end IS NOT NULL AND intended_end BETWEEN 7 AND 10) OR (state NOT IN (4, 5) AND intended_end IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_intended_end_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_intended_end_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_intended_end_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_intended_end_by_state"';
     END IF;
     IF NOT ((key_text IS NULL) = (key_digest IS NULL) AND (key_text IS NULL OR octet_length(key_text) BETWEEN 1 AND 1024)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_key_text_pair',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_key_text_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_key_text_pair',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_key_text_pair"';
     END IF;
     IF NOT ((run_limit_id IS NULL) = (limit_key_digest IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_limit_pair',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_limit_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_limit_pair',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_limit_pair"';
     END IF;
     IF NOT (limit_place_taken_at IS NULL OR (run_limit_id IS NOT NULL AND ended_at IS NOT NULL AND limit_place_taken_at <= ended_at)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_limit_place_taken',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_limit_place_taken"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_limit_place_taken',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_limit_place_taken"';
     END IF;
     IF NOT (origin IN (1, 2, 3, 4, 5, 6, 7) AND (origin = 3) = (parent_workflow_run_id IS NOT NULL) AND (origin <> 2 OR key_digest IS NULL) AND (origin = 4) = (rerun_of_workflow_run_id IS NOT NULL) AND (rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL) AND ((origin = 5 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NOT NULL) OR (origin = 4 AND (started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL)) OR (origin = 7 AND started_by_workflow_run_id IS NOT NULL AND started_by_step_seq IS NULL) OR (origin NOT IN (4, 5, 7) AND started_by_workflow_run_id IS NULL AND started_by_step_seq IS NULL)) AND (origin = 6) = (hook_of_workflow_run_id IS NOT NULL) AND (origin = 6) = (hook_index IS NOT NULL) AND (hook_of_step_seq IS NULL OR origin = 6) AND (hook_index IS NULL OR hook_index BETWEEN 1 AND 8)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_origin_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_origin_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_origin_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_origin_shape"';
     END IF;
     IF NOT (result_or_error IS NULL OR state IN (7, 8) OR (state IN (4, 5) AND intended_end IN (7, 8))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_outcome_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_outcome_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_outcome_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_outcome_by_state"';
     END IF;
     IF NOT ((parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL) AND (origin IN (3, 6)) = (depth > 0) AND (depth > 0 OR root_workflow_run_id = id) AND (origin <> 6 OR root_workflow_run_id <> id)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_parent_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_parent_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_parent_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_parent_shape"';
     END IF;
     IF NOT ((state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3)) AND (pause_reason IS NULL) = (pause_event_seq IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_pause_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_pause_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_pause_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_pause_by_state"';
     END IF;
     IF NOT (pending_version_id IS NULL OR (form = 2 AND pending_version_id <> workflow_version_id AND state IN (1, 2, 3, 6))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_pending_move',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_pending_move"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_pending_move',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_pending_move"';
     END IF;
     IF NOT (wake_up_placement IN (1, 2) AND (wake_up_placement = 2 OR (wake_up_suspect_count < 2 AND quarantine_reason IS DISTINCT FROM 4))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_placement',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_placement"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_placement',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_placement"';
     END IF;
     IF NOT (((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 25) OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17)) OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL)) AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL) AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL) AND (quarantine_reason IS NULL) = (quarantined_at IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_quarantine_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_quarantine_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_quarantine_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_quarantine_by_state"';
     END IF;
     IF NOT (quarantine_detail IS NULL OR octet_length(quarantine_detail) BETWEEN 1 AND 65536) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_quarantine_detail_length',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_quarantine_detail_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_quarantine_detail_length',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_quarantine_detail_length"';
     END IF;
     IF NOT (octet_length(result_or_error) <= 269484032) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_result_or_error_length',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_result_or_error_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_result_or_error_length',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_result_or_error_length"';
     END IF;
     IF NOT (run_span_id <> 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_run_span_nonzero',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_run_span_nonzero"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_run_span_nonzero',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_run_span_nonzero"';
     END IF;
     IF NOT (run_trace_id <> '00000000-0000-0000-0000-000000000000'::uuid) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_run_trace_nonzero',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_run_trace_nonzero"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_run_trace_nonzero',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_run_trace_nonzero"';
     END IF;
     IF NOT ((schedule_name_id IS NOT NULL) = (origin = 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_schedule_by_origin',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_schedule_by_origin"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_schedule_by_origin',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_schedule_by_origin"';
     END IF;
     IF NOT (segment_step_limit IS NULL OR (form = 2 AND segment_step_limit BETWEEN 1 AND 10000)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_segment_step_limit',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_segment_step_limit"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_segment_step_limit',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_segment_step_limit"';
     END IF;
     IF NOT (start_priority IS NULL OR start_priority BETWEEN 1 AND 100) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_start_priority',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_start_priority"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_start_priority',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_start_priority"';
     END IF;
     IF NOT (state_change_seq >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_state_change_seq_positive',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_state_change_seq_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_state_change_seq_positive',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_state_change_seq_positive"';
     END IF;
     IF NOT (state BETWEEN 1 AND 10) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_state_known',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_state_known',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_state_known"';
     END IF;
     IF NOT (octet_length(trace_carrier) <= 4096) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_trace_carrier_length',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_trace_carrier_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_trace_carrier_length',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_trace_carrier_length"';
     END IF;
     IF NOT ((trace_carrier IS NULL) = (trace_id IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_trace_pair',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_trace_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_trace_pair',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_trace_pair"';
     END IF;
     IF NOT (wake_up_state IN (1, 2) AND (wake_up_state = 2) = (wake_up_began_at IS NOT NULL) AND (wake_up_state = 2) = (wake_up_worker_id IS NOT NULL) AND (wake_up_state = 1 OR wake_up_generation IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_wake_up_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_wake_up_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_wake_up_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_wake_up_shape"';
     END IF;
     IF NOT ((wake_up_state = 2) = (wake_up_span_id IS NOT NULL) AND (wake_up_span_id IS NULL OR wake_up_span_id <> 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_runs',
-            CONSTRAINT = 'horsies_workflow_runs_wake_up_span_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_runs" violates check constraint "horsies_workflow_runs_wake_up_span_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_runs',
+            CONSTRAINT = 'perennial_workflow_runs_wake_up_span_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_runs" violates check constraint "perennial_workflow_runs_wake_up_span_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_runs_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_runs_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_runs
-    DROP CONSTRAINT horsies_workflow_runs_answer_limit_shape,
-    DROP CONSTRAINT horsies_workflow_runs_counters,
-    DROP CONSTRAINT horsies_workflow_runs_depth_range,
-    DROP CONSTRAINT horsies_workflow_runs_due_shape,
-    DROP CONSTRAINT horsies_workflow_runs_end_time_by_state,
-    DROP CONSTRAINT horsies_workflow_runs_end_window_shape,
-    DROP CONSTRAINT horsies_workflow_runs_ended_xact_by_end,
-    DROP CONSTRAINT horsies_workflow_runs_ending_cause_shape,
-    DROP CONSTRAINT horsies_workflow_runs_ending_shape,
-    DROP CONSTRAINT horsies_workflow_runs_fire_by_origin,
-    DROP CONSTRAINT horsies_workflow_runs_form_known,
-    DROP CONSTRAINT horsies_workflow_runs_graph_facts_by_form,
-    DROP CONSTRAINT horsies_workflow_runs_input_length,
-    DROP CONSTRAINT horsies_workflow_runs_intended_end_by_state,
-    DROP CONSTRAINT horsies_workflow_runs_key_text_pair,
-    DROP CONSTRAINT horsies_workflow_runs_limit_pair,
-    DROP CONSTRAINT horsies_workflow_runs_limit_place_taken,
-    DROP CONSTRAINT horsies_workflow_runs_origin_shape,
-    DROP CONSTRAINT horsies_workflow_runs_outcome_by_state,
-    DROP CONSTRAINT horsies_workflow_runs_parent_shape,
-    DROP CONSTRAINT horsies_workflow_runs_pause_by_state,
-    DROP CONSTRAINT horsies_workflow_runs_pending_move,
-    DROP CONSTRAINT horsies_workflow_runs_placement,
-    DROP CONSTRAINT horsies_workflow_runs_quarantine_by_state,
-    DROP CONSTRAINT horsies_workflow_runs_quarantine_detail_length,
-    DROP CONSTRAINT horsies_workflow_runs_result_or_error_length,
-    DROP CONSTRAINT horsies_workflow_runs_run_span_nonzero,
-    DROP CONSTRAINT horsies_workflow_runs_run_trace_nonzero,
-    DROP CONSTRAINT horsies_workflow_runs_schedule_by_origin,
-    DROP CONSTRAINT horsies_workflow_runs_segment_step_limit,
-    DROP CONSTRAINT horsies_workflow_runs_start_priority,
-    DROP CONSTRAINT horsies_workflow_runs_state_change_seq_positive,
-    DROP CONSTRAINT horsies_workflow_runs_state_known,
-    DROP CONSTRAINT horsies_workflow_runs_trace_carrier_length,
-    DROP CONSTRAINT horsies_workflow_runs_trace_pair,
-    DROP CONSTRAINT horsies_workflow_runs_wake_up_shape,
-    DROP CONSTRAINT horsies_workflow_runs_wake_up_span_shape,
-    ADD CONSTRAINT horsies_workflow_runs_row_rules CHECK (horsies_workflow_runs_row_rules(id, root_workflow_run_id, parent_workflow_run_id, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, run_trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, limit_place_taken_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, wake_up_span_id, run_span_id, pending_version_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, state, state_change_seq, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, fired_by, start_priority, segment_step_limit, ending_task_policy, ending_cause, input, result_or_error, key_text, quarantine_detail, trace_carrier));
-COMMENT ON CONSTRAINT horsies_workflow_runs_row_rules ON horsies_workflow_runs IS
+ALTER TABLE perennial_workflow_runs
+    DROP CONSTRAINT perennial_workflow_runs_answer_limit_shape,
+    DROP CONSTRAINT perennial_workflow_runs_counters,
+    DROP CONSTRAINT perennial_workflow_runs_depth_range,
+    DROP CONSTRAINT perennial_workflow_runs_due_shape,
+    DROP CONSTRAINT perennial_workflow_runs_end_time_by_state,
+    DROP CONSTRAINT perennial_workflow_runs_end_window_shape,
+    DROP CONSTRAINT perennial_workflow_runs_ended_xact_by_end,
+    DROP CONSTRAINT perennial_workflow_runs_ending_cause_shape,
+    DROP CONSTRAINT perennial_workflow_runs_ending_shape,
+    DROP CONSTRAINT perennial_workflow_runs_fire_by_origin,
+    DROP CONSTRAINT perennial_workflow_runs_form_known,
+    DROP CONSTRAINT perennial_workflow_runs_graph_facts_by_form,
+    DROP CONSTRAINT perennial_workflow_runs_input_length,
+    DROP CONSTRAINT perennial_workflow_runs_intended_end_by_state,
+    DROP CONSTRAINT perennial_workflow_runs_key_text_pair,
+    DROP CONSTRAINT perennial_workflow_runs_limit_pair,
+    DROP CONSTRAINT perennial_workflow_runs_limit_place_taken,
+    DROP CONSTRAINT perennial_workflow_runs_origin_shape,
+    DROP CONSTRAINT perennial_workflow_runs_outcome_by_state,
+    DROP CONSTRAINT perennial_workflow_runs_parent_shape,
+    DROP CONSTRAINT perennial_workflow_runs_pause_by_state,
+    DROP CONSTRAINT perennial_workflow_runs_pending_move,
+    DROP CONSTRAINT perennial_workflow_runs_placement,
+    DROP CONSTRAINT perennial_workflow_runs_quarantine_by_state,
+    DROP CONSTRAINT perennial_workflow_runs_quarantine_detail_length,
+    DROP CONSTRAINT perennial_workflow_runs_result_or_error_length,
+    DROP CONSTRAINT perennial_workflow_runs_run_span_nonzero,
+    DROP CONSTRAINT perennial_workflow_runs_run_trace_nonzero,
+    DROP CONSTRAINT perennial_workflow_runs_schedule_by_origin,
+    DROP CONSTRAINT perennial_workflow_runs_segment_step_limit,
+    DROP CONSTRAINT perennial_workflow_runs_start_priority,
+    DROP CONSTRAINT perennial_workflow_runs_state_change_seq_positive,
+    DROP CONSTRAINT perennial_workflow_runs_state_known,
+    DROP CONSTRAINT perennial_workflow_runs_trace_carrier_length,
+    DROP CONSTRAINT perennial_workflow_runs_trace_pair,
+    DROP CONSTRAINT perennial_workflow_runs_wake_up_shape,
+    DROP CONSTRAINT perennial_workflow_runs_wake_up_span_shape,
+    ADD CONSTRAINT perennial_workflow_runs_row_rules CHECK (perennial_workflow_runs_row_rules(id, root_workflow_run_id, parent_workflow_run_id, key_digest, limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, run_trace_id, started_at, due_at, ended_at, ending_started_at, deadline, end_window_ends_at, limit_place_taken_at, pause_event_seq, quarantine_event_seq, quarantined_at, ended_xact_id, wake_up_generation, wake_up_began_at, workflow_version_id, shape_id, parent_step_seq, open_steps, failed_steps, next_ended_rank, segment, segment_first_seq, wake_up_worker_id, wake_up_span_id, run_span_id, pending_version_id, run_limit_id, started_by_step_seq, hook_of_step_seq, schedule_name_id, skipped_before, answer_limit_kind, answer_limit_wait_seq, answer_limit_arrives_at, state, state_change_seq, pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, origin, hook_index, fired_by, start_priority, segment_step_limit, ending_task_policy, ending_cause, input, result_or_error, key_text, quarantine_detail, trace_carrier));
+COMMENT ON CONSTRAINT perennial_workflow_runs_row_rules ON perennial_workflow_runs IS
     'the 37 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_steps: 29 rules
-CREATE FUNCTION horsies_workflow_run_steps_row_rules(
+-- perennial_workflow_run_steps: 29 rules
+CREATE FUNCTION perennial_workflow_run_steps_row_rules(
     "task_run_id" uuid,
     "child_workflow_run_id" uuid,
     "target_workflow_run_id" uuid,
@@ -2627,190 +2627,190 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((change_target_ids IS NULL) = (change_fact_kinds IS NULL) AND (change_target_ids IS NULL) = (change_value_name_ids IS NULL) AND (change_target_ids IS NULL OR (kind IN (13, 14) AND array_ndims(change_target_ids) = 1 AND array_lower(change_target_ids, 1) = 1 AND cardinality(change_target_ids) BETWEEN 1 AND 10000 AND array_position(change_target_ids, NULL) IS NULL AND array_ndims(change_fact_kinds) = 1 AND array_lower(change_fact_kinds, 1) = 1 AND cardinality(change_fact_kinds) = cardinality(change_target_ids) AND change_fact_kinds <@ ARRAY[1, 2, 3]::smallint[] AND array_position(change_fact_kinds, NULL) IS NULL AND array_ndims(change_value_name_ids) = 1 AND array_lower(change_value_name_ids, 1) = 1 AND cardinality(change_value_name_ids) = cardinality(change_target_ids) AND array_position(change_value_name_ids, NULL) IS NULL AND 0 <= ALL (change_value_name_ids)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_change_members',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_change_members"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_change_members',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_change_members"';
     END IF;
     IF NOT (child_workflow_run_id IS NULL OR kind = 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_child_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_child_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_child_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_child_by_kind"';
     END IF;
     IF NOT (due_at IS NULL OR kind IN (5, 6, 13, 14)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_due_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_due_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_due_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_due_by_kind"';
     END IF;
     IF NOT (kind NOT IN (7, 10, 11, 12, 13, 14, 15, 16, 18, 19) OR segment IS NOT NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_durable_wait_kinds',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_durable_wait_kinds"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_durable_wait_kinds',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_durable_wait_kinds"';
     END IF;
     IF NOT ((state >= 4) = (ended_at IS NOT NULL) AND (state >= 4) = (ended_rank IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_ended_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_ended_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_ended_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_ended_by_state"';
     END IF;
     IF NOT ((remaining_dependencies IS NULL) = (succeeded_dependencies IS NULL) AND (remaining_dependencies IS NULL) = (failed_dependencies IS NULL) AND (remaining_dependencies IS NULL OR (remaining_dependencies >= 0 AND succeeded_dependencies >= 0 AND failed_dependencies >= 0))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_graph_counters',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_graph_counters"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_graph_counters',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_graph_counters"';
     END IF;
     IF NOT (hook_target_ids IS NULL OR (kind IN (1, 2, 3, 4) AND segment IS NOT NULL AND array_ndims(hook_target_ids) = 1 AND array_lower(hook_target_ids, 1) = 1 AND cardinality(hook_target_ids) BETWEEN 1 AND 8 AND array_position(hook_target_ids, NULL) IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_hooks_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_hooks_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_hooks_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_hooks_shape"';
     END IF;
     IF NOT ((inline_attempt_claim_generation IS NULL) = (inline_attempt_claimed_at IS NULL) AND (inline_attempt_claim_generation IS NULL) = (inline_attempt_began_at IS NULL) AND (inline_attempt_claim_generation IS NULL OR (kind = 2 AND state = 3 AND inline_attempt_claimed_at <= inline_attempt_began_at))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_inline_attempt_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_inline_attempt_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_inline_attempt_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_inline_attempt_shape"';
     END IF;
     IF NOT ((input_rank_bound IS NOT NULL) = (remaining_dependencies IS NOT NULL AND kind IN (1, 2, 3) AND started_at IS NOT NULL) AND (input_rank_bound IS NULL OR input_rank_bound >= 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_input_bound_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_input_bound_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_input_bound_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_input_bound_shape"';
     END IF;
     IF NOT (kind <> 17 OR (segment IS NULL AND state IN (1, 4, 6, 7) AND remaining_dependencies IS NOT NULL AND static_input IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_join_node_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_join_node_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_join_node_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_join_node_shape"';
     END IF;
     IF NOT (kind BETWEEN 1 AND 19) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_kind_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_kind_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_kind_known"';
     END IF;
     IF NOT (limit_key_digest IS NULL OR (kind IN (1, 4) AND segment IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_limit_key_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_limit_key_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_limit_key_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_limit_key_by_kind"';
     END IF;
     IF NOT (signal_match_key_digests IS NULL OR (signal_name_ids IS NOT NULL AND array_ndims(signal_match_key_digests) = 1 AND array_lower(signal_match_key_digests, 1) = 1 AND cardinality(signal_match_key_digests) = cardinality(signal_name_ids))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_match_keys',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_match_keys"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_match_keys',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_match_keys"';
     END IF;
     IF NOT (kind NOT IN (13, 14) OR (signal_name_ids IS NULL AND change_target_ids IS NULL) OR due_at IS NOT NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_outside_wait_bounded',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_outside_wait_bounded"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_outside_wait_bounded',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_outside_wait_bounded"';
     END IF;
     IF NOT (kind NOT IN (7, 12, 16, 18, 19) OR (state IN (4, 5) AND (kind <> 18 OR (state = 4) = (task_run_id IS NOT NULL)) AND (kind NOT IN (12, 19) OR (state = 4) = (target_workflow_run_id IS NOT NULL)) AND (kind <> 16 OR target_workflow_run_id IS NOT NULL) AND (kind <> 7 OR (task_run_id IS NULL) <> (target_workflow_run_id IS NULL)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_reach_record_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_reach_record_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_reach_record_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_reach_record_shape"';
     END IF;
     IF NOT (kind NOT IN (7, 10, 11) OR state IN (4, 5)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_read_reply_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_read_reply_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_read_reply_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_read_reply_shape"';
     END IF;
     IF NOT (state <> 8 OR kind = 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_released_only_children',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_released_only_children"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_released_only_children',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_released_only_children"';
     END IF;
     IF NOT (kind <> 6 OR segment IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_signal_wait_graph_only',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_signal_wait_graph_only"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_signal_wait_graph_only',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_signal_wait_graph_only"';
     END IF;
     IF NOT (signal_name_ids IS NULL OR kind IN (6, 13, 14)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_signals_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_signals_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_signals_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_signals_by_kind"';
     END IF;
     IF NOT (span_id <> 0 AND wake_up_span_id <> 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_span_ids_nonzero',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_span_ids_nonzero"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_span_ids_nonzero',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_span_ids_nonzero"';
     END IF;
     IF NOT ((state IN (1, 2) AND started_at IS NULL) OR (state = 3 AND started_at IS NOT NULL) OR state >= 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_started_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_started_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_started_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_started_by_state"';
     END IF;
     IF NOT (state BETWEEN 1 AND 8) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_state_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_state_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_state_known"';
     END IF;
     IF NOT (octet_length(static_input) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_static_input_length',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_static_input_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_static_input_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_static_input_length"';
     END IF;
     IF NOT (step_seq >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_step_seq_positive',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_step_seq_positive"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_step_seq_positive',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_step_seq_positive"';
     END IF;
     IF NOT (target_workflow_run_id IS NULL OR kind IN (7, 12, 16, 19)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_target_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_target_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_target_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_target_by_kind"';
     END IF;
     IF NOT (task_run_id IS NULL OR kind IN (1, 2, 3, 7, 18)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_task_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_task_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_task_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_task_by_kind"';
     END IF;
     IF NOT (wait_member_step_seqs IS NULL OR (array_ndims(wait_member_step_seqs) = 1 AND array_lower(wait_member_step_seqs, 1) = 1 AND cardinality(wait_member_step_seqs) BETWEEN 1 AND 10000 AND array_position(wait_member_step_seqs, NULL) IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_wait_members_list',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_wait_members_list"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_wait_members_list',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_wait_members_list"';
     END IF;
     IF NOT ((kind = 13 AND (wait_member_step_seqs IS NOT NULL OR signal_name_ids IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NULL) OR (kind = 14 AND (wait_member_step_seqs IS NOT NULL OR change_target_ids IS NOT NULL) AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= coalesce(cardinality(wait_member_step_seqs), 0) + coalesce(cardinality(change_target_ids), 0)) OR (kind = 15 AND wait_member_step_seqs IS NOT NULL AND signal_name_ids IS NULL AND change_target_ids IS NULL AND remaining_members IS NOT NULL AND remaining_members >= 0 AND remaining_members <= cardinality(wait_member_step_seqs)) OR (kind NOT IN (13, 14, 15) AND wait_member_step_seqs IS NULL AND remaining_members IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_wait_shape',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_wait_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_wait_shape',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_wait_shape"';
     END IF;
     IF NOT (state <> 3 OR kind NOT IN (1, 2, 3) OR task_run_id IS NOT NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_steps',
-            CONSTRAINT = 'horsies_workflow_run_steps_work_by_state',
-            MESSAGE = 'new row for relation "horsies_workflow_run_steps" violates check constraint "horsies_workflow_run_steps_work_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_steps',
+            CONSTRAINT = 'perennial_workflow_run_steps_work_by_state',
+            MESSAGE = 'new row for relation "perennial_workflow_run_steps" violates check constraint "perennial_workflow_run_steps_work_by_state"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_steps_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_steps_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_steps
-    DROP CONSTRAINT horsies_workflow_run_steps_change_members,
-    DROP CONSTRAINT horsies_workflow_run_steps_child_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_due_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_durable_wait_kinds,
-    DROP CONSTRAINT horsies_workflow_run_steps_ended_by_state,
-    DROP CONSTRAINT horsies_workflow_run_steps_graph_counters,
-    DROP CONSTRAINT horsies_workflow_run_steps_hooks_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_inline_attempt_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_input_bound_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_join_node_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_kind_known,
-    DROP CONSTRAINT horsies_workflow_run_steps_limit_key_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_match_keys,
-    DROP CONSTRAINT horsies_workflow_run_steps_outside_wait_bounded,
-    DROP CONSTRAINT horsies_workflow_run_steps_reach_record_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_read_reply_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_released_only_children,
-    DROP CONSTRAINT horsies_workflow_run_steps_signal_wait_graph_only,
-    DROP CONSTRAINT horsies_workflow_run_steps_signals_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_span_ids_nonzero,
-    DROP CONSTRAINT horsies_workflow_run_steps_started_by_state,
-    DROP CONSTRAINT horsies_workflow_run_steps_state_known,
-    DROP CONSTRAINT horsies_workflow_run_steps_static_input_length,
-    DROP CONSTRAINT horsies_workflow_run_steps_step_seq_positive,
-    DROP CONSTRAINT horsies_workflow_run_steps_target_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_task_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_steps_wait_members_list,
-    DROP CONSTRAINT horsies_workflow_run_steps_wait_shape,
-    DROP CONSTRAINT horsies_workflow_run_steps_work_by_state,
-    ADD CONSTRAINT horsies_workflow_run_steps_row_rules CHECK (horsies_workflow_run_steps_row_rules(task_run_id, child_workflow_run_id, target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, span_id, wake_up_span_id, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests));
-COMMENT ON CONSTRAINT horsies_workflow_run_steps_row_rules ON horsies_workflow_run_steps IS
+ALTER TABLE perennial_workflow_run_steps
+    DROP CONSTRAINT perennial_workflow_run_steps_change_members,
+    DROP CONSTRAINT perennial_workflow_run_steps_child_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_due_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_durable_wait_kinds,
+    DROP CONSTRAINT perennial_workflow_run_steps_ended_by_state,
+    DROP CONSTRAINT perennial_workflow_run_steps_graph_counters,
+    DROP CONSTRAINT perennial_workflow_run_steps_hooks_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_inline_attempt_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_input_bound_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_join_node_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_kind_known,
+    DROP CONSTRAINT perennial_workflow_run_steps_limit_key_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_match_keys,
+    DROP CONSTRAINT perennial_workflow_run_steps_outside_wait_bounded,
+    DROP CONSTRAINT perennial_workflow_run_steps_reach_record_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_read_reply_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_released_only_children,
+    DROP CONSTRAINT perennial_workflow_run_steps_signal_wait_graph_only,
+    DROP CONSTRAINT perennial_workflow_run_steps_signals_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_span_ids_nonzero,
+    DROP CONSTRAINT perennial_workflow_run_steps_started_by_state,
+    DROP CONSTRAINT perennial_workflow_run_steps_state_known,
+    DROP CONSTRAINT perennial_workflow_run_steps_static_input_length,
+    DROP CONSTRAINT perennial_workflow_run_steps_step_seq_positive,
+    DROP CONSTRAINT perennial_workflow_run_steps_target_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_task_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_steps_wait_members_list,
+    DROP CONSTRAINT perennial_workflow_run_steps_wait_shape,
+    DROP CONSTRAINT perennial_workflow_run_steps_work_by_state,
+    ADD CONSTRAINT perennial_workflow_run_steps_row_rules CHECK (perennial_workflow_run_steps_row_rules(task_run_id, child_workflow_run_id, target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, span_id, wake_up_span_id, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests));
+COMMENT ON CONSTRAINT perennial_workflow_run_steps_row_rules ON perennial_workflow_run_steps IS
     'the 29 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_step_outcomes: 4 rules
-CREATE FUNCTION horsies_workflow_run_step_outcomes_row_rules(
+-- perennial_workflow_run_step_outcomes: 4 rules
+CREATE FUNCTION perennial_workflow_run_step_outcomes_row_rules(
     "signal_seq" bigint,
     "error_code_id" integer,
     "outcome_kind" smallint,
@@ -2827,40 +2827,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((outcome_kind = 2) = (error_code_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_step_outcomes',
-            CONSTRAINT = 'horsies_workflow_run_step_outcomes_code_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_step_outcomes" violates check constraint "horsies_workflow_run_step_outcomes_code_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
+            CONSTRAINT = 'perennial_workflow_run_step_outcomes_code_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_code_by_kind"';
     END IF;
     IF NOT (octet_length(envelope) <= 269484032) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_step_outcomes',
-            CONSTRAINT = 'horsies_workflow_run_step_outcomes_envelope_length',
-            MESSAGE = 'new row for relation "horsies_workflow_run_step_outcomes" violates check constraint "horsies_workflow_run_step_outcomes_envelope_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
+            CONSTRAINT = 'perennial_workflow_run_step_outcomes_envelope_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_envelope_length"';
     END IF;
     IF NOT (outcome_kind IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_step_outcomes',
-            CONSTRAINT = 'horsies_workflow_run_step_outcomes_kind_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_step_outcomes" violates check constraint "horsies_workflow_run_step_outcomes_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
+            CONSTRAINT = 'perennial_workflow_run_step_outcomes_kind_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_kind_known"';
     END IF;
     IF NOT ((envelope IS NULL) = (signal_seq IS NOT NULL) AND (signal_seq IS NULL OR outcome_kind = 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_step_outcomes',
-            CONSTRAINT = 'horsies_workflow_run_step_outcomes_one_store',
-            MESSAGE = 'new row for relation "horsies_workflow_run_step_outcomes" violates check constraint "horsies_workflow_run_step_outcomes_one_store"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_step_outcomes',
+            CONSTRAINT = 'perennial_workflow_run_step_outcomes_one_store',
+            MESSAGE = 'new row for relation "perennial_workflow_run_step_outcomes" violates check constraint "perennial_workflow_run_step_outcomes_one_store"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_step_outcomes_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_step_outcomes_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_step_outcomes
-    DROP CONSTRAINT horsies_workflow_run_step_outcomes_code_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_step_outcomes_envelope_length,
-    DROP CONSTRAINT horsies_workflow_run_step_outcomes_kind_known,
-    DROP CONSTRAINT horsies_workflow_run_step_outcomes_one_store,
-    ADD CONSTRAINT horsies_workflow_run_step_outcomes_row_rules CHECK (horsies_workflow_run_step_outcomes_row_rules(signal_seq, error_code_id, outcome_kind, envelope));
-COMMENT ON CONSTRAINT horsies_workflow_run_step_outcomes_row_rules ON horsies_workflow_run_step_outcomes IS
+ALTER TABLE perennial_workflow_run_step_outcomes
+    DROP CONSTRAINT perennial_workflow_run_step_outcomes_code_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_step_outcomes_envelope_length,
+    DROP CONSTRAINT perennial_workflow_run_step_outcomes_kind_known,
+    DROP CONSTRAINT perennial_workflow_run_step_outcomes_one_store,
+    ADD CONSTRAINT perennial_workflow_run_step_outcomes_row_rules CHECK (perennial_workflow_run_step_outcomes_row_rules(signal_seq, error_code_id, outcome_kind, envelope));
+COMMENT ON CONSTRAINT perennial_workflow_run_step_outcomes_row_rules ON perennial_workflow_run_step_outcomes IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_signals: 5 rules
-CREATE FUNCTION horsies_workflow_run_signals_row_rules(
+-- perennial_workflow_run_signals: 5 rules
+CREATE FUNCTION perennial_workflow_run_signals_row_rules(
     "sent_by_workflow_run_id" uuid,
     "match_key_digest" uuid,
     "sent_by_step_seq" integer,
@@ -2881,46 +2881,46 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (accept_answer IN (1, 2)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_signals',
-            CONSTRAINT = 'horsies_workflow_run_signals_accept_answer_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_signals" violates check constraint "horsies_workflow_run_signals_accept_answer_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
+            CONSTRAINT = 'perennial_workflow_run_signals_accept_answer_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_accept_answer_known"';
     END IF;
     IF NOT ((accept_answer = 2) = (buffered_count IS NOT NULL) AND (buffered_count IS NULL OR buffered_count BETWEEN 1 AND 10000)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_signals',
-            CONSTRAINT = 'horsies_workflow_run_signals_buffered_count_by_answer',
-            MESSAGE = 'new row for relation "horsies_workflow_run_signals" violates check constraint "horsies_workflow_run_signals_buffered_count_by_answer"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
+            CONSTRAINT = 'perennial_workflow_run_signals_buffered_count_by_answer',
+            MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_buffered_count_by_answer"';
     END IF;
     IF NOT ((match_key_digest IS NULL) = (match_key_text IS NULL) AND (match_key_text IS NULL OR octet_length(match_key_text) BETWEEN 1 AND 1024)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_signals',
-            CONSTRAINT = 'horsies_workflow_run_signals_match_key_pair',
-            MESSAGE = 'new row for relation "horsies_workflow_run_signals" violates check constraint "horsies_workflow_run_signals_match_key_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
+            CONSTRAINT = 'perennial_workflow_run_signals_match_key_pair',
+            MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_match_key_pair"';
     END IF;
     IF NOT (octet_length(payload) <= 268435456) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_signals',
-            CONSTRAINT = 'horsies_workflow_run_signals_payload_length',
-            MESSAGE = 'new row for relation "horsies_workflow_run_signals" violates check constraint "horsies_workflow_run_signals_payload_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
+            CONSTRAINT = 'perennial_workflow_run_signals_payload_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_payload_length"';
     END IF;
     IF NOT ((sent_by_workflow_run_id IS NULL) = (sent_by_step_seq IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_signals',
-            CONSTRAINT = 'horsies_workflow_run_signals_sent_by_pair',
-            MESSAGE = 'new row for relation "horsies_workflow_run_signals" violates check constraint "horsies_workflow_run_signals_sent_by_pair"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_signals',
+            CONSTRAINT = 'perennial_workflow_run_signals_sent_by_pair',
+            MESSAGE = 'new row for relation "perennial_workflow_run_signals" violates check constraint "perennial_workflow_run_signals_sent_by_pair"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_signals_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_signals_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_signals
-    DROP CONSTRAINT horsies_workflow_run_signals_accept_answer_known,
-    DROP CONSTRAINT horsies_workflow_run_signals_buffered_count_by_answer,
-    DROP CONSTRAINT horsies_workflow_run_signals_match_key_pair,
-    DROP CONSTRAINT horsies_workflow_run_signals_payload_length,
-    DROP CONSTRAINT horsies_workflow_run_signals_sent_by_pair,
-    ADD CONSTRAINT horsies_workflow_run_signals_row_rules CHECK (horsies_workflow_run_signals_row_rules(sent_by_workflow_run_id, match_key_digest, sent_by_step_seq, accept_answer, buffered_count, payload, match_key_text));
-COMMENT ON CONSTRAINT horsies_workflow_run_signals_row_rules ON horsies_workflow_run_signals IS
+ALTER TABLE perennial_workflow_run_signals
+    DROP CONSTRAINT perennial_workflow_run_signals_accept_answer_known,
+    DROP CONSTRAINT perennial_workflow_run_signals_buffered_count_by_answer,
+    DROP CONSTRAINT perennial_workflow_run_signals_match_key_pair,
+    DROP CONSTRAINT perennial_workflow_run_signals_payload_length,
+    DROP CONSTRAINT perennial_workflow_run_signals_sent_by_pair,
+    ADD CONSTRAINT perennial_workflow_run_signals_row_rules CHECK (perennial_workflow_run_signals_row_rules(sent_by_workflow_run_id, match_key_digest, sent_by_step_seq, accept_answer, buffered_count, payload, match_key_text));
+COMMENT ON CONSTRAINT perennial_workflow_run_signals_row_rules ON perennial_workflow_run_signals IS
     'the 5 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_published_values: 1 rule
-CREATE FUNCTION horsies_workflow_run_published_values_row_rules(
+-- perennial_workflow_run_published_values: 1 rule
+CREATE FUNCTION perennial_workflow_run_published_values_row_rules(
     "publish_count" integer
 ) RETURNS boolean
     LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
@@ -2931,22 +2931,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (publish_count >= 1) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_published_values',
-            CONSTRAINT = 'horsies_workflow_run_published_values_count',
-            MESSAGE = 'new row for relation "horsies_workflow_run_published_values" violates check constraint "horsies_workflow_run_published_values_count"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_published_values',
+            CONSTRAINT = 'perennial_workflow_run_published_values_count',
+            MESSAGE = 'new row for relation "perennial_workflow_run_published_values" violates check constraint "perennial_workflow_run_published_values_count"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_published_values_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_published_values_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_published_values
-    DROP CONSTRAINT horsies_workflow_run_published_values_count,
-    ADD CONSTRAINT horsies_workflow_run_published_values_row_rules CHECK (horsies_workflow_run_published_values_row_rules(publish_count));
-COMMENT ON CONSTRAINT horsies_workflow_run_published_values_row_rules ON horsies_workflow_run_published_values IS
+ALTER TABLE perennial_workflow_run_published_values
+    DROP CONSTRAINT perennial_workflow_run_published_values_count,
+    ADD CONSTRAINT perennial_workflow_run_published_values_row_rules CHECK (perennial_workflow_run_published_values_row_rules(publish_count));
+COMMENT ON CONSTRAINT perennial_workflow_run_published_values_row_rules ON perennial_workflow_run_published_values IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_wake_ups: 4 rules
-CREATE FUNCTION horsies_workflow_run_wake_ups_row_rules(
+-- perennial_workflow_run_wake_ups: 4 rules
+CREATE FUNCTION perennial_workflow_run_wake_ups_row_rules(
     "began_at" timestamptz,
     "ended_at" timestamptz,
     "steps_recorded" integer,
@@ -2966,40 +2966,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((exit_kind IS NULL OR (exit_kind BETWEEN 1 AND 5 AND (exit_kind IN (1, 2, 3)) = (exit_value IS NOT NULL))) AND (exit_kind IS NOT NULL OR exit_value IS NULL) AND (ended_how NOT IN (7, 8, 11, 12, 13, 14, 16, 21, 24, 25) OR exit_kind IS NOT NULL) AND (exit_kind IS NULL OR (ended_how IS NOT NULL AND ended_how IN (7, 8, 9, 11, 12, 13, 14, 16, 17, 20, 21, 24, 25)))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
-            CONSTRAINT = 'horsies_workflow_run_wake_ups_exit_by_seat_end',
-            MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_exit_by_seat_end"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
+            CONSTRAINT = 'perennial_workflow_run_wake_ups_exit_by_seat_end',
+            MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_exit_by_seat_end"';
     END IF;
     IF NOT (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26, 28, 29, 30)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
-            CONSTRAINT = 'horsies_workflow_run_wake_ups_how_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_how_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
+            CONSTRAINT = 'perennial_workflow_run_wake_ups_how_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_how_known"';
     END IF;
     IF NOT (span_id <> 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
-            CONSTRAINT = 'horsies_workflow_run_wake_ups_span_id_nonzero',
-            MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_span_id_nonzero"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
+            CONSTRAINT = 'perennial_workflow_run_wake_ups_span_id_nonzero',
+            MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_span_id_nonzero"';
     END IF;
     IF NOT (began_at <= ended_at AND steps_recorded >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_wake_ups',
-            CONSTRAINT = 'horsies_workflow_run_wake_ups_times',
-            MESSAGE = 'new row for relation "horsies_workflow_run_wake_ups" violates check constraint "horsies_workflow_run_wake_ups_times"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_wake_ups',
+            CONSTRAINT = 'perennial_workflow_run_wake_ups_times',
+            MESSAGE = 'new row for relation "perennial_workflow_run_wake_ups" violates check constraint "perennial_workflow_run_wake_ups_times"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_wake_ups_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_wake_ups_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_wake_ups
-    DROP CONSTRAINT horsies_workflow_run_wake_ups_exit_by_seat_end,
-    DROP CONSTRAINT horsies_workflow_run_wake_ups_how_known,
-    DROP CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero,
-    DROP CONSTRAINT horsies_workflow_run_wake_ups_times,
-    ADD CONSTRAINT horsies_workflow_run_wake_ups_row_rules CHECK (horsies_workflow_run_wake_ups_row_rules(began_at, ended_at, steps_recorded, exit_value, ended_how, exit_kind, span_id));
-COMMENT ON CONSTRAINT horsies_workflow_run_wake_ups_row_rules ON horsies_workflow_run_wake_ups IS
+ALTER TABLE perennial_workflow_run_wake_ups
+    DROP CONSTRAINT perennial_workflow_run_wake_ups_exit_by_seat_end,
+    DROP CONSTRAINT perennial_workflow_run_wake_ups_how_known,
+    DROP CONSTRAINT perennial_workflow_run_wake_ups_span_id_nonzero,
+    DROP CONSTRAINT perennial_workflow_run_wake_ups_times,
+    ADD CONSTRAINT perennial_workflow_run_wake_ups_row_rules CHECK (perennial_workflow_run_wake_ups_row_rules(began_at, ended_at, steps_recorded, exit_value, ended_how, exit_kind, span_id));
+COMMENT ON CONSTRAINT perennial_workflow_run_wake_ups_row_rules ON perennial_workflow_run_wake_ups IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_workflow_run_events: 4 rules
-CREATE FUNCTION horsies_workflow_run_events_row_rules(
+-- perennial_workflow_run_events: 4 rules
+CREATE FUNCTION perennial_workflow_run_events_row_rules(
     "step_seq" integer,
     "kind" smallint,
     "code" smallint,
@@ -3017,40 +3017,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 25)) AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3))) AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
-            CONSTRAINT = 'horsies_workflow_run_events_code_by_kind',
-            MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_code_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
+            CONSTRAINT = 'perennial_workflow_run_events_code_by_kind',
+            MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_code_by_kind"';
     END IF;
     IF NOT (octet_length(data) <= 1018) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
-            CONSTRAINT = 'horsies_workflow_run_events_data_length',
-            MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_data_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
+            CONSTRAINT = 'perennial_workflow_run_events_data_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_data_length"';
     END IF;
     IF NOT (kind BETWEEN 1 AND 11) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
-            CONSTRAINT = 'horsies_workflow_run_events_kind_known',
-            MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
+            CONSTRAINT = 'perennial_workflow_run_events_kind_known',
+            MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_kind_known"';
     END IF;
     IF NOT (octet_length(operator_reason) <= 1024) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_workflow_run_events',
-            CONSTRAINT = 'horsies_workflow_run_events_reason_length',
-            MESSAGE = 'new row for relation "horsies_workflow_run_events" violates check constraint "horsies_workflow_run_events_reason_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_workflow_run_events',
+            CONSTRAINT = 'perennial_workflow_run_events_reason_length',
+            MESSAGE = 'new row for relation "perennial_workflow_run_events" violates check constraint "perennial_workflow_run_events_reason_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_workflow_run_events_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_workflow_run_events_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_workflow_run_events
-    DROP CONSTRAINT horsies_workflow_run_events_code_by_kind,
-    DROP CONSTRAINT horsies_workflow_run_events_data_length,
-    DROP CONSTRAINT horsies_workflow_run_events_kind_known,
-    DROP CONSTRAINT horsies_workflow_run_events_reason_length,
-    ADD CONSTRAINT horsies_workflow_run_events_row_rules CHECK (horsies_workflow_run_events_row_rules(step_seq, kind, code, data, operator_reason));
-COMMENT ON CONSTRAINT horsies_workflow_run_events_row_rules ON horsies_workflow_run_events IS
+ALTER TABLE perennial_workflow_run_events
+    DROP CONSTRAINT perennial_workflow_run_events_code_by_kind,
+    DROP CONSTRAINT perennial_workflow_run_events_data_length,
+    DROP CONSTRAINT perennial_workflow_run_events_kind_known,
+    DROP CONSTRAINT perennial_workflow_run_events_reason_length,
+    ADD CONSTRAINT perennial_workflow_run_events_row_rules CHECK (perennial_workflow_run_events_row_rules(step_seq, kind, code, data, operator_reason));
+COMMENT ON CONSTRAINT perennial_workflow_run_events_row_rules ON perennial_workflow_run_events IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_partition_ranges: 3 rules
-CREATE FUNCTION horsies_partition_ranges_row_rules(
+-- perennial_partition_ranges: 3 rules
+CREATE FUNCTION perennial_partition_ranges_row_rules(
     "lower_id" uuid,
     "upper_id" uuid,
     "closed_at" timestamptz,
@@ -3068,34 +3068,34 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (lower_id < upper_id) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_partition_ranges',
-            CONSTRAINT = 'horsies_partition_ranges_bounds',
-            MESSAGE = 'new row for relation "horsies_partition_ranges" violates check constraint "horsies_partition_ranges_bounds"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_partition_ranges',
+            CONSTRAINT = 'perennial_partition_ranges_bounds',
+            MESSAGE = 'new row for relation "perennial_partition_ranges" violates check constraint "perennial_partition_ranges_bounds"';
     END IF;
     IF NOT ((state IN (1, 5)) = (closed_at IS NULL) AND (state <> 1 OR purged_at IS NULL) AND (state <> 5 OR purged_at IS NOT NULL) AND (state = 4) = (dropped_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_partition_ranges',
-            CONSTRAINT = 'horsies_partition_ranges_closed_by_state',
-            MESSAGE = 'new row for relation "horsies_partition_ranges" violates check constraint "horsies_partition_ranges_closed_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_partition_ranges',
+            CONSTRAINT = 'perennial_partition_ranges_closed_by_state',
+            MESSAGE = 'new row for relation "perennial_partition_ranges" violates check constraint "perennial_partition_ranges_closed_by_state"';
     END IF;
     IF NOT (state IN (1, 2, 3, 4, 5)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_partition_ranges',
-            CONSTRAINT = 'horsies_partition_ranges_state_known',
-            MESSAGE = 'new row for relation "horsies_partition_ranges" violates check constraint "horsies_partition_ranges_state_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_partition_ranges',
+            CONSTRAINT = 'perennial_partition_ranges_state_known',
+            MESSAGE = 'new row for relation "perennial_partition_ranges" violates check constraint "perennial_partition_ranges_state_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_partition_ranges_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_partition_ranges_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_partition_ranges
-    DROP CONSTRAINT horsies_partition_ranges_bounds,
-    DROP CONSTRAINT horsies_partition_ranges_closed_by_state,
-    DROP CONSTRAINT horsies_partition_ranges_state_known,
-    ADD CONSTRAINT horsies_partition_ranges_row_rules CHECK (horsies_partition_ranges_row_rules(lower_id, upper_id, closed_at, purged_at, dropped_at, state));
-COMMENT ON CONSTRAINT horsies_partition_ranges_row_rules ON horsies_partition_ranges IS
+ALTER TABLE perennial_partition_ranges
+    DROP CONSTRAINT perennial_partition_ranges_bounds,
+    DROP CONSTRAINT perennial_partition_ranges_closed_by_state,
+    DROP CONSTRAINT perennial_partition_ranges_state_known,
+    ADD CONSTRAINT perennial_partition_ranges_row_rules CHECK (perennial_partition_ranges_row_rules(lower_id, upper_id, closed_at, purged_at, dropped_at, state));
+COMMENT ON CONSTRAINT perennial_partition_ranges_row_rules ON perennial_partition_ranges IS
     'the 3 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_feed_readers: 2 rules
-CREATE FUNCTION horsies_feed_readers_row_rules(
+-- perennial_feed_readers: 2 rules
+CREATE FUNCTION perennial_feed_readers_row_rules(
     "max_lag" interval,
     "name" text
 ) RETURNS boolean
@@ -3108,28 +3108,28 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (max_lag >= interval '1 minute') THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_feed_readers',
-            CONSTRAINT = 'horsies_feed_readers_max_lag_range',
-            MESSAGE = 'new row for relation "horsies_feed_readers" violates check constraint "horsies_feed_readers_max_lag_range"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_readers',
+            CONSTRAINT = 'perennial_feed_readers_max_lag_range',
+            MESSAGE = 'new row for relation "perennial_feed_readers" violates check constraint "perennial_feed_readers_max_lag_range"';
     END IF;
     IF NOT (octet_length(name) BETWEEN 1 AND 255) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_feed_readers',
-            CONSTRAINT = 'horsies_feed_readers_name_length',
-            MESSAGE = 'new row for relation "horsies_feed_readers" violates check constraint "horsies_feed_readers_name_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_readers',
+            CONSTRAINT = 'perennial_feed_readers_name_length',
+            MESSAGE = 'new row for relation "perennial_feed_readers" violates check constraint "perennial_feed_readers_name_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_feed_readers_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_feed_readers_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_feed_readers
-    DROP CONSTRAINT horsies_feed_readers_max_lag_range,
-    DROP CONSTRAINT horsies_feed_readers_name_length,
-    ADD CONSTRAINT horsies_feed_readers_row_rules CHECK (horsies_feed_readers_row_rules(max_lag, name));
-COMMENT ON CONSTRAINT horsies_feed_readers_row_rules ON horsies_feed_readers IS
+ALTER TABLE perennial_feed_readers
+    DROP CONSTRAINT perennial_feed_readers_max_lag_range,
+    DROP CONSTRAINT perennial_feed_readers_name_length,
+    ADD CONSTRAINT perennial_feed_readers_row_rules CHECK (perennial_feed_readers_row_rules(max_lag, name));
+COMMENT ON CONSTRAINT perennial_feed_readers_row_rules ON perennial_feed_readers IS
     'the 2 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_feed_pending: 1 rule
-CREATE FUNCTION horsies_feed_pending_row_rules(
+-- perennial_feed_pending: 1 rule
+CREATE FUNCTION perennial_feed_pending_row_rules(
     "event_count" smallint,
     "events" bytea
 ) RETURNS boolean
@@ -3141,22 +3141,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (event_count BETWEEN 1 AND 1000 AND octet_length(events) BETWEEN 58 * event_count AND 2106 * event_count) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_feed_pending',
-            CONSTRAINT = 'horsies_feed_pending_shape',
-            MESSAGE = 'new row for relation "horsies_feed_pending" violates check constraint "horsies_feed_pending_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_pending',
+            CONSTRAINT = 'perennial_feed_pending_shape',
+            MESSAGE = 'new row for relation "perennial_feed_pending" violates check constraint "perennial_feed_pending_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_feed_pending_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_feed_pending_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_feed_pending
-    DROP CONSTRAINT horsies_feed_pending_shape,
-    ADD CONSTRAINT horsies_feed_pending_row_rules CHECK (horsies_feed_pending_row_rules(event_count, events));
-COMMENT ON CONSTRAINT horsies_feed_pending_row_rules ON horsies_feed_pending IS
+ALTER TABLE perennial_feed_pending
+    DROP CONSTRAINT perennial_feed_pending_shape,
+    ADD CONSTRAINT perennial_feed_pending_row_rules CHECK (perennial_feed_pending_row_rules(event_count, events));
+COMMENT ON CONSTRAINT perennial_feed_pending_row_rules ON perennial_feed_pending IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_feed_counter: 1 rule
-CREATE FUNCTION horsies_feed_counter_row_rules(
+-- perennial_feed_counter: 1 rule
+CREATE FUNCTION perennial_feed_counter_row_rules(
     "next_position" bigint,
     "dropped_below" bigint
 ) RETURNS boolean
@@ -3168,22 +3168,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (next_position >= 1 AND dropped_below BETWEEN 1 AND next_position) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_feed_counter',
-            CONSTRAINT = 'horsies_feed_counter_positions',
-            MESSAGE = 'new row for relation "horsies_feed_counter" violates check constraint "horsies_feed_counter_positions"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_counter',
+            CONSTRAINT = 'perennial_feed_counter_positions',
+            MESSAGE = 'new row for relation "perennial_feed_counter" violates check constraint "perennial_feed_counter_positions"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_feed_counter_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_feed_counter_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_feed_counter
-    DROP CONSTRAINT horsies_feed_counter_positions,
-    ADD CONSTRAINT horsies_feed_counter_row_rules CHECK (horsies_feed_counter_row_rules(next_position, dropped_below));
-COMMENT ON CONSTRAINT horsies_feed_counter_row_rules ON horsies_feed_counter IS
+ALTER TABLE perennial_feed_counter
+    DROP CONSTRAINT perennial_feed_counter_positions,
+    ADD CONSTRAINT perennial_feed_counter_row_rules CHECK (perennial_feed_counter_row_rules(next_position, dropped_below));
+COMMENT ON CONSTRAINT perennial_feed_counter_row_rules ON perennial_feed_counter IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_feed_leaves: 1 rule
-CREATE FUNCTION horsies_feed_leaves_row_rules(
+-- perennial_feed_leaves: 1 rule
+CREATE FUNCTION perennial_feed_leaves_row_rules(
     "lower_position" bigint,
     "upper_position" bigint,
     "dropped_at" timestamptz,
@@ -3197,22 +3197,22 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (lower_position >= 1 AND upper_position > lower_position AND state IN (1, 2, 3) AND (state = 3) = (dropped_at IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_feed_leaves',
-            CONSTRAINT = 'horsies_feed_leaves_shape',
-            MESSAGE = 'new row for relation "horsies_feed_leaves" violates check constraint "horsies_feed_leaves_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_feed_leaves',
+            CONSTRAINT = 'perennial_feed_leaves_shape',
+            MESSAGE = 'new row for relation "perennial_feed_leaves" violates check constraint "perennial_feed_leaves_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_feed_leaves_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_feed_leaves_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_feed_leaves
-    DROP CONSTRAINT horsies_feed_leaves_shape,
-    ADD CONSTRAINT horsies_feed_leaves_row_rules CHECK (horsies_feed_leaves_row_rules(lower_position, upper_position, dropped_at, state));
-COMMENT ON CONSTRAINT horsies_feed_leaves_row_rules ON horsies_feed_leaves IS
+ALTER TABLE perennial_feed_leaves
+    DROP CONSTRAINT perennial_feed_leaves_shape,
+    ADD CONSTRAINT perennial_feed_leaves_row_rules CHECK (perennial_feed_leaves_row_rules(lower_position, upper_position, dropped_at, state));
+COMMENT ON CONSTRAINT perennial_feed_leaves_row_rules ON perennial_feed_leaves IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_caller_commands: 4 rules
-CREATE FUNCTION horsies_caller_commands_row_rules(
+-- perennial_caller_commands: 4 rules
+CREATE FUNCTION perennial_caller_commands_row_rules(
     "applied_at" timestamptz,
     "kind" smallint,
     "state" smallint,
@@ -3231,40 +3231,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(answer_detail) <= 32768) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_caller_commands',
-            CONSTRAINT = 'horsies_caller_commands_detail_length',
-            MESSAGE = 'new row for relation "horsies_caller_commands" violates check constraint "horsies_caller_commands_detail_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
+            CONSTRAINT = 'perennial_caller_commands_detail_length',
+            MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_detail_length"';
     END IF;
     IF NOT (kind BETWEEN 1 AND 8) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_caller_commands',
-            CONSTRAINT = 'horsies_caller_commands_kind_known',
-            MESSAGE = 'new row for relation "horsies_caller_commands" violates check constraint "horsies_caller_commands_kind_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
+            CONSTRAINT = 'perennial_caller_commands_kind_known',
+            MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_kind_known"';
     END IF;
     IF NOT (octet_length(payload) <= 269484032) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_caller_commands',
-            CONSTRAINT = 'horsies_caller_commands_payload_length',
-            MESSAGE = 'new row for relation "horsies_caller_commands" violates check constraint "horsies_caller_commands_payload_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
+            CONSTRAINT = 'perennial_caller_commands_payload_length',
+            MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_payload_length"';
     END IF;
     IF NOT ((state = 1 AND payload IS NOT NULL AND applied_at IS NULL AND answer IS NULL AND answer_detail IS NULL) OR (state = 2 AND payload IS NULL AND applied_at IS NOT NULL AND answer IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_caller_commands',
-            CONSTRAINT = 'horsies_caller_commands_shape_by_state',
-            MESSAGE = 'new row for relation "horsies_caller_commands" violates check constraint "horsies_caller_commands_shape_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_caller_commands',
+            CONSTRAINT = 'perennial_caller_commands_shape_by_state',
+            MESSAGE = 'new row for relation "perennial_caller_commands" violates check constraint "perennial_caller_commands_shape_by_state"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_caller_commands_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_caller_commands_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_caller_commands
-    DROP CONSTRAINT horsies_caller_commands_detail_length,
-    DROP CONSTRAINT horsies_caller_commands_kind_known,
-    DROP CONSTRAINT horsies_caller_commands_payload_length,
-    DROP CONSTRAINT horsies_caller_commands_shape_by_state,
-    ADD CONSTRAINT horsies_caller_commands_row_rules CHECK (horsies_caller_commands_row_rules(applied_at, kind, state, answer, payload, answer_detail));
-COMMENT ON CONSTRAINT horsies_caller_commands_row_rules ON horsies_caller_commands IS
+ALTER TABLE perennial_caller_commands
+    DROP CONSTRAINT perennial_caller_commands_detail_length,
+    DROP CONSTRAINT perennial_caller_commands_kind_known,
+    DROP CONSTRAINT perennial_caller_commands_payload_length,
+    DROP CONSTRAINT perennial_caller_commands_shape_by_state,
+    ADD CONSTRAINT perennial_caller_commands_row_rules CHECK (perennial_caller_commands_row_rules(applied_at, kind, state, answer, payload, answer_detail));
+COMMENT ON CONSTRAINT perennial_caller_commands_row_rules ON perennial_caller_commands IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_operator_commands: 5 rules
-CREATE FUNCTION horsies_operator_commands_row_rules(
+-- perennial_operator_commands: 5 rules
+CREATE FUNCTION perennial_operator_commands_row_rules(
     "subject_id" uuid,
     "issued_by_run_id" uuid,
     "subject_number" integer,
@@ -3286,46 +3286,46 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT ((kind BETWEEN 1 AND 5 AND answer = 1) OR (kind = 9 AND answer IN (1, 2)) OR (kind IN (10, 12, 16) AND answer = 3 AND answer_detail IS NOT NULL) OR (kind IN (6, 7, 8, 11, 13, 14, 15, 17, 18, 19, 20) AND answer = 1)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_operator_commands',
-            CONSTRAINT = 'horsies_operator_commands_answer_by_kind',
-            MESSAGE = 'new row for relation "horsies_operator_commands" violates check constraint "horsies_operator_commands_answer_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
+            CONSTRAINT = 'perennial_operator_commands_answer_by_kind',
+            MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_answer_by_kind"';
     END IF;
     IF NOT (octet_length(answer_detail) <= 1024) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_operator_commands',
-            CONSTRAINT = 'horsies_operator_commands_detail_length',
-            MESSAGE = 'new row for relation "horsies_operator_commands" violates check constraint "horsies_operator_commands_detail_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
+            CONSTRAINT = 'perennial_operator_commands_detail_length',
+            MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_detail_length"';
     END IF;
     IF NOT ((issued_by_step_seq IS NULL OR issued_by_run_id IS NOT NULL) AND (issued_by_run_id IS NULL OR kind IN (1, 2, 3, 4, 5, 6, 9, 11))) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_operator_commands',
-            CONSTRAINT = 'horsies_operator_commands_issuer',
-            MESSAGE = 'new row for relation "horsies_operator_commands" violates check constraint "horsies_operator_commands_issuer"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
+            CONSTRAINT = 'perennial_operator_commands_issuer',
+            MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_issuer"';
     END IF;
     IF NOT (octet_length(operator_reason) BETWEEN 1 AND 1024) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_operator_commands',
-            CONSTRAINT = 'horsies_operator_commands_reason_length',
-            MESSAGE = 'new row for relation "horsies_operator_commands" violates check constraint "horsies_operator_commands_reason_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
+            CONSTRAINT = 'perennial_operator_commands_reason_length',
+            MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_reason_length"';
     END IF;
     IF NOT ((kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_number IS NOT NULL) AND (kind IN (7, 8) OR kind BETWEEN 13 AND 20) = (subject_id IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_operator_commands',
-            CONSTRAINT = 'horsies_operator_commands_subject_by_kind',
-            MESSAGE = 'new row for relation "horsies_operator_commands" violates check constraint "horsies_operator_commands_subject_by_kind"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_operator_commands',
+            CONSTRAINT = 'perennial_operator_commands_subject_by_kind',
+            MESSAGE = 'new row for relation "perennial_operator_commands" violates check constraint "perennial_operator_commands_subject_by_kind"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_operator_commands_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_operator_commands_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_operator_commands
-    DROP CONSTRAINT horsies_operator_commands_answer_by_kind,
-    DROP CONSTRAINT horsies_operator_commands_detail_length,
-    DROP CONSTRAINT horsies_operator_commands_issuer,
-    DROP CONSTRAINT horsies_operator_commands_reason_length,
-    DROP CONSTRAINT horsies_operator_commands_subject_by_kind,
-    ADD CONSTRAINT horsies_operator_commands_row_rules CHECK (horsies_operator_commands_row_rules(subject_id, issued_by_run_id, subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason));
-COMMENT ON CONSTRAINT horsies_operator_commands_row_rules ON horsies_operator_commands IS
+ALTER TABLE perennial_operator_commands
+    DROP CONSTRAINT perennial_operator_commands_answer_by_kind,
+    DROP CONSTRAINT perennial_operator_commands_detail_length,
+    DROP CONSTRAINT perennial_operator_commands_issuer,
+    DROP CONSTRAINT perennial_operator_commands_reason_length,
+    DROP CONSTRAINT perennial_operator_commands_subject_by_kind,
+    ADD CONSTRAINT perennial_operator_commands_row_rules CHECK (perennial_operator_commands_row_rules(subject_id, issued_by_run_id, subject_number, issued_by_step_seq, kind, answer, answer_detail, operator_reason));
+COMMENT ON CONSTRAINT perennial_operator_commands_row_rules ON perennial_operator_commands IS
     'the 5 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_child_process_incidents: 4 rules
-CREATE FUNCTION horsies_child_process_incidents_row_rules(
+-- perennial_child_process_incidents: 4 rules
+CREATE FUNCTION perennial_child_process_incidents_row_rules(
     "exit_value" integer,
     "execution_mode" smallint,
     "exit_kind" smallint,
@@ -3343,40 +3343,40 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (exit_kind IN (1, 2, 3, 4) AND (exit_kind = 4) = (exit_value IS NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_child_process_incidents',
-            CONSTRAINT = 'horsies_child_process_incidents_exit_shape',
-            MESSAGE = 'new row for relation "horsies_child_process_incidents" violates check constraint "horsies_child_process_incidents_exit_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_child_process_incidents',
+            CONSTRAINT = 'perennial_child_process_incidents_exit_shape',
+            MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_exit_shape"';
     END IF;
     IF NOT (execution_mode IN (2, 3)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_child_process_incidents',
-            CONSTRAINT = 'horsies_child_process_incidents_mode_shared',
-            MESSAGE = 'new row for relation "horsies_child_process_incidents" violates check constraint "horsies_child_process_incidents_mode_shared"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_child_process_incidents',
+            CONSTRAINT = 'perennial_child_process_incidents_mode_shared',
+            MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_mode_shared"';
     END IF;
     IF NOT (suspect_count BETWEEN 2 AND 1000) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_child_process_incidents',
-            CONSTRAINT = 'horsies_child_process_incidents_suspect_bounds',
-            MESSAGE = 'new row for relation "horsies_child_process_incidents" violates check constraint "horsies_child_process_incidents_suspect_bounds"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_child_process_incidents',
+            CONSTRAINT = 'perennial_child_process_incidents_suspect_bounds',
+            MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_suspect_bounds"';
     END IF;
     IF NOT (octet_length(suspects) BETWEEN 1 AND 65536) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_child_process_incidents',
-            CONSTRAINT = 'horsies_child_process_incidents_suspects_length',
-            MESSAGE = 'new row for relation "horsies_child_process_incidents" violates check constraint "horsies_child_process_incidents_suspects_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_child_process_incidents',
+            CONSTRAINT = 'perennial_child_process_incidents_suspects_length',
+            MESSAGE = 'new row for relation "perennial_child_process_incidents" violates check constraint "perennial_child_process_incidents_suspects_length"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_child_process_incidents_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_child_process_incidents_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_child_process_incidents
-    DROP CONSTRAINT horsies_child_process_incidents_exit_shape,
-    DROP CONSTRAINT horsies_child_process_incidents_mode_shared,
-    DROP CONSTRAINT horsies_child_process_incidents_suspect_bounds,
-    DROP CONSTRAINT horsies_child_process_incidents_suspects_length,
-    ADD CONSTRAINT horsies_child_process_incidents_row_rules CHECK (horsies_child_process_incidents_row_rules(exit_value, execution_mode, exit_kind, suspect_count, suspects));
-COMMENT ON CONSTRAINT horsies_child_process_incidents_row_rules ON horsies_child_process_incidents IS
+ALTER TABLE perennial_child_process_incidents
+    DROP CONSTRAINT perennial_child_process_incidents_exit_shape,
+    DROP CONSTRAINT perennial_child_process_incidents_mode_shared,
+    DROP CONSTRAINT perennial_child_process_incidents_suspect_bounds,
+    DROP CONSTRAINT perennial_child_process_incidents_suspects_length,
+    ADD CONSTRAINT perennial_child_process_incidents_row_rules CHECK (perennial_child_process_incidents_row_rules(exit_value, execution_mode, exit_kind, suspect_count, suspects));
+COMMENT ON CONSTRAINT perennial_child_process_incidents_row_rules ON perennial_child_process_incidents IS
     'the 4 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_worker_states: 9 rules
-CREATE FUNCTION horsies_worker_states_row_rules(
+-- perennial_worker_states: 9 rules
+CREATE FUNCTION perennial_worker_states_row_rules(
     "memory_bytes" bigint,
     "children_memory_bytes" bigint,
     "cpu_millicores" integer,
@@ -3422,70 +3422,70 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (array_ndims(app_databases_without_listen) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen) <= 64 AND array_position(app_databases_without_listen, NULL) IS NULL AND array_ndims(app_databases_without_listen_since) IS NOT DISTINCT FROM (CASE WHEN cardinality(app_databases_without_listen_since) = 0 THEN NULL ELSE 1 END) AND cardinality(app_databases_without_listen_since) = cardinality(app_databases_without_listen) AND array_position(app_databases_without_listen_since, NULL) IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_app_databases_list',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_app_databases_list"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_app_databases_list',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_app_databases_list"';
     END IF;
     IF NOT (array_ndims(child_drain_started_at) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_started_at) = 0 THEN NULL ELSE 1 END) AND array_ndims(child_drain_deadline) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_drain_deadline) = 0 THEN NULL ELSE 1 END) AND cardinality(child_drain_started_at) = cardinality(array_positions(child_states, 2::smallint)) AND cardinality(child_drain_deadline) = cardinality(child_drain_started_at) AND array_position(child_drain_started_at, NULL) IS NULL AND array_position(child_drain_deadline, NULL) IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_child_drain_clocks',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_child_drain_clocks"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_child_drain_clocks',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_child_drain_clocks"';
     END IF;
     IF NOT (array_ndims(child_pids) IS NOT DISTINCT FROM (CASE WHEN cardinality(child_pids) = 0 THEN NULL ELSE 1 END) AND cardinality(child_pids) <= 64 AND cardinality(child_pids) <= child_process_count AND cardinality(child_modes) = cardinality(child_pids) AND cardinality(child_states) = cardinality(child_pids) AND cardinality(child_occupants) = cardinality(child_pids) AND cardinality(child_stuck) = cardinality(child_pids) AND array_position(child_pids, NULL) IS NULL AND array_position(child_modes, NULL) IS NULL AND array_position(child_states, NULL) IS NULL AND array_position(child_occupants, NULL) IS NULL AND array_position(child_stuck, NULL) IS NULL AND child_modes <@ ARRAY[1, 2, 3]::smallint[] AND child_states <@ ARRAY[1, 2, 3, 4]::smallint[] AND 0 <= ALL (child_occupants) AND 1000 >= ALL (child_occupants) AND 0 <= ALL (child_stuck)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_child_list',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_child_list"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_child_list',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_child_list"';
     END IF;
     IF NOT (attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0 AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0 AND child_process_count >= 0 AND tasks_without_body_count >= 0 AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0) AND (cpu_millicores IS NULL OR cpu_millicores >= 0) AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_counts',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_counts"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_counts',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_counts"';
     END IF;
     IF NOT (handler_child_state BETWEEN 1 AND 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_handler_child_known',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_handler_child_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_handler_child_known',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_handler_child_known"';
     END IF;
     IF NOT (octet_length(hostname) BETWEEN 1 AND 255 AND (profile_name IS NULL OR octet_length(profile_name) BETWEEN 1 AND 255)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_names',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_names"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_names',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_names"';
     END IF;
     IF NOT (array_ndims(queue_ids) IS NOT DISTINCT FROM (CASE WHEN cardinality(queue_ids) = 0 THEN NULL ELSE 1 END) AND cardinality(queue_ids) <= 100 AND array_position(queue_ids, NULL) IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_queues_list',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_queues_list"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_queues_list',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_queues_list"';
     END IF;
     IF NOT (array_ndims(tasks_without_body) IS NOT DISTINCT FROM (CASE WHEN cardinality(tasks_without_body) = 0 THEN NULL ELSE 1 END) AND cardinality(tasks_without_body) <= 64 AND cardinality(tasks_without_body) <= tasks_without_body_count AND array_position(tasks_without_body, NULL) IS NULL) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_tasks_without_body_list',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_tasks_without_body_list"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_tasks_without_body_list',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_tasks_without_body_list"';
     END IF;
     IF NOT (telemetry_state BETWEEN 1 AND 4) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_worker_states',
-            CONSTRAINT = 'horsies_worker_states_telemetry_known',
-            MESSAGE = 'new row for relation "horsies_worker_states" violates check constraint "horsies_worker_states_telemetry_known"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_worker_states',
+            CONSTRAINT = 'perennial_worker_states_telemetry_known',
+            MESSAGE = 'new row for relation "perennial_worker_states" violates check constraint "perennial_worker_states_telemetry_known"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_worker_states_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_worker_states_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_worker_states
-    DROP CONSTRAINT horsies_worker_states_app_databases_list,
-    DROP CONSTRAINT horsies_worker_states_child_drain_clocks,
-    DROP CONSTRAINT horsies_worker_states_child_list,
-    DROP CONSTRAINT horsies_worker_states_counts,
-    DROP CONSTRAINT horsies_worker_states_handler_child_known,
-    DROP CONSTRAINT horsies_worker_states_names,
-    DROP CONSTRAINT horsies_worker_states_queues_list,
-    DROP CONSTRAINT horsies_worker_states_tasks_without_body_list,
-    DROP CONSTRAINT horsies_worker_states_telemetry_known,
-    ADD CONSTRAINT horsies_worker_states_row_rules CHECK (horsies_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen, app_databases_without_listen_since));
-COMMENT ON CONSTRAINT horsies_worker_states_row_rules ON horsies_worker_states IS
+ALTER TABLE perennial_worker_states
+    DROP CONSTRAINT perennial_worker_states_app_databases_list,
+    DROP CONSTRAINT perennial_worker_states_child_drain_clocks,
+    DROP CONSTRAINT perennial_worker_states_child_list,
+    DROP CONSTRAINT perennial_worker_states_counts,
+    DROP CONSTRAINT perennial_worker_states_handler_child_known,
+    DROP CONSTRAINT perennial_worker_states_names,
+    DROP CONSTRAINT perennial_worker_states_queues_list,
+    DROP CONSTRAINT perennial_worker_states_tasks_without_body_list,
+    DROP CONSTRAINT perennial_worker_states_telemetry_known,
+    ADD CONSTRAINT perennial_worker_states_row_rules CHECK (perennial_worker_states_row_rules(memory_bytes, children_memory_bytes, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, seats_isolated, seats_shared_async, seats_shared_thread, seats_down, child_process_count, tasks_without_body_count, telemetry_state, handler_child_state, queue_ids, child_pids, child_modes, child_states, child_occupants, child_stuck, child_drain_started_at, child_drain_deadline, tasks_without_body, hostname, profile_name, app_databases_without_listen, app_databases_without_listen_since));
+COMMENT ON CONSTRAINT perennial_worker_states_row_rules ON perennial_worker_states IS
     'the 9 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_schedule_state: 5 rules
-CREATE FUNCTION horsies_schedule_state_row_rules(
+-- perennial_schedule_state: 5 rules
+CREATE FUNCTION perennial_schedule_state_row_rules(
     "last_fire_at" timestamptz,
     "paused_at" timestamptz,
     "last_fire_subject_id" uuid,
@@ -3507,46 +3507,46 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (octet_length(config_hash) = 32) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_state',
-            CONSTRAINT = 'horsies_schedule_state_config_hash_length',
-            MESSAGE = 'new row for relation "horsies_schedule_state" violates check constraint "horsies_schedule_state_config_hash_length"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
+            CONSTRAINT = 'perennial_schedule_state_config_hash_length',
+            MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_config_hash_length"';
     END IF;
     IF NOT (fire_count >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_state',
-            CONSTRAINT = 'horsies_schedule_state_fire_count_nonnegative',
-            MESSAGE = 'new row for relation "horsies_schedule_state" violates check constraint "horsies_schedule_state_fire_count_nonnegative"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
+            CONSTRAINT = 'perennial_schedule_state_fire_count_nonnegative',
+            MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_fire_count_nonnegative"';
     END IF;
     IF NOT ((last_fire_at IS NULL) = (last_fire_subject_id IS NULL) AND (last_fire_at IS NULL) = (fire_count = 0)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_state',
-            CONSTRAINT = 'horsies_schedule_state_last_fire_fields',
-            MESSAGE = 'new row for relation "horsies_schedule_state" violates check constraint "horsies_schedule_state_last_fire_fields"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
+            CONSTRAINT = 'perennial_schedule_state_last_fire_fields',
+            MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_last_fire_fields"';
     END IF;
     IF NOT (firing_state IN (1, 2) AND (firing_state = 2) = (paused_at IS NOT NULL) AND (firing_state = 2) = (pause_command_id IS NOT NULL)) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_state',
-            CONSTRAINT = 'horsies_schedule_state_pause_by_state',
-            MESSAGE = 'new row for relation "horsies_schedule_state" violates check constraint "horsies_schedule_state_pause_by_state"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
+            CONSTRAINT = 'perennial_schedule_state_pause_by_state',
+            MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_pause_by_state"';
     END IF;
     IF NOT (skipped_since_fire >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_state',
-            CONSTRAINT = 'horsies_schedule_state_skipped_nonnegative',
-            MESSAGE = 'new row for relation "horsies_schedule_state" violates check constraint "horsies_schedule_state_skipped_nonnegative"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_state',
+            CONSTRAINT = 'perennial_schedule_state_skipped_nonnegative',
+            MESSAGE = 'new row for relation "perennial_schedule_state" violates check constraint "perennial_schedule_state_skipped_nonnegative"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_schedule_state_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_schedule_state_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_schedule_state
-    DROP CONSTRAINT horsies_schedule_state_config_hash_length,
-    DROP CONSTRAINT horsies_schedule_state_fire_count_nonnegative,
-    DROP CONSTRAINT horsies_schedule_state_last_fire_fields,
-    DROP CONSTRAINT horsies_schedule_state_pause_by_state,
-    DROP CONSTRAINT horsies_schedule_state_skipped_nonnegative,
-    ADD CONSTRAINT horsies_schedule_state_row_rules CHECK (horsies_schedule_state_row_rules(last_fire_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash));
-COMMENT ON CONSTRAINT horsies_schedule_state_row_rules ON horsies_schedule_state IS
+ALTER TABLE perennial_schedule_state
+    DROP CONSTRAINT perennial_schedule_state_config_hash_length,
+    DROP CONSTRAINT perennial_schedule_state_fire_count_nonnegative,
+    DROP CONSTRAINT perennial_schedule_state_last_fire_fields,
+    DROP CONSTRAINT perennial_schedule_state_pause_by_state,
+    DROP CONSTRAINT perennial_schedule_state_skipped_nonnegative,
+    ADD CONSTRAINT perennial_schedule_state_row_rules CHECK (perennial_schedule_state_row_rules(last_fire_at, paused_at, last_fire_subject_id, pause_command_id, fire_count, skipped_since_fire, firing_state, config_hash));
+COMMENT ON CONSTRAINT perennial_schedule_state_row_rules ON perennial_schedule_state IS
     'the 5 rules of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';
 
--- horsies_schedule_fire_refusals: 1 rule
-CREATE FUNCTION horsies_schedule_fire_refusals_row_rules(
+-- perennial_schedule_fire_refusals: 1 rule
+CREATE FUNCTION perennial_schedule_fire_refusals_row_rules(
     "skipped_before" integer,
     "refusal_cause" smallint
 ) RETURNS boolean
@@ -3558,16 +3558,16 @@ BEGIN
         RETURN true;
     END IF;
     IF NOT (refusal_cause BETWEEN 1 AND 8 AND skipped_before >= 0) THEN
-        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'horsies', TABLE = 'horsies_schedule_fire_refusals',
-            CONSTRAINT = 'horsies_schedule_fire_refusals_shape',
-            MESSAGE = 'new row for relation "horsies_schedule_fire_refusals" violates check constraint "horsies_schedule_fire_refusals_shape"';
+        RAISE EXCEPTION USING ERRCODE = 'check_violation', SCHEMA = 'perennial', TABLE = 'perennial_schedule_fire_refusals',
+            CONSTRAINT = 'perennial_schedule_fire_refusals_shape',
+            MESSAGE = 'new row for relation "perennial_schedule_fire_refusals" violates check constraint "perennial_schedule_fire_refusals_shape"';
     END IF;
     RAISE EXCEPTION USING ERRCODE = 'internal_error',
-        MESSAGE = 'horsies_schedule_fire_refusals_row_rules refused a row that breaks no rule of its list';
+        MESSAGE = 'perennial_schedule_fire_refusals_row_rules refused a row that breaks no rule of its list';
 END
 $rules$;
-ALTER TABLE horsies_schedule_fire_refusals
-    DROP CONSTRAINT horsies_schedule_fire_refusals_shape,
-    ADD CONSTRAINT horsies_schedule_fire_refusals_row_rules CHECK (horsies_schedule_fire_refusals_row_rules(skipped_before, refusal_cause));
-COMMENT ON CONSTRAINT horsies_schedule_fire_refusals_row_rules ON horsies_schedule_fire_refusals IS
+ALTER TABLE perennial_schedule_fire_refusals
+    DROP CONSTRAINT perennial_schedule_fire_refusals_shape,
+    ADD CONSTRAINT perennial_schedule_fire_refusals_row_rules CHECK (perennial_schedule_fire_refusals_row_rules(skipped_before, refusal_cause));
+COMMENT ON CONSTRAINT perennial_schedule_fire_refusals_row_rules ON perennial_schedule_fire_refusals IS
     'the 1 rule of this table, in the function of the same name; a broken rule is refused under the name of its own constraint';

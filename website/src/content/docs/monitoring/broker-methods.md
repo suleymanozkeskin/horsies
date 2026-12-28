@@ -8,9 +8,9 @@ tags: [monitoring, queues, run limits, feed, operator commands]
 
 # Queues, Run Limits and the Event Feed
 
-Three parts of the app serve operators and monitors: `app.queues`, `app.limits` and `app.feed`. The program of [Health Reads](/horsies/monitoring/health-reads/) (`tasks.py` and `app.py`) declares the queue `reports` and the run limit `exports` that this page uses.
+Three parts of the app serve operators and monitors: `app.queues`, `app.limits` and `app.feed`. The program of [Health Reads](/perennial/monitoring/health-reads/) (`tasks.py` and `app.py`) declares the queue `reports` and the run limit `exports` that this page uses.
 
-A command takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A command takes a `reason` of 1 to 1,024 bytes. An empty or a longer reason is refused with `TEXT_SIZE_OUT_OF_RANGE`, and a reason with the character U+0000 with `TEXT_HAS_NUL`. A command whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. For example, a second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 ## Queues
 
@@ -44,7 +44,7 @@ A run limit bounds the open runs that name it. `when_full` is `WhenFull.WAIT` (a
 | `app.limits.set_max_open(name, max_open=..., reason=...)` | Sets the live bound, 1 to 10,000. `initial_max_open` only seeds the bound at the first registration. | `MaxOpenChanged`, `NotApplied`, `MaybeApplied` |
 | `app.limits.list_runs(name, role=None, key=None, page_size=..., after=None)` | Lists the runs under the limit. `role` is `LimitPlace.HOLDS_PLACE` or `LimitPlace.WAITS_FOR_PLACE`. `key` selects one key of a per-key limit, or a creating run, or `CreatedByNoRun.NO_RUN`. | `Found(Page)`, `NotRead` |
 
-After `set_max_open`, the live bound differs from the declared one. `horsies check --live` reports the finding `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`. A deploy that changes the declaration does not move the live bound.
+After `set_max_open`, the live bound differs from the declared one. `perennial check --live` reports the finding `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`. A deploy that changes the declaration does not move the live bound.
 
 ## Commands from a Script
 
@@ -55,10 +55,10 @@ After `set_max_open`, the live bound differs from the declared one. `horsies che
 import asyncio
 import os
 
-from horsies import (
+from perennial import (
     Applied,
     AlreadyInTargetState,
-    AsyncHorsies,
+    AsyncPerennial,
     Database,
     Err,
     Found,
@@ -71,11 +71,11 @@ from app import DEFINITIONS
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.queues.pause("reports", reason="the report database is in maintenance"):
@@ -132,7 +132,7 @@ The worker that got the drain request stops after its running work ends, and pri
 
 ## The Event Feed
 
-The feed is the ordered list of events of the cluster: runs sent and ended, attempts superseded, workflow wake-ups, signals, quarantines, commands, child process incidents and refused schedule fires. See [Lifecycle Events](/horsies/observability/events/) for the events.
+The feed is the ordered list of events of the cluster: runs sent and ended, attempts superseded, workflow wake-ups, signals, quarantines, commands, child process incidents and refused schedule fires. See [Lifecycle Events](/perennial/observability/events/) for the events.
 
 A reader is a name that the feed keeps a place for.
 
@@ -155,8 +155,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     FeedEmpty,
@@ -178,11 +178,11 @@ READER = "docs-reader"
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.feed.register(READER, start=FeedStart.NOW, max_lag=timedelta(hours=1)):

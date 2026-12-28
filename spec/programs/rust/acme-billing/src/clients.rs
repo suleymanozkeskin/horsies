@@ -1,4 +1,4 @@
-//! Outside services of acme-billing. Declared, not built here. No horsies name.
+//! Outside services of acme-billing. Declared, not built here. No Perennial name.
 
 // The bodies are the outside services, which this program does not build.
 #![allow(unused_variables)]

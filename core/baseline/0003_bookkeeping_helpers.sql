@@ -1,4 +1,4 @@
--- horsies 0.9.0 baseline bookkeeping helper functions that reference tables created in 0001_schema.sql.
+-- Perennial 0.9.0 baseline bookkeeping helper functions that reference tables created in 0001_schema.sql.
 --
 -- Installed after 0001_schema.sql and 0002_row_rules.sql as part of the baseline, migration version 1.
 
@@ -6,17 +6,17 @@
 -- Post-commit owed notices (UNLOGGED outbox and overflow created in 0001_schema.sql)
 ------------------------------------------------------------------------------------------------------------------------
 
--- horsies_owe_notice(p_channel, p_payload): records one owed notice in horsies_notice_outbox inside
+-- perennial_owe_notice(p_channel, p_payload): records one owed notice in perennial_notice_outbox inside
 -- the writing transaction without calling pg_notify.
 --
 -- Refuses (22023) a NULL/empty channel, channel >= 64 bytes, NULL/empty payload (empty payload is
 -- reserved for gap notices), or payload >= 8000 bytes. When the outbox span reaches 65536 (checked
--- every 1024 ids, and at each id while horsies_notice_overflow holds a row), the notice is not
--- stored: the channel needs a row in horsies_notice_overflow, for which a drain sends a gap notice.
+-- every 1024 ids, and at each id while perennial_notice_overflow holds a row), the notice is not
+-- stored: the channel needs a row in perennial_notice_overflow, for which a drain sends a gap notice.
 -- The transaction holds the row that is there (FOR KEY SHARE) until it ends, so that no drain takes
 -- the row before the write commits; with no row that it can hold, it inserts its own. One committed
 -- row for each channel is enough for any number of writes with no drain, so the table stays small.
-CREATE FUNCTION horsies_owe_notice(p_channel text, p_payload text) RETURNS void
+CREATE FUNCTION perennial_owe_notice(p_channel text, p_payload text) RETURNS void
     LANGUAGE plpgsql VOLATILE
     AS $$
 DECLARE
@@ -29,31 +29,31 @@ DECLARE
     v_row_held boolean;
 BEGIN
     IF p_channel IS NULL OR p_channel = '' THEN
-        RAISE EXCEPTION 'horsies_owe_notice needs a channel name'
+        RAISE EXCEPTION 'perennial_owe_notice needs a channel name'
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF octet_length(p_channel) >= c_channel_limit_bytes THEN
-        RAISE EXCEPTION 'horsies_owe_notice: the channel name % is % bytes; pg_notify takes fewer than %',
+        RAISE EXCEPTION 'perennial_owe_notice: the channel name % is % bytes; pg_notify takes fewer than %',
             p_channel, octet_length(p_channel), c_channel_limit_bytes
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF p_payload IS NULL OR p_payload = '' THEN
-        RAISE EXCEPTION 'horsies_owe_notice needs a payload on channel %: the empty payload is the gap notice',
+        RAISE EXCEPTION 'perennial_owe_notice needs a payload on channel %: the empty payload is the gap notice',
             p_channel
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF octet_length(p_payload) >= c_payload_limit_bytes THEN
-        RAISE EXCEPTION 'horsies_owe_notice: the payload on channel % is % bytes; pg_notify takes fewer than %',
+        RAISE EXCEPTION 'perennial_owe_notice: the payload on channel % is % bytes; pg_notify takes fewer than %',
             p_channel, octet_length(p_payload), c_payload_limit_bytes
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
 
-    v_id := nextval('horsies.horsies_notice_outbox_id');
-    IF v_id % c_stride = 0 OR EXISTS (SELECT 1 FROM horsies.horsies_notice_overflow) THEN
-        SELECT o.id INTO v_oldest FROM horsies.horsies_notice_outbox AS o ORDER BY o.id LIMIT 1;
+    v_id := nextval('perennial.perennial_notice_outbox_id');
+    IF v_id % c_stride = 0 OR EXISTS (SELECT 1 FROM perennial.perennial_notice_overflow) THEN
+        SELECT o.id INTO v_oldest FROM perennial.perennial_notice_outbox AS o ORDER BY o.id LIMIT 1;
         IF v_id - v_oldest >= c_bound THEN
             BEGIN
-                PERFORM 1 FROM horsies.horsies_notice_overflow AS f
+                PERFORM 1 FROM perennial.perennial_notice_overflow AS f
                 WHERE f.channel = p_channel
                 LIMIT 1
                 FOR KEY SHARE SKIP LOCKED;
@@ -63,16 +63,16 @@ BEGIN
                 v_row_held := false;
             END;
             IF NOT v_row_held THEN
-                INSERT INTO horsies.horsies_notice_overflow (channel) VALUES (p_channel);
+                INSERT INTO perennial.perennial_notice_overflow (channel) VALUES (p_channel);
             END IF;
             RETURN;
         END IF;
     END IF;
-    INSERT INTO horsies.horsies_notice_outbox (id, channel, payload) VALUES (v_id, p_channel, p_payload);
+    INSERT INTO perennial.perennial_notice_outbox (id, channel, payload) VALUES (v_id, p_channel, p_payload);
 END
 $$;
 
--- horsies_send_owed_notices(p_limit): drains up to p_limit committed outbox rows and up to p_limit
+-- perennial_send_owed_notices(p_limit): drains up to p_limit committed outbox rows and up to p_limit
 -- overflow rows using FOR UPDATE SKIP LOCKED, sending pg_notify for each and committing with
 -- synchronous_commit = off so the server notify lock never waits on WAL flush or standbys. A write
 -- that is still open can hold an overflow row, which then stays: the drain sends the gap notice of
@@ -81,10 +81,10 @@ $$;
 --
 -- Refuses (22023) a NULL or non-positive limit, and refuses (55000) a transaction that already
 -- holds a transaction id.
-CREATE FUNCTION horsies_send_owed_notices(p_limit integer)
+CREATE FUNCTION perennial_send_owed_notices(p_limit integer)
     RETURNS TABLE(notices_sent integer, gap_rows_taken integer)
     LANGUAGE plpgsql VOLATILE
-    SET search_path = horsies, pg_temp
+    SET search_path = perennial, pg_temp
     AS $$
 DECLARE
     v_notice record;
@@ -93,11 +93,11 @@ DECLARE
     v_gap_rows integer := 0;
 BEGIN
     IF p_limit IS NULL OR p_limit < 1 THEN
-        RAISE EXCEPTION 'horsies_send_owed_notices needs a row limit of 1 or more, got %', p_limit
+        RAISE EXCEPTION 'perennial_send_owed_notices needs a row limit of 1 or more, got %', p_limit
             USING ERRCODE = 'invalid_parameter_value';
     END IF;
     IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
-        RAISE EXCEPTION 'horsies_send_owed_notices runs in a transaction of its own; this one has the id %',
+        RAISE EXCEPTION 'perennial_send_owed_notices runs in a transaction of its own; this one has the id %',
             pg_current_xact_id_if_assigned()
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
@@ -105,9 +105,9 @@ BEGIN
 
     FOR v_notice IN
         WITH taken AS (
-            DELETE FROM horsies_notice_outbox AS o
+            DELETE FROM perennial_notice_outbox AS o
             WHERE o.id = ANY (ARRAY(
-                SELECT h.id FROM horsies_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED
+                SELECT h.id FROM perennial_notice_outbox AS h ORDER BY h.id LIMIT p_limit FOR UPDATE SKIP LOCKED
             ))
             RETURNING o.id, o.channel, o.payload
         )
@@ -119,16 +119,16 @@ BEGIN
 
     FOR v_gap IN
         WITH taken AS (
-            DELETE FROM horsies_notice_overflow AS f
+            DELETE FROM perennial_notice_overflow AS f
             WHERE f.ctid = ANY (ARRAY(
-                SELECT g.ctid FROM horsies_notice_overflow AS g LIMIT p_limit FOR UPDATE SKIP LOCKED
+                SELECT g.ctid FROM perennial_notice_overflow AS g LIMIT p_limit FOR UPDATE SKIP LOCKED
             ))
             RETURNING f.channel
         ),
         overflowed AS (
             SELECT t.channel, 1 AS taken_rows FROM taken AS t
             UNION ALL
-            SELECT r.channel, 0 FROM horsies_notice_overflow AS r
+            SELECT r.channel, 0 FROM perennial_notice_overflow AS r
         )
         SELECT o.channel, sum(o.taken_rows)::integer AS row_count
         FROM overflowed AS o

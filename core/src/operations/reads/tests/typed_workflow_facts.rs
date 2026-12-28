@@ -150,7 +150,7 @@ async fn parent_with_end_join_failed_child() -> (GraphTestHarness, Uuid, Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let child_id: Uuid = client
         .query_one(
-            "SELECT child_workflow_run_id FROM horsies.horsies_workflow_run_steps \
+            "SELECT child_workflow_run_id FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&parent_id],
         )
@@ -169,7 +169,7 @@ async fn store_codec_encoded_end_join(
     let client = crate::test_support::connect(db_url).await;
     let child_raw: Vec<u8> = client
         .query_one(
-            "SELECT result_or_error FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT result_or_error FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&child_id],
         )
         .await
@@ -178,14 +178,14 @@ async fn store_codec_encoded_end_join(
     let encoded_child = encode_end_join_envelope_with_codec(&child_raw, codec, parent_id);
     client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET result_or_error = $2 WHERE id = $1",
+            "UPDATE perennial.perennial_workflow_runs SET result_or_error = $2 WHERE id = $1",
             &[&child_id, &encoded_child],
         )
         .await
         .expect("store codec-encoded child end-join detail");
     let step_raw: Vec<u8> = client
         .query_one(
-            "SELECT envelope FROM horsies.horsies_workflow_run_step_outcomes \
+            "SELECT envelope FROM perennial.perennial_workflow_run_step_outcomes \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&parent_id],
         )
@@ -195,7 +195,7 @@ async fn store_codec_encoded_end_join(
     let encoded_step = encode_end_join_envelope_with_codec(&step_raw, codec, parent_id);
     client
         .execute(
-            "UPDATE horsies.horsies_workflow_run_step_outcomes SET envelope = $2 \
+            "UPDATE perennial.perennial_workflow_run_step_outcomes SET envelope = $2 \
              WHERE workflow_run_id = $1 AND step_seq = 1",
             &[&parent_id, &encoded_step],
         )
@@ -458,7 +458,7 @@ async fn a_run_reads_back_the_text_of_its_idempotency_key() {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_workflow_runs SET key_digest = $2, key_text = $3 \
+            "UPDATE perennial.perennial_workflow_runs SET key_digest = $2, key_text = $3 \
              WHERE id = $1",
             &[&id, &Uuid::new_v4(), &stored],
         )

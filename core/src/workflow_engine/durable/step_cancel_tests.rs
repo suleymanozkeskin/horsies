@@ -315,7 +315,7 @@ async fn a_statement_that_runs_past_the_time_limit_of_its_wake_up_is_cancelled()
 async fn block_the_task_run_ends(fx: &DurableFixture) -> tokio_postgres::Client {
     let blocker = crate::test_support::connect(fx.db.url()).await;
     blocker
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE")
         .await
         .expect("lock the task run ends");
     blocker

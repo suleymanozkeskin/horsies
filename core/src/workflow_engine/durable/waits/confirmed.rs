@@ -45,7 +45,7 @@ use crate::workflow_engine::leaf_answer::LeafAnswer;
 
 static READ_CHANGE_ITEMS: TypedStatement = TypedStatement::new(
     "durable_waits_read_change_items",
-    "SELECT seq, kind, other_run_id FROM horsies.horsies_workflow_run_inbox \
+    "SELECT seq, kind, other_run_id FROM perennial.perennial_workflow_run_inbox \
      WHERE workflow_run_id = $1 AND kind IN (5, 6) ORDER BY seq",
     &[ParameterType::Uuid],
 );

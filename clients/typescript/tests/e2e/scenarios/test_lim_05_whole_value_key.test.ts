@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
@@ -26,7 +26,7 @@ const HEADQUARTERS: AccountIn = { account: "globex-hq", ref: "hq" };
 type Role = "HOLDS_PLACE" | "WAITS_FOR_PLACE";
 
 /** The ids of the runs that hold or wait for a place of the key `key`, in list order, as text. */
-async function runsAt(app: H.Horsies, role: Role, key: string): Promise<string[]> {
+async function runsAt(app: H.Perennial, role: Role, key: string): Promise<string[]> {
   const found = await app.limits.listRuns(LIMIT_NAME, { role, key, pageSize: invariants.PAGE_SIZE });
 
   // guarantee: R08p
@@ -49,7 +49,7 @@ async function begun(url: string): Promise<string[]> {
 
 /** The id of the task run that the node `work` of `graph` made, as text, once it made it. */
 async function nodeRun(
-  app: H.Horsies,
+  app: H.Perennial,
   graph: invariants.AnyWorkflowRunRef,
   definition: unknown,
   what: string,

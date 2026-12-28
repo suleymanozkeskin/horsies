@@ -10,14 +10,14 @@ import { describe, test } from "bun:test";
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Retention,
   defineTask,
   h,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+} from "../../perennial/src/index.ts";
+import { endedWithin, PERENNIAL_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { stateCodeText } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -66,7 +66,7 @@ const SENDER_DEFS = Definitions({
 function cancelWorkerScript(): string {
   return [
     `import { appendFileSync } from "node:fs";`,
-    `import { Definitions, Duration, Horsies, Retention, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `import { Definitions, Duration, Perennial, Retention, defineTask, h, implement, ok } from ${JSON.stringify(PERENNIAL_INDEX_URL)};`,
     `const waitCell = new Int32Array(new SharedArrayBuffer(4));`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const append = (file, line) => appendFileSync(file, line + "\\n");`,
@@ -96,8 +96,8 @@ function cancelWorkerScript(): string {
     `    }),`,
     `  ],`,
     `});`,
-    `const created = Horsies.create(definitions, {`,
-    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `const created = Perennial.create(definitions, {`,
+    `  database: { url: process.env.PERENNIAL_CLI_DB_URL ?? "" },`,
     `  worker: {`,
     `    name: "ts-cancel-per-mode-worker",`,
     `    isolated: { count: 1 },`,
@@ -136,9 +136,9 @@ async function until(holds: () => boolean, label: string, timeoutMs = WAIT_BOUND
 
 async function withCancelWorker(
   label: string,
-  body: (client: Horsies, directory: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
+  body: (client: Perennial, directory: string, worker: ReturnType<typeof spawnWorker>) => Promise<void>,
 ): Promise<void> {
-  const directory = mkdtempSync(path.join(tmpdir(), "horsies-ts-cancel-per-mode-"));
+  const directory = mkdtempSync(path.join(tmpdir(), "perennial-ts-cancel-per-mode-"));
 
   try {
     await withTempDatabase(label, async (databaseUrl) => {
@@ -147,7 +147,7 @@ async function withCancelWorker(
       writeFileSync(scriptPath, cancelWorkerScript(), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
-      const created = Horsies.create(SENDER_DEFS, { database: { url: databaseUrl } });
+      const created = Perennial.create(SENDER_DEFS, { database: { url: databaseUrl } });
 
       assert.equal(created.kind, "OK", JSON.stringify(created));
 

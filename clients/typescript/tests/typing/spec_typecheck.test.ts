@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TS_ROOT = path.resolve(HERE, "../..");
 const TSC_BIN = path.join(TS_ROOT, "tests/node_modules/.bin/tsc");
-const HORSIES_TSCONFIG = path.join(TS_ROOT, "horsies/tsconfig.json");
-const HORSIES_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
-const HORSIES_SETS = path.join(TS_ROOT, "horsies/src/sets.ts");
+const PERENNIAL_TSCONFIG = path.join(TS_ROOT, "perennial/tsconfig.json");
+const PERENNIAL_ENTRY = path.join(TS_ROOT, "perennial/src/index.ts");
+const PERENNIAL_SETS = path.join(TS_ROOT, "perennial/src/sets.ts");
 const NODE_TYPES_ROOT = path.join(TS_ROOT, "node_modules/@types");
 const SPEC_ROOT = path.resolve(TS_ROOT, "../../spec");
 const PG_DECLARATIONS = path.join(SPEC_ROOT, "typescript/pg.d.ts");
@@ -38,7 +38,7 @@ function collectTsFiles(dir: string): string[] {
 
 /** Runs tsc over the `.ts` files of `targetDirs` against the real client. Returns the exit code and the output. */
 function runTsc(label: string, targetDirs: readonly string[]): { readonly status: number | null; readonly output: string } {
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), `horsies-v10-tsc-${label}-`));
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), `perennial-v10-tsc-${label}-`));
 
   try {
     const tsconfigPath = path.join(tmpDir, "tsconfig.json");
@@ -50,7 +50,7 @@ function runTsc(label: string, targetDirs: readonly string[]): { readonly status
         module: "ESNext",
         moduleResolution: "bundler",
         allowImportingTsExtensions: true,
-        paths: { horsies: [HORSIES_ENTRY], "horsies/sets": [HORSIES_SETS], pg: [PG_DECLARATIONS] },
+        paths: { "perennial-engine": [PERENNIAL_ENTRY], "perennial-engine/sets": [PERENNIAL_SETS], pg: [PG_DECLARATIONS] },
         strict: true,
         noEmit: true,
         exactOptionalPropertyTypes: true,
@@ -84,7 +84,7 @@ function countExpectErrors(dir: string): number {
 
 /** The task and the three cases of the Maybe rule. `NEG v10-28`, `NEG v10-29` and the keyed control. */
 const MAYBE_RULE_SOURCE = `
-import { defineTask, Duration, h, implement, ok, Once, Queue, Retention, Retry, type TaskResult } from "horsies";
+import { defineTask, Duration, h, implement, ok, Once, Queue, Retention, Retry, type TaskResult } from "perennial-engine";
 
 const notify = defineTask({
   name: "notify",
@@ -142,7 +142,7 @@ export const retryNamesFailedOutcome = Retry.fixed({
 
 /** Runs tsc over one source file against the real client. */
 function runTscOnSource(label: string, source: string): { readonly status: number | null; readonly output: string } {
-  const dir = mkdtempSync(path.join(os.tmpdir(), `horsies-v10-src-${label}-`));
+  const dir = mkdtempSync(path.join(os.tmpdir(), `perennial-v10-src-${label}-`));
 
   try {
     writeFileSync(path.join(dir, "case.ts"), source, "utf8");
@@ -155,7 +155,7 @@ function runTscOnSource(label: string, source: string): { readonly status: numbe
 
 describe("v10 types of the real client", () => {
   it("typechecks the client project with exit 0", () => {
-    const res = spawnSync(TSC_BIN, ["--project", HORSIES_TSCONFIG], { cwd: TS_ROOT, encoding: "utf8", timeout: 120_000 });
+    const res = spawnSync(TSC_BIN, ["--project", PERENNIAL_TSCONFIG], { cwd: TS_ROOT, encoding: "utf8", timeout: 120_000 });
 
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
   });

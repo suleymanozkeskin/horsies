@@ -37,22 +37,22 @@ const LIMIT_RUNS_CURSOR_LIST_TAG: u8 = 30;
 
 static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_limit_runs",
-    "WITH lim AS (SELECT l.run_limit_id, l.scope FROM horsies.horsies_run_limits l WHERE l.name = $1), \
+    "WITH lim AS (SELECT l.run_limit_id, l.scope FROM perennial.perennial_run_limits l WHERE l.name = $1), \
           pos AS (SELECT next_position - 1 AS feed_position, \
                          (SELECT count(*) FROM lim) AS limits, \
                          (SELECT scope FROM lim) AS limit_scope \
-                  FROM horsies.horsies_feed_counter), \
+                  FROM perennial.perennial_feed_counter), \
           members AS ( \
             SELECT p.holder_id AS run_id, p.holder_kind AS kind, 1::smallint AS role, \
                    p.key_digest, p.place::bigint AS ord, p.taken_from \
-            FROM horsies.horsies_run_limit_places p \
+            FROM perennial.perennial_run_limit_places p \
             WHERE p.run_limit_id = (SELECT run_limit_id FROM lim) AND p.holder_id IS NOT NULL \
               AND ($2::uuid IS NULL OR p.key_digest = $2) \
               AND ($3::smallint IS NULL OR $3 = 1) \
             UNION ALL \
             SELECT w.subject_id, w.subject_kind, 2::smallint, w.key_digest, w.arrival_seq, \
                    NULL::timestamptz \
-            FROM horsies.horsies_run_limit_waiters w \
+            FROM perennial.perennial_run_limit_waiters w \
             WHERE w.run_limit_id = (SELECT run_limit_id FROM lim) \
               AND ($2::uuid IS NULL OR w.key_digest = $2) \
               AND ($3::smallint IS NULL OR $3 = 2) \
@@ -74,15 +74,15 @@ static LIST_LIMIT_RUNS: TypedStatement = TypedStatement::new(
                    w.quarantined_at AS q_at, w.quarantine_detail AS q_detail, \
                    d.key_digest AS key_digest, d.taken_from AS taken_from \
             FROM d \
-            LEFT JOIN horsies.horsies_task_runs t ON d.kind = 1 AND t.id = d.run_id \
-            LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-            LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-            LEFT JOIN horsies.horsies_task_run_ends e \
+            LEFT JOIN perennial.perennial_task_runs t ON d.kind = 1 AND t.id = d.run_id \
+            LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id \
+            LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+            LEFT JOIN perennial.perennial_task_run_ends e \
               ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
-            LEFT JOIN horsies.horsies_workflow_runs w ON d.kind = 2 AND w.id = d.run_id \
-            LEFT JOIN horsies.horsies_workflow_versions v \
+            LEFT JOIN perennial.perennial_workflow_runs w ON d.kind = 2 AND w.id = d.run_id \
+            LEFT JOIN perennial.perennial_workflow_versions v \
               ON v.workflow_version_id = w.workflow_version_id \
-            LEFT JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
+            LEFT JOIN perennial.perennial_workflows wf ON wf.workflow_id = v.workflow_id \
           ) \
      SELECT pos.feed_position, pos.limits, pos.limit_scope, page.* \
      FROM pos LEFT JOIN page ON true \
@@ -344,7 +344,7 @@ pub enum LimitRunsError {
 
 static READ_LIMIT_KEYING: TypedStatement = TypedStatement::new(
     "ops_read_limit_keying",
-    "SELECT scope, key_field FROM horsies.horsies_run_limits WHERE name = $1",
+    "SELECT scope, key_field FROM perennial.perennial_run_limits WHERE name = $1",
     &[ParameterType::Text],
 );
 

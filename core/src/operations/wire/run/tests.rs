@@ -102,7 +102,7 @@ async fn a_send_whose_build_meets_a_passing_fault_is_built_again_and_writes_one_
 
     let (answer, _) = answered(reply);
     assert_eq!(answer["item"]["kind"], "sent", "{answer}");
-    let runs: Vec<uuid::Uuid> = sql::query_scalar("SELECT id FROM horsies.horsies_task_runs")
+    let runs: Vec<uuid::Uuid> = sql::query_scalar("SELECT id FROM perennial.perennial_task_runs")
         .fetch_all(&fixture.pool)
         .await
         .expect("read the task runs");

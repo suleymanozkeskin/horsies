@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Instant } from "../../horsies/src/index.ts";
+import { Instant } from "../../perennial/src/index.ts";
 
 const EARLIER = Instant.fromEpochMicroseconds(1_798_142_376_433_020n);
 const LATER = Instant.fromEpochMicroseconds(1_798_142_376_433_021n);

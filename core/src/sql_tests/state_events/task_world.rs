@@ -301,7 +301,7 @@ impl TaskWorld {
 
     async fn start_task(&self, start: TaskStart) -> TaskSubject {
         // No open run is left, so the clock can go back to the server's.
-        self.execute("UPDATE horsies.horsies_test_clock SET offset_by = interval '0'")
+        self.execute("UPDATE perennial.perennial_test_clock SET offset_by = interval '0'")
             .await;
         let other = match start.other {
             OtherRun::NoLimit => None,

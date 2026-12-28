@@ -39,7 +39,7 @@ import {
   type StepEndHookInput,
   type TaskDefinition,
   type WorkflowRunId,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {

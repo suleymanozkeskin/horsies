@@ -43,7 +43,7 @@ pub(super) enum Deadline {
 }
 
 /// Where a run stands in the queue while no attempt of it runs. The numbers are
-/// the states of `horsies_attempt_queue`.
+/// the states of `perennial_attempt_queue`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Place {
     /// Waiting (1), and due.
@@ -470,7 +470,7 @@ fn late_release(state: TaskState) -> Row {
 }
 
 /// C16: an attempt that was asked to stop ends its run cancelled, whatever the
-/// body gives. C17: an end is final. `horsies_end_task_run_batch` answers an end
+/// body gives. C17: an end is final. `perennial_end_task_run_batch` answers an end
 /// that comes once more that it is applied.
 fn end(state: TaskState, body: EndOfBody) -> Row {
     match state.held() {
@@ -559,8 +559,8 @@ fn release_of(state: TaskState, release: Release) -> Row {
     }
 }
 
-/// `horsies_release_unreached_attempt`: no body ran, so the deadline before the
-/// first attempt applies again. `horsies_release_begun_attempt`: the body ran,
+/// `perennial_release_unreached_attempt`: no body ran, so the deadline before the
+/// first attempt applies again. `perennial_release_begun_attempt`: the body ran,
 /// so the deadline applies no more (C12), also when no child process takes the
 /// next claim of the same attempt.
 fn release_of_a_begun_attempt(state: TaskState, release: Release, deadline: Deadline) -> Row {
@@ -580,7 +580,7 @@ fn release_of_a_begun_attempt(state: TaskState, release: Release, deadline: Dead
     }
 }
 
-/// `horsies_renew_attempt_leases`: a claim that nobody took back is renewed, also
+/// `perennial_renew_attempt_leases`: a claim that nobody took back is renewed, also
 /// after the end of its lease. A running attempt needs no renewal.
 fn renew_lease(state: TaskState) -> Row {
     match state.held() {

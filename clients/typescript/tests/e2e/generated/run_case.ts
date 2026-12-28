@@ -2,7 +2,7 @@
 
 import "../../support/dev_addon_preload.ts";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 import { Client } from "pg";
 
 import { createTestDatabase } from "../../support/pg.ts";
@@ -19,7 +19,7 @@ import { clearLogs, palette } from "./palette.ts";
 import type { EngineFailure } from "./runs.ts";
 
 const DEFAULT_ADMIN_URL = "postgresql://postgres@127.0.0.1:55433/postgres";
-const DEFAULT_PREFIX = "horsies_gents_ts_";
+const DEFAULT_PREFIX = "perennial_gents_ts_";
 
 export interface CaseObserved {
   readonly kind: "observed";
@@ -37,13 +37,13 @@ export interface CaseNotObserved {
 export type CaseResult = CaseObserved | CaseNotObserved;
 
 function adminDatabaseUrl(): string {
-  const url = process.env["HORSIES_TEST_DATABASE_URL"];
+  const url = process.env["PERENNIAL_TEST_DATABASE_URL"];
 
   return url === undefined || url.length === 0 ? DEFAULT_ADMIN_URL : url;
 }
 
 function databasePrefix(): string {
-  const prefix = process.env["HORSIES_TEST_DATABASE_PREFIX"];
+  const prefix = process.env["PERENNIAL_TEST_DATABASE_PREFIX"];
 
   return prefix === undefined || prefix.length === 0 ? DEFAULT_PREFIX : prefix;
 }
@@ -147,7 +147,7 @@ async function closeOfCase(runtime: H.TestRuntime): Promise<void> {
   try {
     await runtime.close();
   } catch (error) {
-    if (!(error instanceof H.HorsiesDefect) || !error.cause.includes("armed a fault that never happened")) {
+    if (!(error instanceof H.PerennialDefect) || !error.cause.includes("armed a fault that never happened")) {
       throw error;
     }
   }

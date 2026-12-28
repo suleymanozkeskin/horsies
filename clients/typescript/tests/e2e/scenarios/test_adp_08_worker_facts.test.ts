@@ -3,14 +3,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import { DRAIN_LIMIT, NEIGHBOUR, PAST_TIMEOUT, QUICK, SHARED, SLOW, definitionsOf } from "./programs/worker_facts.ts";
 
 const SNAPSHOT_BOUND = H.Duration.seconds(75);
 
-async function workerFacts(app: H.Horsies): Promise<readonly H.WorkerFacts[]> {
+async function workerFacts(app: H.Perennial): Promise<readonly H.WorkerFacts[]> {
   const health = await app.ops.health();
 
   // Before the first worker installed the schema there is no worker to name.
@@ -23,11 +23,11 @@ async function workerFacts(app: H.Horsies): Promise<readonly H.WorkerFacts[]> {
   return health.value.workers.filter((worker): worker is H.WorkerFacts => worker.kind === "WORKER_FACTS");
 }
 
-async function factsUntil(app: H.Horsies, met: (facts: H.WorkerFacts) => boolean, what: string): Promise<H.WorkerFacts> {
+async function factsUntil(app: H.Perennial, met: (facts: H.WorkerFacts) => boolean, what: string): Promise<H.WorkerFacts> {
   return await harness.waitUntil(async () => (await workerFacts(app)).find(met), { bound: SNAPSHOT_BOUND, what });
 }
 
-async function untilTaskState(app: H.Horsies, run: H.TaskRunRef<{ seconds: number }, { seconds: number }, never>, code: string): Promise<void> {
+async function untilTaskState(app: H.Perennial, run: H.TaskRunRef<{ seconds: number }, { seconds: number }, never>, code: string): Promise<void> {
   await harness.waitUntil(
     async () => {
       const found = await app.state(run);
@@ -40,7 +40,7 @@ async function untilTaskState(app: H.Horsies, run: H.TaskRunRef<{ seconds: numbe
   );
 }
 
-async function sent<R>(app: H.Horsies, send: () => Promise<{ readonly kind: string; readonly run?: R }>): Promise<R> {
+async function sent<R>(app: H.Perennial, send: () => Promise<{ readonly kind: string; readonly run?: R }>): Promise<R> {
   const answer = await harness.whenRangeOpen(send);
 
   assert.ok(answer.kind === "SENT" && answer.run !== undefined, JSON.stringify(answer));
@@ -138,7 +138,7 @@ describe("the facts of a live worker", () => {
         const inUse = new TextDecoder()
           .decode(fleet.body)
           .split("\n")
-          .filter((line) => line.startsWith("horsies_fleet_seats_in_use{"))
+          .filter((line) => line.startsWith("perennial_fleet_seats_in_use{"))
           .sort();
 
         // The fleet gauge counts the seats from the occupants of the snapshots: one busy shared async seat.
@@ -146,9 +146,9 @@ describe("the facts of a live worker", () => {
         assert.deepEqual(
           inUse,
           [
-            'horsies_fleet_seats_in_use{execution="ISOLATED"} 0',
-            'horsies_fleet_seats_in_use{execution="SHARED_ASYNC"} 1',
-            'horsies_fleet_seats_in_use{execution="SHARED_THREAD"} 0',
+            'perennial_fleet_seats_in_use{execution="ISOLATED"} 0',
+            'perennial_fleet_seats_in_use{execution="SHARED_ASYNC"} 1',
+            'perennial_fleet_seats_in_use{execution="SHARED_THREAD"} 0',
           ],
           `fleet seats in use: ${JSON.stringify(inUse)}`,
         );

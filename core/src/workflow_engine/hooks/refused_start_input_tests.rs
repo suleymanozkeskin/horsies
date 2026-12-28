@@ -162,7 +162,7 @@ fn refused_nodes() -> GraphBlueprint {
 async fn the_hooks_of_refused_graph_nodes_receive_the_code_and_each_input_that_a_row_may_hold() {
     let mut h = harness().await;
     h.db.client()
-        .batch_execute("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
+        .batch_execute("UPDATE perennial.perennial_cluster_settings SET stored_value_limit = 1024")
         .await
         .expect("lower the stored value limit");
     h.register_builder("wf.plain", 1, |_| Ok(refused_nodes()));

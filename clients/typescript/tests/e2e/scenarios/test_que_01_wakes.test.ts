@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersG from "./helpers_g.ts";
@@ -76,19 +76,19 @@ class NotifyReader {
   }
 }
 
-/** The channel that a returned permit of the queue is told on (`horsies_owe_permit_notice`). */
+/** The channel that a returned permit of the queue is told on (`perennial_owe_permit_notice`). */
 async function permitChannel(url: string): Promise<string> {
   const client = new Client({ connectionString: url });
 
   await client.connect();
 
   try {
-    const rows = await client.query("SELECT queue_id FROM horsies.horsies_queues WHERE name = $1", [QUEUE.name]);
+    const rows = await client.query("SELECT queue_id FROM perennial.perennial_queues WHERE name = $1", [QUEUE.name]);
 
     assert.ok(rows.rows.length > 0, QUEUE.name);
     const queueId = Number((rows.rows[0] as { readonly queue_id: unknown }).queue_id);
 
-    return `horsies_permits_queue_${String(queueId)}`;
+    return `perennial_permits_queue_${String(queueId)}`;
   } finally {
     await client.end();
   }
@@ -101,8 +101,8 @@ async function routeChannel(url: string): Promise<string> {
 
   try {
     const rows = await client.query(
-      "SELECT cr.route_id FROM horsies.horsies_claim_routes cr "
-        + "JOIN horsies.horsies_queues q ON q.queue_id = cr.queue_id "
+      "SELECT cr.route_id FROM perennial.perennial_claim_routes cr "
+        + "JOIN perennial.perennial_queues q ON q.queue_id = cr.queue_id "
         + "WHERE q.name = $1 AND cr.kind = 1 AND cr.execution_mode = 1",
       [QUEUE.name],
     );
@@ -110,13 +110,13 @@ async function routeChannel(url: string): Promise<string> {
     assert.ok(rows.rows.length > 0, QUEUE.name);
     const routeId = Number((rows.rows[0] as { readonly route_id: unknown }).route_id);
 
-    return `horsies_route_${String(routeId)}`;
+    return `perennial_route_${String(routeId)}`;
   } finally {
     await client.end();
   }
 }
 
-async function waitTaskWaiting(app: H.Horsies, run: H.TaskRunRef<{ readonly key: string }, { readonly key: string }, never>): Promise<void> {
+async function waitTaskWaiting(app: H.Perennial, run: H.TaskRunRef<{ readonly key: string }, { readonly key: string }, never>): Promise<void> {
   await harness.waitUntil(
     async () => {
       const state = await app.state(run);

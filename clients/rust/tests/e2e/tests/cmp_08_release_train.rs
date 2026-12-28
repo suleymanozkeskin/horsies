@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptFacts, Client, DefinitionRef, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
     StartOutcome, StepError, StepFacts, WaitAnswer, WaitError, WorkflowRef, WorkflowRunId,
     WorkflowRunState,
@@ -14,22 +14,22 @@ use horsies::{
         NodeEndReason,
     },
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{
     child_run, open_step_of_kind, wait_body_keys, wait_effect_keys, wait_for_end,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::programs::release_train::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::programs::release_train::{
     self as program, Audit, BuildRef, GO, Go, LintFailed, NOTED_BUILDS, Note, QuorumValue,
     TRAIN_GATE, TRAIN_ID, TestRef, Train,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const END_BOUND: Duration = Duration::from_secs(RECOVERY_BOUND.as_secs() + 60);
@@ -135,7 +135,7 @@ impl Child {
         }
     }
 
-    async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) -> usize {
+    async fn check_lost_wake_ups(&self, app: &Client, worker: &perennial::WorkerId) -> usize {
         match self {
             Child::Graph(run) => {
                 invariants::check_lost_wake_ups_with(
@@ -173,7 +173,7 @@ fn describe_graph_run_end(reason: GraphRunEndReason) -> String {
             format!("FAILED {}", reason.code.text())
         }
         GraphRunEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         GraphRunEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         GraphRunEndReason::DeadlinePassed(reason) => {
@@ -188,7 +188,7 @@ fn describe_durable_run_end(reason: DurableRunEndReason) -> String {
             format!("FAILED {}", reason.code.text())
         }
         DurableRunEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         DurableRunEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         DurableRunEndReason::DeadlinePassed(reason) => {
@@ -205,7 +205,7 @@ fn describe_graph_child_end(reason: GraphChildStepEndReason) -> String {
             format!("FAILED {}", reason.code.text())
         }
         GraphChildStepEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         GraphChildStepEndReason::Cancelled(reason) => {
             format!("CANCELLED {}", reason.code.text())
@@ -226,7 +226,7 @@ fn describe_child_step_end(reason: ChildStepEndReason) -> String {
             format!("FAILED {}", reason.code.text())
         }
         ChildStepEndReason::FailedOutcomeReturned(reason) => {
-            format!("FAILED {}", horsies::Reason::code(&reason).text())
+            format!("FAILED {}", perennial::Reason::code(&reason).text())
         }
         ChildStepEndReason::Cancelled(reason) => format!("CANCELLED {}", reason.code.text()),
         ChildStepEndReason::DeadlinePassed(reason) => {
@@ -257,7 +257,7 @@ async fn graph_child_step_text<In, T>(
     app: &Client,
     root: &program::ReleaseTrainRef,
     node: &str,
-    definition: DefinitionRef<horsies::GraphRunRef<In, T>>,
+    definition: DefinitionRef<perennial::GraphRunRef<In, T>>,
 ) -> String
 where
     In: serde::de::DeserializeOwned + 'static,
@@ -449,7 +449,7 @@ async fn scenario(mode: Mode) {
     wait_body_keys(&url, "test", &["x"], 1).await;
     wait_body_keys(&url, "break", &["c"], 1).await;
     let hold_open = async || {
-        open_step_of_kind(&app, &build_b, horsies::StepKind::SignalWait)
+        open_step_of_kind(&app, &build_b, perennial::StepKind::SignalWait)
             .await
             .then_some(())
     };
@@ -818,7 +818,7 @@ scenario_per_mode!(
 
 /// The node `first` of the any-of probe reads the outcome of the child `held`, which is open, as `NodeNotEnded`;
 /// `first` completes with the probe note that names `held` as NOT_ENDED.
-type ProbeRead = horsies::StepState<Result<Note, StepError<horsies::NoError, NodeEndReason>>>;
+type ProbeRead = perennial::StepState<Result<Note, StepError<perennial::NoError, NodeEndReason>>>;
 
 async fn scenario_probe(mode: Mode) -> (Scenario, Client, program::AnyProbeRef, ProbeRead) {
     let mut scenario = Scenario::start(WORKER, "cmp08probe")

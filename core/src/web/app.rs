@@ -58,7 +58,7 @@ use super::step_timing;
 /// The body of `/api/meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct MetaResponse {
-    pub horsies_version: String,
+    pub perennial_version: String,
     pub base_path: String,
     /// The deployment's switch together with the schema verdict: `ENABLED`
     /// only when both allow the actions.
@@ -356,7 +356,7 @@ async fn read_meta(State(state): State<WebState>, request: Request) -> Response 
     };
     let reason = disabled_reason(state.actions, schema);
     Json(MetaResponse {
-        horsies_version: state.client_version.clone(),
+        perennial_version: state.client_version.clone(),
         base_path: base_path(&request, true),
         actions: match reason {
             None => Actions::Enabled,

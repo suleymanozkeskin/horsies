@@ -77,12 +77,12 @@ async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
         .client()
         .query(
             "SELECT e.task_run_id IS NOT NULL, c.code, e.final_attempt, \
-                    (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
+                    (SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts a \
                      WHERE a.task_run_id = r.id), \
                     r.id \
-             FROM horsies.horsies_task_runs r \
-             LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id \
-             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_runs r \
+             LEFT JOIN perennial.perennial_task_run_ends e ON e.task_run_id = r.id \
+             LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
              WHERE r.workflow_run_id = $1",
             &[&run],
         )
@@ -268,7 +268,7 @@ async fn an_inline_body_that_stops_at_a_worker_stop_runs_again_in_the_next_wake_
         .db
         .client()
         .query_one(
-            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            "SELECT id FROM perennial.perennial_task_runs WHERE workflow_run_id = $1",
             &[&run],
         )
         .await

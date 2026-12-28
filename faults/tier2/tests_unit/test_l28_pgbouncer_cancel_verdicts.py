@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from horsies import (
+from perennial import (
     CallName,
     ReplyLost,
     LostReply,
@@ -472,4 +472,4 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
 
     readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
     assert 'L28-peered' in readme_text and 'L28-unpeered' in readme_text
-    assert 'SHOW CONFIG' in readme_text and 'LOCK TABLE horsies_tasks' in readme_text
+    assert 'SHOW CONFIG' in readme_text and 'LOCK TABLE perennial_tasks' in readme_text

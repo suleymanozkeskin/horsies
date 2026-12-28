@@ -1,21 +1,21 @@
-//! The macros of horsies API v10, Rust.
+//! The macros of Perennial API v10, Rust.
 //!
-//! - `#[derive(HorsiesError)]` declares the closed error enum of a task or a durable function. It writes
-//!   `impl horsies::HorsiesError` (the code of a value, and the list of codes) and one associated constant per variant,
-//!   named by its code and typed `horsies::ErrorCode<Self>` (`ChargeError::GATEWAY_TIMEOUT`), so a retry policy names
+//! - `#[derive(PerennialError)]` declares the closed error enum of a task or a durable function. It writes
+//!   `impl perennial::PerennialError` (the code of a value, and the list of codes) and one associated constant per variant,
+//!   named by its code and typed `perennial::ErrorCode<Self>` (`ChargeError::GATEWAY_TIMEOUT`), so a retry policy names
 //!   only codes of the task's own error type. It also lets `?` pass the error of a step up to a run with the same
 //!   error type. A missing code, a repeated code or a code outside the grammar is a
 //!   compile error.
-//! - `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It writes the hidden trait item
+//! - `#[perennial::task]` is required on `impl Task` and `impl BlockingTask`. It writes the hidden trait item
 //!   `TASK_ATTRIBUTE`, so an impl without the attribute does not compile, and it puts `#[deny(unused_must_use)]` on
 //!   the body function `run`, so a task body that drops an outcome does not compile whatever lints the crate sets.
-//! - `#[horsies::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
+//! - `#[perennial::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
 //!   writes the hidden trait item `BODY_FACTS`, so an impl without the attribute does not compile. In the client the
 //!   attribute also scans the `run` or `build` body at compile time (the floor lists of the body scan: clock,
 //!   randomness, network, database, environment, files, concurrency, unordered iteration, swallowed suspend, record
 //!   calls) and gives one `compile_error!` per finding at the span of the call. A body nested deeper than the scan walks
 //!   (`NESTING_BOUND` groups) is no compile error: the attribute writes the facts read until then and marks the body as
-//!   cut short, and `horsies check` lists `BODY_SCAN_BOUND_REACHED` for it.
+//!   cut short, and `perennial check` lists `BODY_SCAN_BOUND_REACHED` for it.
 //!
 //! - `wait_first!` and `blocking::wait_first!` wait for the first of 2 to 8 named members. These are compile
 //!   errors: a repeated name, the name `_`, a name that is no ASCII identifier, fewer than 2 members, more than 8
@@ -32,8 +32,8 @@ use proc_macro::{Delimiter, TokenStream, TokenTree};
 /// The most bytes of an error code.
 const CODE_BYTES_MAXIMUM: usize = 64;
 
-#[proc_macro_derive(HorsiesError, attributes(horsies))]
-pub fn derive_horsies_error(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(PerennialError, attributes(perennial))]
+pub fn derive_perennial_error(input: TokenStream) -> TokenStream {
     match parse_enum(input) {
         Ok(parsed) => render(&parsed),
         Err(message) => format!("::core::compile_error!({message:?});")
@@ -82,15 +82,15 @@ fn parse_enum(input: TokenStream) -> Result<ParsedEnum, String> {
         }
     }
     if !matches!(tokens.get(index), Some(TokenTree::Ident(ident)) if ident.to_string() == "enum") {
-        return Err("HorsiesError is derived only for an enum".to_string());
+        return Err("PerennialError is derived only for an enum".to_string());
     }
     let name = match tokens.get(index + 1) {
         Some(TokenTree::Ident(ident)) => ident.to_string(),
-        _ => return Err("HorsiesError: expected the enum name".to_string()),
+        _ => return Err("PerennialError: expected the enum name".to_string()),
     };
     let body = match tokens.get(index + 2) {
         Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => group.stream(),
-        _ => return Err("HorsiesError stub: generic enums are not handled".to_string()),
+        _ => return Err("PerennialError stub: generic enums are not handled".to_string()),
     };
     let variants = parse_variants(body)?;
     Ok(ParsedEnum { name, variants })
@@ -127,7 +127,7 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
         }
         let name = match tokens.get(index) {
             Some(TokenTree::Ident(ident)) => ident.to_string(),
-            _ => return Err("HorsiesError: expected a variant name".to_string()),
+            _ => return Err("PerennialError: expected a variant name".to_string()),
         };
         let form = match tokens.get(index + 1) {
             Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
@@ -140,17 +140,17 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
         };
         let Some(code) = code else {
             return Err(format!(
-                "HorsiesError: missing #[horsies(code = \"CODE\")] on {name}"
+                "PerennialError: missing #[perennial(code = \"CODE\")] on {name}"
             ));
         };
         if !is_valid_code(&code) {
             return Err(format!(
-                "HorsiesError: {code:?}: an error code is A-Z first, then A-Z, 0-9 or _, 1 to 64 bytes"
+                "PerennialError: {code:?}: an error code is A-Z first, then A-Z, 0-9 or _, 1 to 64 bytes"
             ));
         }
         if variants.iter().any(|seen| seen.code == code) {
             return Err(format!(
-                "HorsiesError: the error code {code} is named twice"
+                "PerennialError: the error code {code} is named twice"
             ));
         }
         variants.push(CodedVariant { name, form, code });
@@ -158,12 +158,13 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
     Ok(variants)
 }
 
-/// The code that `horsies(code = "CODE")` names, or `None` for another attribute.
+/// The code that `perennial(code = "CODE")` names, or `None` for another attribute.
 fn code_of_attribute(attribute: TokenStream) -> Result<Option<String>, String> {
     let tokens: Vec<TokenTree> = attribute.into_iter().collect();
     match (tokens.first(), tokens.get(1)) {
         (Some(TokenTree::Ident(path)), Some(TokenTree::Group(arguments)))
-            if path.to_string() == "horsies" && arguments.delimiter() == Delimiter::Parenthesis =>
+            if path.to_string() == "perennial"
+                && arguments.delimiter() == Delimiter::Parenthesis =>
         {
             let inner: Vec<TokenTree> = arguments.stream().into_iter().collect();
             match (inner.first(), inner.get(1), inner.get(2), inner.len()) {
@@ -179,10 +180,10 @@ fn code_of_attribute(attribute: TokenStream) -> Result<Option<String>, String> {
                         .and_then(|rest| rest.strip_suffix('"'))
                     {
                         Some(code) => Ok(Some(code.to_string())),
-                        None => Err("HorsiesError: the code is a string literal".to_string()),
+                        None => Err("PerennialError: the code is a string literal".to_string()),
                     }
                 }
-                _ => Err("HorsiesError: expected `code = \"CODE\"`".to_string()),
+                _ => Err("PerennialError: expected `code = \"CODE\"`".to_string()),
             }
         }
         _ => Ok(None),
@@ -227,17 +228,17 @@ fn render(parsed: &ParsedEnum) -> TokenStream {
         .iter()
         .map(|v| {
             format!(
-                "pub const {}: ::horsies::ErrorCode<Self> = ::horsies::ErrorCode::declared({:?});",
+                "pub const {}: ::perennial::ErrorCode<Self> = ::perennial::ErrorCode::declared({:?});",
                 v.code, v.code
             )
         })
         .collect();
     format!(
-        "impl ::horsies::HorsiesError for {name} {{ \
+        "impl ::perennial::PerennialError for {name} {{ \
             const CODES: &'static [&'static str] = &[{codes}]; \
             fn code(&self) -> &'static str {{ {match_body} }} \
          }} \
-         impl ::horsies::ErrorOfRun<{name}> for {name} {{ \
+         impl ::perennial::ErrorOfRun<{name}> for {name} {{ \
             fn into_error_of_run(self) -> {name} {{ self }} \
          }} \
          #[allow(dead_code)] impl {name} {{ {constants} }}",
@@ -272,14 +273,14 @@ pub fn blocking_wait_first(arguments: TokenStream) -> TokenStream {
     wait_first::expand(arguments.into(), wait_first::WaitForm::Blocking).into()
 }
 
-/// `#[horsies::task]`: required on `impl Task` and `impl BlockingTask`. It writes `TASK_ATTRIBUTE` and puts
+/// `#[perennial::task]`: required on `impl Task` and `impl BlockingTask`. It writes `TASK_ATTRIBUTE` and puts
 /// `#[deny(unused_must_use)]` on the body function `run`.
 #[proc_macro_attribute]
 pub fn task(arguments: TokenStream, item: TokenStream) -> TokenStream {
     task::expand(&arguments.into(), item.into()).into()
 }
 
-/// `#[horsies::workflow]`: required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
+/// `#[perennial::workflow]`: required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`. It
 /// writes `BODY_FACTS` and gives one `compile_error!` per finding of the body scan, at the span of the call.
 #[proc_macro_attribute]
 pub fn workflow(arguments: TokenStream, item: TokenStream) -> TokenStream {

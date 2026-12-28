@@ -1,7 +1,7 @@
 //! Operator commands with exhaustive outcome matching. A command whose reply was lost (`MaybeApplied`) is safe to
 //! make again, so the tool makes it again once.
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, DurableRunRef, QuarantineId, VersionMoveOutcome, WorkflowRunId,
     sets::{UnblockReason, VersionMoveReason},
 };

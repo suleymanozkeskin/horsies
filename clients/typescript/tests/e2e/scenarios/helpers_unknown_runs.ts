@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
-import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
-import * as H from "../../../horsies/src/index.ts";
+import { getAddon, unwrapSync } from "../../../perennial/src/engine/bridge.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpersH from "./helpers_h.ts";
 

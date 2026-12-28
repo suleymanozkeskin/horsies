@@ -6,18 +6,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{Client, LimitKey, LimitRole, PageRequest, RunSummary, SendOutcome};
-use horsies_e2e::flt_helpers::start_run;
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{describe_run, wait_for_end};
-use horsies_e2e::invariants::{self, BodyKey, body_key, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::one_key::{
+use perennial::{Client, LimitKey, LimitRole, PageRequest, RunSummary, SendOutcome};
+use perennial_e2e::flt_helpers::start_run;
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{describe_run, wait_for_end};
+use perennial_e2e::invariants::{self, BodyKey, body_key, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::one_key::{
     self as program, FlowOut, TENANT_NAME, WorkIn, Worked, work_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const KEY: &str = "acme";
@@ -243,7 +243,7 @@ async fn scenario(mode: Mode) {
     );
 
     match app.wait(&sent_run, STEP_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(done)) => assert_eq!(
+        Ok(perennial::WaitAnswer::Completed(done)) => assert_eq!(
             done,
             Worked {
                 reference: "sent".to_owned()

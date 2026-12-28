@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
-    Attempt, BuiltInCode, HorsiesError, IsolatedProcesses, Retry, SharedAsyncProcesses,
+use perennial::blocking;
+use perennial::{
+    Attempt, BuiltInCode, IsolatedProcesses, PerennialError, Retry, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
@@ -16,7 +16,7 @@ use crate::liveness::{
 };
 
 /// The process-loss codes that a step retries when the scenario says it retries a loss: the whole crash family, as
-/// `horsies check` requires of a policy that retries a crash (a certain crash retry without the loss codes). It is
+/// `perennial check` requires of a policy that retries a crash (a certain crash retry without the loss codes). It is
 /// `PROCESS_LOSS_CODES` and `AttemptCrashedItsChildProcess`, which `PROCESS_LOSS_CODES` does not hold.
 pub const LOSS_CODES: [BuiltInCode; 11] = [
     BuiltInCode::AttemptLostWithWorker,
@@ -54,7 +54,7 @@ pub const SEATS_PER_SHARED_PROCESS: u32 = 8;
 pub const DATABASE_STEP_CONNECTIONS: u32 = 2;
 
 /// A retry of the process-loss codes of the scenarios.
-pub fn loss_retry<E: HorsiesError>() -> Retry<E> {
+pub fn loss_retry<E: PerennialError>() -> Retry<E> {
     Retry::fixed(LOSS_RETRY_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 

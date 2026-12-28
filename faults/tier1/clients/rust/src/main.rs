@@ -8,8 +8,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use horsies::{Client, WebUi, WebUiRequest};
-use horsies_fault_worker::{build_client, run_ctl};
+use perennial::{Client, WebUi, WebUiRequest};
+use perennial_fault_worker::{build_client, run_ctl};
 
 #[derive(Clone)]
 struct ServerState {
@@ -105,14 +105,14 @@ fn run_web_mount(args: &[String]) -> ExitCode {
                 match args[idx + 1].parse::<u16>() {
                     Ok(p) => port = p,
                     Err(err) => {
-                        eprintln!("horsies-fault-rust web-mount bad --port: {err}");
+                        eprintln!("perennial-fault-rust web-mount bad --port: {err}");
                         return ExitCode::from(2);
                     }
                 }
                 idx += 2;
             }
             other => {
-                eprintln!("horsies-fault-rust web-mount unknown arg: {other}");
+                eprintln!("perennial-fault-rust web-mount unknown arg: {other}");
                 return ExitCode::from(2);
             }
         }
@@ -120,7 +120,7 @@ fn run_web_mount(args: &[String]) -> ExitCode {
     let app = match build_client(None, None) {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust web-mount build_app failed: {error}");
+            eprintln!("perennial-fault-rust web-mount build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -132,14 +132,14 @@ fn run_web_mount(args: &[String]) -> ExitCode {
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("horsies-fault-rust web-mount runtime failed: {error}");
+            eprintln!("perennial-fault-rust web-mount runtime failed: {error}");
             return ExitCode::FAILURE;
         }
     };
     match runtime.block_on(serve_ui(app, ui, &bind_addr, "/monitoring")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("horsies-fault-rust web-mount failed: {error}");
+            eprintln!("perennial-fault-rust web-mount failed: {error}");
             ExitCode::FAILURE
         }
     }
@@ -155,7 +155,7 @@ fn run_metrics(args: &[String]) -> ExitCode {
                 idx += 2;
             }
             other => {
-                eprintln!("horsies-fault-rust metrics unknown arg: {other}");
+                eprintln!("perennial-fault-rust metrics unknown arg: {other}");
                 return ExitCode::from(2);
             }
         }
@@ -163,7 +163,7 @@ fn run_metrics(args: &[String]) -> ExitCode {
     let app = match build_client(None, None) {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust metrics build_app failed: {error}");
+            eprintln!("perennial-fault-rust metrics build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -174,14 +174,14 @@ fn run_metrics(args: &[String]) -> ExitCode {
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("horsies-fault-rust metrics runtime failed: {error}");
+            eprintln!("perennial-fault-rust metrics runtime failed: {error}");
             return ExitCode::FAILURE;
         }
     };
     match runtime.block_on(serve_ui(app, ui, &listen, "")) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("horsies-fault-rust metrics failed: {error}");
+            eprintln!("perennial-fault-rust metrics failed: {error}");
             ExitCode::FAILURE
         }
     }
@@ -200,7 +200,7 @@ fn run_worker(args: &[String]) -> ExitCode {
                 idx += 2;
             }
             other => {
-                eprintln!("horsies-fault-rust worker unknown arg: {other}");
+                eprintln!("perennial-fault-rust worker unknown arg: {other}");
                 return ExitCode::from(2);
             }
         }
@@ -208,7 +208,7 @@ fn run_worker(args: &[String]) -> ExitCode {
     let app = match build_client(None, Some(&profile)) {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust build_app failed: {error}");
+            eprintln!("perennial-fault-rust build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -218,7 +218,7 @@ fn run_worker(args: &[String]) -> ExitCode {
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("horsies-fault-rust runtime failed: {error}");
+            eprintln!("perennial-fault-rust runtime failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -246,7 +246,7 @@ fn run_ctl_main(args: &[String]) -> ExitCode {
     let app = match build_client(direct.as_deref(), None) {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust ctl build_app failed: {error}");
+            eprintln!("perennial-fault-rust ctl build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -256,7 +256,7 @@ fn run_ctl_main(args: &[String]) -> ExitCode {
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("horsies-fault-rust ctl runtime failed: {error}");
+            eprintln!("perennial-fault-rust ctl runtime failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -268,7 +268,7 @@ fn run_ctl_main(args: &[String]) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(error) => {
-                eprintln!("horsies-fault-rust ctl failed: {error}");
+                eprintln!("perennial-fault-rust ctl failed: {error}");
                 app.close().await;
                 ExitCode::FAILURE
             }
@@ -280,7 +280,7 @@ fn run_child_mode() -> ExitCode {
     let app = match build_client(None, Some("fault-worker")) {
         Ok(app) => app,
         Err(error) => {
-            eprintln!("horsies-fault-rust child build_app failed: {error}");
+            eprintln!("perennial-fault-rust child build_app failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -290,7 +290,7 @@ fn run_child_mode() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("horsies-fault-rust child runtime failed: {error}");
+            eprintln!("perennial-fault-rust child runtime failed: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -301,7 +301,7 @@ fn run_child_mode() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(reason) => {
-                eprintln!("horsies-fault-rust child not served: {reason:?}");
+                eprintln!("perennial-fault-rust child not served: {reason:?}");
                 app.close().await;
                 ExitCode::from(1)
             }
@@ -311,7 +311,7 @@ fn run_child_mode() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--horsies-child") {
+    if args.first().map(String::as_str) == Some("--perennial-child") {
         return run_child_mode();
     }
     if let Some((first, rest)) = args.split_first() {
@@ -321,11 +321,11 @@ fn main() -> ExitCode {
             "worker" => return run_worker(rest),
             "ctl" => return run_ctl_main(rest),
             other => {
-                eprintln!("horsies-fault-rust unknown command: {other}");
+                eprintln!("perennial-fault-rust unknown command: {other}");
                 return ExitCode::from(2);
             }
         }
     }
-    eprintln!("usage: horsies-fault-rust <worker|web-mount|metrics|ctl> ...");
+    eprintln!("usage: perennial-fault-rust <worker|web-mount|metrics|ctl> ...");
     ExitCode::from(2)
 }

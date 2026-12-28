@@ -189,7 +189,7 @@ impl CallerTransaction for FailsOutsideTheServer {
 
 fn defect_of_unconfirmed_end<T: CallerTransaction + Send + 'static>(
     mut caller: T,
-) -> HorsiesDefect {
+) -> PerennialDefect {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -198,8 +198,8 @@ fn defect_of_unconfirmed_end<T: CallerTransaction + Send + 'static>(
     }))
     .expect_err("an unconfirmed abort raises a defect");
     *raised
-        .downcast::<HorsiesDefect>()
-        .expect("the payload is a horsies defect")
+        .downcast::<PerennialDefect>()
+        .expect("the payload is a Perennial defect")
 }
 
 #[test]

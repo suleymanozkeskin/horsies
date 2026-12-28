@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 from .. import simulate, tuning
 from ..domain import CatalogEntry, Order

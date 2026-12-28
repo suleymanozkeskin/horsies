@@ -10,20 +10,20 @@ from typing import Any
 
 import pytest
 
-import horsies
+import perennial
 from tests.flow_support import Num, ok_task
 
 URL = 'postgresql://user:pw@db.example:1/app?connect_timeout=1'
 
 
-def _app() -> horsies.Horsies:
-    created = horsies.Horsies.create(horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL))
-    assert isinstance(created, horsies.Ok), created
+def _app() -> perennial.Perennial:
+    created = perennial.Perennial.create(perennial.Definitions(tasks=(ok_task,)), database=perennial.Database(url=URL))
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-def _missing_run() -> horsies.TaskRunRef[object, object, object]:
-    return horsies.TaskRunRef.of_id(horsies.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
+def _missing_run() -> perennial.TaskRunRef[object, object, object]:
+    return perennial.TaskRunRef.of_id(perennial.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
 
 _CALLS: list[Any] = [
@@ -39,24 +39,24 @@ _CALLS: list[Any] = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize('call', _CALLS)
 async def test_a_blocking_call_on_a_thread_that_runs_an_event_loop_is_a_defect_that_names_the_event_loop(
-    call: Callable[[horsies.Horsies], object],
+    call: Callable[[perennial.Perennial], object],
 ) -> None:
     app = _app()
     # guarantee: S16
-    with pytest.raises(horsies.HorsiesDefect, match='a blocking client call was made on a thread that runs an event loop'):
+    with pytest.raises(perennial.PerennialDefect, match='a blocking client call was made on a thread that runs an event loop'):
         call(app)
 
 
 @pytest.mark.parametrize(
     ('blocking_form', 'async_form'),
     [
-        pytest.param(horsies.Horsies.send, horsies.AsyncHorsies.send, id='send'),
-        pytest.param(horsies.Horsies.send_keyed, horsies.AsyncHorsies.send_keyed, id='send_keyed'),
-        pytest.param(horsies.Horsies.start, horsies.AsyncHorsies.start, id='start'),
-        pytest.param(horsies.Horsies.start_keyed, horsies.AsyncHorsies.start_keyed, id='start_keyed'),
-        pytest.param(horsies.Horsies.cancel, horsies.AsyncHorsies.cancel, id='cancel'),
-        pytest.param(horsies.Horsies.pause, horsies.AsyncHorsies.pause, id='pause'),
-        pytest.param(horsies.Horsies.resume, horsies.AsyncHorsies.resume, id='resume'),
+        pytest.param(perennial.Perennial.send, perennial.AsyncPerennial.send, id='send'),
+        pytest.param(perennial.Perennial.send_keyed, perennial.AsyncPerennial.send_keyed, id='send_keyed'),
+        pytest.param(perennial.Perennial.start, perennial.AsyncPerennial.start, id='start'),
+        pytest.param(perennial.Perennial.start_keyed, perennial.AsyncPerennial.start_keyed, id='start_keyed'),
+        pytest.param(perennial.Perennial.cancel, perennial.AsyncPerennial.cancel, id='cancel'),
+        pytest.param(perennial.Perennial.pause, perennial.AsyncPerennial.pause, id='pause'),
+        pytest.param(perennial.Perennial.resume, perennial.AsyncPerennial.resume, id='resume'),
     ],
 )
 def test_the_blocking_form_of_a_call_has_the_same_arguments_and_defaults_as_the_async_form(

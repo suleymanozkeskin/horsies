@@ -12,7 +12,7 @@ import {
   SEAT_MARKER_KEY,
   SEAT_PROTOCOL_VERSION,
   SEAT_TARGET_KEY,
-} from "../../horsies/src/engine/seat_marker.ts";
+} from "../../perennial/src/engine/seat_marker.ts";
 import {
   attachSeatStopCell,
   clearSeatStopCell,
@@ -22,8 +22,8 @@ import {
   readSeatStopCell,
   writeSeatStopDefect,
   writeSeatStopRequested,
-} from "../../horsies/src/engine/seat_protocol.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+} from "../../perennial/src/engine/seat_protocol.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
 
 describe("the seat marker of workerData", () => {
   test("is undefined without a marker and names the marker of a seat worker", () => {
@@ -45,7 +45,7 @@ describe("the seat marker of workerData", () => {
       { version: SEAT_PROTOCOL_VERSION, seatIndex: -1, stopCell },
       { version: SEAT_PROTOCOL_VERSION, seatIndex: 0, stopCell: new ArrayBuffer(4) },
     ]) {
-      assert.throws(() => seatMarkerOfWorkerData({ [SEAT_MARKER_KEY]: marker }), HorsiesDefect);
+      assert.throws(() => seatMarkerOfWorkerData({ [SEAT_MARKER_KEY]: marker }), PerennialDefect);
     }
   });
 });
@@ -76,7 +76,7 @@ describe("the load target of workerData", () => {
       { kind: "PROGRAM_SCRIPT", scriptPath: "" },
       null,
     ]) {
-      assert.throws(() => seatTargetOfWorkerData({ [SEAT_TARGET_KEY]: target }), HorsiesDefect);
+      assert.throws(() => seatTargetOfWorkerData({ [SEAT_TARGET_KEY]: target }), PerennialDefect);
     }
   });
 });
@@ -109,7 +109,7 @@ describe("the stop cell of a seat worker", () => {
     assert.throws(
       () => writeSeatStopDefect(cell, longer),
       (error: Error) =>
-        error instanceof HorsiesDefect &&
+        error instanceof PerennialDefect &&
         error.subject === "seatStopCell" &&
         error.cause.includes("more than 128"),
     );
@@ -117,13 +117,13 @@ describe("the stop cell of a seat worker", () => {
 
     assert.throws(
       () => writeSeatStopRequested(cell, "c".repeat(129), 123n),
-      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("more than 128"),
+      (error: Error) => error instanceof PerennialDefect && error.cause.includes("more than 128"),
     );
     assert.deepEqual(readSeatStopCell(cell), { kind: "none" });
   });
 
   test("refuses a shared buffer smaller than the stop cell", () => {
-    assert.throws(() => attachSeatStopCell(new SharedArrayBuffer(8)), HorsiesDefect);
+    assert.throws(() => attachSeatStopCell(new SharedArrayBuffer(8)), PerennialDefect);
   });
 });
 
@@ -171,12 +171,12 @@ describe("the message protocol of a seat worker", () => {
     assert.deepEqual(parseMainToSeat(stopRequested), stopRequested);
     assert.throws(
       () => parseMainToSeat({ kind: "wireError", protocol: SEAT_PROTOCOL_VERSION, id: 2, message: "no job" }),
-      HorsiesDefect,
+      PerennialDefect,
     );
 
     assert.throws(
       () => parseMainToSeat({ kind: "other", protocol: SEAT_PROTOCOL_VERSION }),
-      (error: Error) => error instanceof HorsiesDefect && error.cause.includes("not known"),
+      (error: Error) => error instanceof PerennialDefect && error.cause.includes("not known"),
     );
   });
 
@@ -209,7 +209,7 @@ describe("the message protocol of a seat worker", () => {
     assert.deepEqual(parseSeatToMain(bodyReturned), bodyReturned);
     assert.throws(
       () => parseSeatToMain({ kind: "ready", protocol: SEAT_PROTOCOL_VERSION + 1, seatIndex: 0 }),
-      HorsiesDefect,
+      PerennialDefect,
     );
   });
 });
@@ -226,7 +226,7 @@ describe("the arguments of the child in workerData", () => {
   });
 
   test("refuses arguments that are not a list of texts", () => {
-    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: "node program.ts" }), HorsiesDefect);
-    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["node", 1] }), HorsiesDefect);
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: "node program.ts" }), PerennialDefect);
+    assert.throws(() => seatArgvOfWorkerData({ [SEAT_ARGV_KEY]: ["node", 1] }), PerennialDefect);
   });
 });

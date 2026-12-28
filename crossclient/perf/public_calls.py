@@ -1,6 +1,6 @@
 """Public operations of the library, called as an application calls them.
 
-Each call uses the 0.9.0 Python API: ``Horsies.create``, ``Definitions``,
+Each call uses the 0.9.0 Python API: ``Perennial.create``, ``Definitions``,
 ``Database``, ``@task``, ``@graph``, ``app.send``, ``app.start``, and
 ``app.close``. With a telemetry level, the app and producer span wrapper come
 from ``telemetry_apps.py``; only such a level imports that module.
@@ -20,7 +20,7 @@ from typing import Final, Never, assert_never
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from horsies import (
+from perennial import (
     AllOf,
     Attempt,
     Database,
@@ -29,7 +29,7 @@ from horsies import (
     Execution,
     GraphBuilder,
     GraphEnd,
-    Horsies,
+    Perennial,
     Ok,
     Retention,
     Sent,
@@ -90,68 +90,68 @@ def perf_public_workflow(g: GraphBuilder, text: str) -> GraphEnd[str]:
 
 
 _DELETE_ATTEMPTS_BY_TASK_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_attempt_queue
+    DELETE FROM perennial.perennial_attempt_queue
     WHERE task_run_id IN (
         SELECT r.id
-        FROM horsies.horsies_task_runs r
-        JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id
+        FROM perennial.perennial_task_runs r
+        JOIN perennial.perennial_task_names n ON n.task_name_id = r.task_name_id
         WHERE n.name = :task_name
     )
 """)
 
 _DELETE_ENDS_BY_TASK_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_task_run_ends
+    DELETE FROM perennial.perennial_task_run_ends
     WHERE task_name_id IN (
-        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+        SELECT task_name_id FROM perennial.perennial_task_names WHERE name = :task_name
     )
 """)
 
 _DELETE_RUNS_BY_TASK_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_task_runs
+    DELETE FROM perennial.perennial_task_runs
     WHERE task_name_id IN (
-        SELECT task_name_id FROM horsies.horsies_task_names WHERE name = :task_name
+        SELECT task_name_id FROM perennial.perennial_task_names WHERE name = :task_name
     )
 """)
 
 _DELETE_WAKE_UPS_BY_WORKFLOW_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_wake_up_queue
+    DELETE FROM perennial.perennial_wake_up_queue
     WHERE workflow_run_id IN (
         SELECT r.id
-        FROM horsies.horsies_workflow_runs r
-        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
-        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        FROM perennial.perennial_workflow_runs r
+        JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id
         WHERE w.name = :workflow_name
     )
 """)
 
 _DELETE_WORKFLOW_EVENTS_BY_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_workflow_run_events
+    DELETE FROM perennial.perennial_workflow_run_events
     WHERE workflow_run_id IN (
         SELECT r.id
-        FROM horsies.horsies_workflow_runs r
-        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
-        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        FROM perennial.perennial_workflow_runs r
+        JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id
         WHERE w.name = :workflow_name
     )
 """)
 
 _DELETE_WORKFLOW_STEPS_BY_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_workflow_run_steps
+    DELETE FROM perennial.perennial_workflow_run_steps
     WHERE workflow_run_id IN (
         SELECT r.id
-        FROM horsies.horsies_workflow_runs r
-        JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
-        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        FROM perennial.perennial_workflow_runs r
+        JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = r.workflow_version_id
+        JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id
         WHERE w.name = :workflow_name
     )
 """)
 
 _DELETE_WORKFLOW_RUNS_BY_NAME_SQL = text("""
-    DELETE FROM horsies.horsies_workflow_runs
+    DELETE FROM perennial.perennial_workflow_runs
     WHERE workflow_version_id IN (
         SELECT v.workflow_version_id
-        FROM horsies.horsies_workflow_versions v
-        JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id
+        FROM perennial.perennial_workflow_versions v
+        JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id
         WHERE w.name = :workflow_name
     )
 """)
@@ -165,12 +165,12 @@ def public_call_definitions() -> Definitions:
     )
 
 
-def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
+def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Perennial:
     """An app that connects to ``dsn``, with the telemetry of
     ``app_telemetry``. No I/O."""
     match app_telemetry:
         case AppTelemetry.NONE:
-            created = Horsies.create(
+            created = Perennial.create(
                 public_call_definitions(),
                 database=Database(url=dsn),
             )
@@ -178,7 +178,7 @@ def public_call_app(dsn: str, app_telemetry: AppTelemetry) -> Horsies:
                 case Ok(value=app):
                     return app
                 case Err(error=invalid):
-                    raise RuntimeError(f'Horsies.create refused: {invalid}')
+                    raise RuntimeError(f'Perennial.create refused: {invalid}')
         case (
             AppTelemetry.TRACING
             | AppTelemetry.TRACING_AND_HANDLER
@@ -275,9 +275,9 @@ class WorkflowStartCall:
         self._app.close()
 
 
-_DELETE_NOTICE_OUTBOX_SQL = text('DELETE FROM horsies.horsies_notice_outbox')
-_DELETE_NOTICE_OVERFLOW_SQL = text('DELETE FROM horsies.horsies_notice_overflow')
-_DELETE_FEED_PENDING_SQL = text('DELETE FROM horsies.horsies_feed_pending')
+_DELETE_NOTICE_OUTBOX_SQL = text('DELETE FROM perennial.perennial_notice_outbox')
+_DELETE_NOTICE_OVERFLOW_SQL = text('DELETE FROM perennial.perennial_notice_overflow')
+_DELETE_FEED_PENDING_SQL = text('DELETE FROM perennial.perennial_feed_pending')
 
 
 def delete_sent_tasks(connection: Connection) -> None:

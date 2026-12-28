@@ -14,8 +14,8 @@ from typing import Never
 import psycopg
 import pytest
 
-import horsies
-from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+import perennial
+from perennial._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from tests.e2e import body_stop_apps
 from tests.e2e import task_behaviour_apps as apps
 from tests.e2e.serve_programs import serve_tasks
@@ -38,7 +38,7 @@ async def test_a_worker_that_stops_itself_by_liveness_writes_the_reason_to_stder
         # worker lets no beat commit, so the worker has to stop itself.
         async with await psycopg.AsyncConnection.connect(db_url) as holder:
             await holder.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
-            await holder.execute('SELECT worker_id FROM horsies.horsies_workers FOR UPDATE')
+            await holder.execute('SELECT worker_id FROM perennial.perennial_workers FOR UPDATE')
             worker.send_signal(signal.SIGSTOP)
             try:
                 await asyncio.sleep(FROZEN_SECONDS)
@@ -91,14 +91,14 @@ async def test_a_start_hook_that_raises_stops_the_worker_at_once_and_its_cause_r
     ids=['shared_async', 'shared_thread', 'isolated'],
 )
 async def test_the_output_and_the_atexit_handler_that_a_body_leaves_are_not_lost_when_its_child_stops(
-    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[body_stop_apps.Trace, None, Never]
+    db_url: str, tmp_path: pathlib.Path, task: perennial.Task[body_stop_apps.Trace, None, Never]
 ) -> None:
     path = tmp_path / 'lines'
     async with running_worker('tests.e2e.body_stop_apps:stops_app', db_url) as worker:
         async with producer(body_stop_apps.STOP_DEFS, db_url) as app:
             await wait_for_live_worker(app)
             out = await end(app, await sent(app, task, body_stop_apps.Trace(path=str(path))), seconds=40)
-        assert out == horsies.Completed(None), out
+        assert out == perennial.Completed(None), out
         worker.send_signal(signal.SIGTERM)
         stdout, _ = await asyncio.to_thread(worker.communicate, timeout=60)
     assert body_stop_apps.PRINTED_BY_A_BODY in stdout, stdout
@@ -120,9 +120,9 @@ async def test_a_cancelled_serve_ends_only_after_the_running_attempt_ended_and_t
             async def running() -> bool:
                 state = await app.state(run)
                 return (
-                    isinstance(state, horsies.Found)
-                    and isinstance(state.value.state, horsies.TaskRunOpen)
-                    and state.value.state.code is horsies.TaskRunStateCode.RUNNING
+                    isinstance(state, perennial.Found)
+                    and isinstance(state.value.state, perennial.TaskRunOpen)
+                    and state.value.state.code is perennial.TaskRunStateCode.RUNNING
                 )
 
             deadline = time.monotonic() + 30
@@ -134,4 +134,4 @@ async def test_a_cancelled_serve_ends_only_after_the_running_attempt_ended_and_t
             out = await end(app, run, seconds=5)
     printed = (tmp_path / 'out.log').read_text(encoding='utf-8')
     assert 'serve was cancelled' in printed, printed
-    assert out == horsies.Completed(3.0), (out, printed, (tmp_path / 'err.log').read_text(encoding='utf-8'))
+    assert out == perennial.Completed(3.0), (out, printed, (tmp_path / 'err.log').read_text(encoding='utf-8'))

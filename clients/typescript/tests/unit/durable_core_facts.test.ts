@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, Duration, h, HorsiesDefect, Queue, Retention } from "../../horsies/src/index.ts";
+import { defineDurableFunction, Duration, h, PerennialDefect, Queue, Retention } from "../../perennial/src/index.ts";
 import {
   createWorkflowContext,
   decodeStepOutcome,
   failureMessageText,
   requireEndedFailure,
-} from "../../horsies/src/engine/context.ts";
-import type { Instant } from "../../horsies/src/engine/value_kinds.ts";
+} from "../../perennial/src/engine/context.ts";
+import type { Instant } from "../../perennial/src/engine/value_kinds.ts";
 
 const PARENT_ENDED_AT_MICROS = 1_765_800_000_000_001;
 const CHILD_RUN = "01990000-0000-7000-8000-000000000001";
@@ -55,7 +55,7 @@ describe("the facts that the core gives a durable body", () => {
   });
 
   it("a failed run whose fact holds no failure is a defect", () => {
-    assert.throws(() => requireEndedFailure("task_ended", null), HorsiesDefect);
+    assert.throws(() => requireEndedFailure("task_ended", null), PerennialDefect);
   });
 
   it("newSegment naming another workflow is a defect before any call to the core", () => {
@@ -86,7 +86,7 @@ describe("the facts that the core gives a durable body", () => {
 
     const ctx = createWorkflowContext(fakeCore, { workflowName: "orders.process" });
 
-    assert.throws(() => ctx.newSegment(other, { orderId: "o-1" }), HorsiesDefect);
+    assert.throws(() => ctx.newSegment(other, { orderId: "o-1" }), PerennialDefect);
     assert.equal(nativeCalls, 0);
   });
 });

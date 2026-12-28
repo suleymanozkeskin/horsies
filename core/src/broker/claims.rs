@@ -10,22 +10,22 @@
 //! - Queue and cluster permit stripes are locked with `FOR UPDATE SKIP LOCKED`
 //!   (a claim never waits for a stripe), and only stripes actually consumed by
 //!   claimed rows are updated, inside the take statement. `Cap::Unlimited`
-//!   queues and clusters have no row in `horsies_queue_permit_pools`.
+//!   queues and clusters have no row in `perennial_queue_permit_pools`.
 //! - Paused queues are filtered inside the claim statement via
-//!   `NOT EXISTS (SELECT 1 FROM horsies_queue_pauses qp WHERE qp.queue_id = r.queue_id)`.
+//!   `NOT EXISTS (SELECT 1 FROM perennial_queue_pauses qp WHERE qp.queue_id = r.queue_id)`.
 //! - Skipped task name ids are filtered via
 //!   `NOT coalesce(e.task_name_id = ANY($skipped), false)` (never `<> ALL`) so
-//!   PostgreSQL generic plans stay on `horsies_attempt_queue_claim`.
+//!   PostgreSQL generic plans stay on `perennial_attempt_queue_claim`.
 //! - Pre-begin input reads and end-leaf probes compute the exact leaf table
 //!   from `(retention_class_id, uuid_time_birth_at(id))` and always predicate
 //!   on BOTH primary-key columns (`id` / `task_run_id` AND `retention_class_id`).
 //! - Parent batch `begin` splits Group A (`origin != 4`) and Group B
 //!   (`origin = 4`), acquires advisory locks strictly in global lock order
 //!   (`S(R)` `1213354823` ascending -> limit key `1213354828` ascending ->
-//!   `horsies_attempt_queue` rows -> permit stripes `(pool_id, stripe)`), and
-//!   never inserts directly into `horsies_task_run_ends` or
-//!   `horsies_task_run_superseded_attempts` (all terminalization delegates to
-//!   `horsies_end_task_run`).
+//!   `perennial_attempt_queue` rows -> permit stripes `(pool_id, stripe)`), and
+//!   never inserts directly into `perennial_task_run_ends` or
+//!   `perennial_task_run_superseded_attempts` (all terminalization delegates to
+//!   `perennial_end_task_run`).
 //! - A group that takes no lock first (Group A with no run-limit key to lock)
 //!   runs its batch update in autocommit, one round trip. The items that the
 //!   update does not begin are classified in a transaction of their own,
@@ -102,7 +102,7 @@ pub const RUN_LIMIT_ADVISORY_LOCK_NS: i32 = 1_213_354_828;
 /// Task run origin for workflow step attempts (Group B in batch `begin`).
 pub const ORIGIN_WORKFLOW_STEP: i16 = 4;
 
-/// `horsies_task_runs.deadline_scope` value for before-first-attempt deadlines.
+/// `perennial_task_runs.deadline_scope` value for before-first-attempt deadlines.
 pub const DEADLINE_SCOPE_BEFORE_FIRST_ATTEMPT: i16 = 1;
 
 // ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ pub const DEADLINE_SCOPE_BEFORE_FIRST_ATTEMPT: i16 = 1;
 static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "claims_load_retention_classes",
     "SELECT retention_class_id, family, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE retention_class_id = ANY($1::int2[])",
     &[ParameterType::Int2Array],
 );
@@ -121,7 +121,7 @@ static LOCK_WORKFLOW_RUNS_SHARED: TypedStatement = TypedStatement::new(
     "claims_lock_workflow_runs_shared",
     "SELECT pg_advisory_xact_lock_shared($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(w) AS k \
+         SELECT DISTINCT perennial.perennial_workflow_run_lock_key(w) AS k \
          FROM unnest($2::uuid[]) AS u(w) \
      ) s \
      ORDER BY k",
@@ -132,7 +132,7 @@ static LOCK_RUN_LIMIT_KEYS_EXCL: TypedStatement = TypedStatement::new(
     "claims_lock_run_limit_keys_excl",
     "SELECT pg_advisory_xact_lock($1, k) \
      FROM ( \
-         SELECT DISTINCT horsies.horsies_run_limit_lock_key(u.run_limit_id, u.key_digest) AS k \
+         SELECT DISTINCT perennial.perennial_run_limit_lock_key(u.run_limit_id, u.key_digest) AS k \
          FROM unnest($2::int4[], $3::uuid[]) AS u(run_limit_id, key_digest) \
      ) s \
      ORDER BY k",
@@ -145,7 +145,7 @@ static LOCK_RUN_LIMIT_KEYS_EXCL: TypedStatement = TypedStatement::new(
 
 static CHECK_REGCLASS_EXISTS: TypedStatement = TypedStatement::new(
     "claims_check_regclass_exists",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS exists",
+    "SELECT to_regclass('perennial.' || $1) IS NOT NULL AS exists",
     &[ParameterType::Text],
 );
 
@@ -174,9 +174,9 @@ macro_rules! claim_named_by_the_batch {
 static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
     "claims_begin_update_batch",
     concat!(
-        "UPDATE horsies.horsies_attempt_queue e \
+        "UPDATE perennial.perennial_attempt_queue e \
      SET state = 3, \
-         begun_at = greatest(horsies.horsies_now(), e.claimed_at), \
+         begun_at = greatest(perennial.perennial_now(), e.claimed_at), \
          deadline = ",
         deadline_after_begin!(),
         " \
@@ -186,9 +186,9 @@ static BEGIN_UPDATE_BATCH: TypedStatement = TypedStatement::new(
         " \
        AND e.worker_id = $4 \
        AND e.state = 2 \
-       AND e.lease_until > horsies.horsies_now() \
-       AND e.due_at <= horsies.horsies_now() \
-       AND (e.deadline IS NULL OR e.deadline > horsies.horsies_clock_timestamp()) \
+       AND e.lease_until > perennial.perennial_now() \
+       AND e.due_at <= perennial.perennial_now() \
+       AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
      RETURNING e.task_run_id, e.begun_at, e.deadline"
     ),
     &[
@@ -212,9 +212,9 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
          q.deadline, \
          q.stop_cause, \
          q.stop_requested_at, \
-         horsies.horsies_now() AS db_now, \
-         horsies.horsies_clock_timestamp() AS db_clock \
-     FROM horsies.horsies_attempt_queue q \
+         perennial.perennial_now() AS db_now, \
+         perennial.perennial_clock_timestamp() AS db_clock \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) \
      ORDER BY q.task_run_id",
     &[ParameterType::UuidArray],
@@ -222,7 +222,7 @@ static READ_ATTEMPT_QUEUE_FOR_CLASSIFY: TypedStatement = TypedStatement::new(
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "claims_commit_waits_for_replication",
-    "SELECT horsies.horsies_commit_waits_for_replication()",
+    "SELECT perennial.perennial_commit_waits_for_replication()",
     &[],
 );
 
@@ -232,7 +232,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_park_claimed_attempt",
     "WITH prev AS ( \
          SELECT q.task_run_id, q.route_id, q.queue_stripe, q.cluster_stripe \
-         FROM horsies.horsies_attempt_queue q \
+         FROM perennial.perennial_attempt_queue q \
          WHERE q.task_run_id = $1 \
            AND q.worker_id = $2 \
            AND q.claim_generation = $3 \
@@ -240,9 +240,9 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
          FOR UPDATE \
      ), \
      parked AS ( \
-         UPDATE horsies.horsies_attempt_queue q \
+         UPDATE perennial.perennial_attempt_queue q \
          SET state = 4, \
-             parked_at = horsies.horsies_clock_timestamp(), \
+             parked_at = perennial.perennial_clock_timestamp(), \
              worker_id = NULL, \
              claim_generation = NULL, \
              claimed_at = NULL, \
@@ -255,7 +255,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
      ) \
      SELECT \
          p.route_id, \
-         horsies.horsies_return_attempt_permits(p.route_id, p.queue_stripe, p.cluster_stripe) \
+         perennial.perennial_return_attempt_permits(p.route_id, p.queue_stripe, p.cluster_stripe) \
      FROM parked p",
     &[
         ParameterType::Uuid,
@@ -267,7 +267,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
 static END_BEGIN_DEADLINE_PASSED: TypedStatement = TypedStatement::new(
     "claims_end_begin_deadline_passed",
     "SELECT write_status, ended_at \
-     FROM horsies.horsies_end_task_run( \
+     FROM perennial.perennial_end_task_run( \
          p_task_run_id => $1, \
          p_retention_class_id => $2, \
          p_ended_by => 5::smallint, \
@@ -287,7 +287,7 @@ static END_BEGIN_DEADLINE_PASSED: TypedStatement = TypedStatement::new(
 static END_BEGIN_RUN_ENDING: TypedStatement = TypedStatement::new(
     "claims_end_begin_run_ending",
     "SELECT write_status, ended_at \
-     FROM horsies.horsies_end_task_run( \
+     FROM perennial.perennial_end_task_run( \
          p_task_run_id => $1, \
          p_retention_class_id => $2, \
          p_ended_by => 4::smallint, \
@@ -299,7 +299,7 @@ static END_BEGIN_RUN_ENDING: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_release_attempt",
-    "SELECT horsies.horsies_release_attempt( \
+    "SELECT perennial.perennial_release_attempt( \
          $1, \
          $2, \
          $3, \
@@ -315,7 +315,7 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
     "claims_release_attempt_to_isolated_route",
-    "SELECT horsies.horsies_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
+    "SELECT perennial.perennial_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -325,7 +325,7 @@ static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::
 
 static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_release_begun_attempt",
-    "SELECT horsies.horsies_release_begun_attempt($1, $2, $3) AS outcome",
+    "SELECT perennial.perennial_release_begun_attempt($1, $2, $3) AS outcome",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
@@ -335,7 +335,7 @@ static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
 
 static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_release_unreached_attempt",
-    "SELECT horsies.horsies_release_unreached_attempt( \
+    "SELECT perennial.perennial_release_unreached_attempt( \
          $1, \
          $2, \
          $3, \
@@ -351,7 +351,7 @@ static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
 
 static CALL_RENEW_ATTEMPT_LEASES: TypedStatement = TypedStatement::new(
     "claims_renew_attempt_leases",
-    "SELECT horsies.horsies_renew_attempt_leases( \
+    "SELECT perennial.perennial_renew_attempt_leases( \
          $1, \
          $2::uuid[], \
          $3::bigint[], \
@@ -374,7 +374,7 @@ static POLL_ATTEMPT_STOP_STATES: TypedStatement = TypedStatement::new(
          q.state, \
          q.stop_cause, \
          q.stop_requested_at \
-     FROM horsies.horsies_attempt_queue q \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
 );
@@ -556,7 +556,7 @@ pub struct ClaimWakeUpsOutcome {
     pub left: LeftInRoutes,
 }
 
-/// Retention class partition geometry loaded from `horsies_retention_classes`.
+/// Retention class partition geometry loaded from `perennial_retention_classes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetentionClassMeta {
     Forever,
@@ -564,7 +564,7 @@ pub enum RetentionClassMeta {
 }
 
 impl RetentionClassMeta {
-    /// The stored `kind` of the class (`horsies_retention_classes.kind`). Pure.
+    /// The stored `kind` of the class (`perennial_retention_classes.kind`). Pure.
     pub(crate) const fn kind_code(self) -> i16 {
         match self {
             Self::Period { .. } => 1,
@@ -724,7 +724,7 @@ fn contiguous_seat_ends(
         .collect()
 }
 
-/// Input and execution metadata loaded from `horsies_task_runs` before `begin`.
+/// Input and execution metadata loaded from `perennial_task_runs` before `begin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskRunInputRow {
     pub task_run_id: Uuid,
@@ -844,7 +844,7 @@ pub struct StopRequestFacts {
 /// read it. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming the attempt for a code outside
-/// the CHECK `horsies_attempt_queue_stop_by_state` (3, 4, 6, 7).
+/// the CHECK `perennial_attempt_queue_stop_by_state` (3, 4, 6, 7).
 fn stop_cause_of(
     statement: &'static str,
     task_run_id: Uuid,
@@ -858,7 +858,7 @@ fn stop_cause_of(
     })
 }
 
-/// What the end statement `horsies_end_task_run` answered to a begin that
+/// What the end statement `perennial_end_task_run` answered to a begin that
 /// owes an end (the deadline passed, or the owning run is ending).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BeginEndWrite {
@@ -897,7 +897,7 @@ impl BeginEndWrite {
     }
 }
 
-/// Reads the `write_status` and `ended_at` that `horsies_end_task_run`
+/// Reads the `write_status` and `ended_at` that `perennial_end_task_run`
 /// answered for one item. Pure.
 ///
 /// Errors: [`RowDecodeError::Shape`] naming `statement` for a status that is
@@ -913,14 +913,14 @@ fn begin_end_write_of(
         ("APPLIED" | "ALREADY_APPLIED", Some(ended_at)) => Ok(BeginEndWrite::Ended { ended_at }),
         ("APPLIED" | "ALREADY_APPLIED", None) => Err(RowDecodeError::Shape {
             statement,
-            reason: format!("horsies_end_task_run answered {status} and no ended_at"),
+            reason: format!("perennial_end_task_run answered {status} and no ended_at"),
         }),
         ("LOST_CLAIM", _) => Ok(BeginEndWrite::LostClaim),
         ("SOURCE_STATE_CONFLICT", _) => Ok(BeginEndWrite::SourceStateConflict),
         ("TASK_ABSENT", _) => Ok(BeginEndWrite::TaskAbsent),
         (other, _) => Err(RowDecodeError::Shape {
             statement,
-            reason: format!("unexpected horsies_end_task_run write_status {other:?}"),
+            reason: format!("unexpected perennial_end_task_run write_status {other:?}"),
         }),
     }
 }
@@ -953,7 +953,7 @@ pub enum BeginAttemptOutcome {
     /// The end statement answered `TASK_ABSENT`: no task run and no end row
     /// exist for the id. Nothing was written.
     TaskAbsent,
-    /// Attempt row was already removed and its terminal row exists in `horsies_task_run_ends`.
+    /// Attempt row was already removed and its terminal row exists in `perennial_task_run_ends`.
     AlreadyEnded {
         ended_at: DateTime<Utc>,
         outcome: i16,
@@ -963,9 +963,9 @@ pub enum BeginAttemptOutcome {
     MissingLeaf { leaf_name: String },
     /// Claim lease had expired before `begin`; released back to `state = 1` in this tx.
     LeaseExpired,
-    /// Claim lease is live but `due_at > horsies_now()` (e.g., probation retry waiting).
+    /// Claim lease is live but `due_at > perennial_now()` (e.g., probation retry waiting).
     NotDue { due_at: DateTime<Utc> },
-    /// Deadline passed before `begin`; ended via `horsies_end_task_run` (`ended_by = 5`).
+    /// Deadline passed before `begin`; ended via `perennial_end_task_run` (`ended_by = 5`).
     DeadlinePassed { ended_at: DateTime<Utc> },
     /// Owning workflow run is paused (`state = 2`); parked (`state = 4`) with permits returned.
     RunPaused,
@@ -1120,8 +1120,8 @@ pub enum AttemptStopState {
 // Leaf naming helpers
 // ---------------------------------------------------------------------------
 
-/// Computes the exact leaf table name for `id` in `table` (`horsies_task_runs`,
-/// `horsies_task_run_ends`, or `horsies_workflow_runs`).
+/// Computes the exact leaf table name for `id` in `table` (`perennial_task_runs`,
+/// `perennial_task_run_ends`, or `perennial_workflow_runs`).
 ///
 /// Uses [`uuid_time_birth_at`] so both client UUIDv7 and engine-minted UUIDv8 ids
 /// map cleanly to their birth leaf.
@@ -1325,7 +1325,7 @@ async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<
 // ---------------------------------------------------------------------------
 
 /// Reads task run input bytes and execution options from the exact leaf
-/// partition(s) of `horsies_task_runs` before running `begin`, and the seat
+/// partition(s) of `perennial_task_runs` before running `begin`, and the seat
 /// ends of the attempts that each claimed attempt replaces (one primary
 /// key range read of its superseded attempt rows, attempt − 1 down, newest
 /// first, at most [`FRESH_RULE_PROBE_DEPTH`] rows, in the leaf of the same
@@ -1340,7 +1340,7 @@ async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<
 /// primary key, once per claimed attempt, with no sort. Missing
 /// leaves (`42P01`) are reported cleanly per task run in
 /// [`TaskRunInputReadOutcome::missing_leaves`], named by the leaf of
-/// `horsies_task_runs`: the coverage pass creates and drops the task fact
+/// `perennial_task_runs`: the coverage pass creates and drops the task fact
 /// tables of one period together.
 ///
 /// Errors: a failed statement; a row of one key, or its superseded attempt rows,
@@ -1398,15 +1398,15 @@ fn input_keys_by_leaf(
         )?;
         let leaf = InputLeaf {
             retention_class_id: class,
-            task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
+            task_runs: retention_leaf_name("perennial_task_runs", key.task_run_id, class, meta)?,
             superseded_attempts: retention_leaf_name(
-                "horsies_task_run_superseded_attempts",
+                "perennial_task_run_superseded_attempts",
                 key.task_run_id,
                 class,
                 meta,
             )?,
             workflow_runs: retention_leaf_name(
-                "horsies_workflow_runs",
+                "perennial_workflow_runs",
                 key.task_run_id,
                 class,
                 meta,
@@ -1431,7 +1431,7 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
         true => (
             "w.root_workflow_run_id AS owner_root",
             format!(
-                "LEFT JOIN horsies.{workflow_runs} w \
+                "LEFT JOIN perennial.{workflow_runs} w \
                    ON w.id = t.workflow_run_id AND w.retention_class_id = $2 ",
                 workflow_runs = leaf.workflow_runs
             ),
@@ -1458,22 +1458,22 @@ fn input_read_sql(leaf: &InputLeaf, owned: bool) -> String {
              {origin_columns}, \
              {owner_origin_columns}, \
              {owner_column}, \
-             (SELECT sn.name FROM horsies.horsies_schedule_names sn \
+             (SELECT sn.name FROM perennial.perennial_schedule_names sn \
               WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name, \
              p.attempts AS replaced_attempts, \
              p.seat_ends AS replaced_seat_ends \
          FROM unnest($1::uuid[], $3::int2[]) AS c(id, attempt) \
          CROSS JOIN LATERAL ( \
-             SELECT r.* FROM horsies.{task_runs} r \
+             SELECT r.* FROM perennial.{task_runs} r \
              WHERE r.id = c.id AND r.retention_class_id = $2 \
              OFFSET 0 \
          ) t \
-         LEFT JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+         LEFT JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
          {owner_join}\
          LEFT JOIN LATERAL ( \
              SELECT array_agg(s.attempt ORDER BY s.attempt DESC) AS attempts, \
                     array_agg(s.ended_how ORDER BY s.attempt DESC) AS seat_ends \
-             FROM (SELECT s.attempt, s.ended_how FROM horsies.{superseded} s \
+             FROM (SELECT s.attempt, s.ended_how FROM perennial.{superseded} s \
                    WHERE s.task_run_id = c.id AND s.retention_class_id = $2 \
                      AND s.attempt BETWEEN c.attempt - $4 AND c.attempt - 1 \
                    ORDER BY s.attempt DESC LIMIT $4) s \
@@ -1669,7 +1669,7 @@ fn decode_task_run_input_row(
     let options_encoded = options_encoded.ok_or_else(|| {
         ContractBreach::row_missing(
             format!("the options {options_id} of task run {task_run_id}"),
-            "horsies_task_options",
+            "perennial_task_options",
         )
     })?;
     Ok(TaskRunInputRow {
@@ -1761,7 +1761,7 @@ async fn probe_workflow_states_in(
         let wf_id = item.owner_of_step()?;
         let meta = item.registered_class(class_meta)?;
         let leaf_name = retention_leaf_name(
-            "horsies_workflow_runs",
+            "perennial_workflow_runs",
             wf_id,
             item.retention_class_id,
             meta,
@@ -1783,7 +1783,7 @@ async fn probe_workflow_states_in(
         }
         let sql = format!(
             "SELECT id, state \
-             FROM horsies.{leaf_name} \
+             FROM perennial.{leaf_name} \
              WHERE id = ANY($1::uuid[]) \
                AND retention_class_id = $2"
         );
@@ -1833,7 +1833,7 @@ async fn probe_ended_task_run_in(
 ) -> Result<BeginAttemptOutcome, BrokerError> {
     let meta = item.registered_class(class_meta)?;
     let leaf_name = retention_leaf_name(
-        "horsies_task_run_ends",
+        "perennial_task_run_ends",
         item.task_run_id,
         item.retention_class_id,
         meta,
@@ -1843,7 +1843,7 @@ async fn probe_ended_task_run_in(
     }
     let sql = format!(
         "SELECT ended_at, outcome, ended_by \
-         FROM horsies.{leaf_name} \
+         FROM perennial.{leaf_name} \
          WHERE task_run_id = $1 \
            AND retention_class_id = $2"
     );
@@ -2039,7 +2039,7 @@ async fn classify_unbegun(
             continue;
         }
 
-        // Case 3: Lease expired (`lease_until <= horsies_now()`).
+        // Case 3: Lease expired (`lease_until <= perennial_now()`).
         if live.lease_until.is_some_and(|until| until <= live.db_now) {
             let null_delay: Option<i64> = None;
             let rel_stmt = CALL_RELEASE_ATTEMPT
@@ -2061,7 +2061,7 @@ async fn classify_unbegun(
             continue;
         }
 
-        // Case 4: Not due (`due_at > horsies_now()`, e.g., fresh-process probation wait).
+        // Case 4: Not due (`due_at > perennial_now()`, e.g., fresh-process probation wait).
         if live.due_at > live.db_now {
             outcomes.insert(
                 item.task_run_id,
@@ -2072,11 +2072,11 @@ async fn classify_unbegun(
             continue;
         }
 
-        // Case 5: Deadline passed (`deadline <= horsies_clock_timestamp()`).
+        // Case 5: Deadline passed (`deadline <= perennial_clock_timestamp()`).
         if live.deadline.is_some_and(|dl| dl <= live.db_clock) {
             let ends_meta = item.registered_class(class_meta)?;
             let ends_leaf = retention_leaf_name(
-                "horsies_task_run_ends",
+                "perennial_task_run_ends",
                 item.task_run_id,
                 item.retention_class_id,
                 ends_meta,
@@ -2157,7 +2157,7 @@ async fn classify_unbegun(
                 WorkflowStateProbe::State(4 | 5 | 7 | 8 | 9 | 10) => {
                     let ends_meta = item.registered_class(class_meta)?;
                     let ends_leaf = retention_leaf_name(
-                        "horsies_task_run_ends",
+                        "perennial_task_run_ends",
                         item.task_run_id,
                         item.retention_class_id,
                         ends_meta,
@@ -2539,18 +2539,18 @@ const BEGIN_UPDATE_STEPS_STATEMENT: &str = "claims_begin_update_batch_steps";
 /// begins after it.
 fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
     format!(
-        "UPDATE horsies.horsies_attempt_queue e \
+        "UPDATE perennial.perennial_attempt_queue e \
          SET state = 3, \
-             begun_at = greatest(horsies.horsies_clock_timestamp(), e.claimed_at), \
+             begun_at = greatest(perennial.perennial_clock_timestamp(), e.claimed_at), \
              deadline = {deadline} \
          WHERE e.task_run_id = ANY($1::uuid[]) \
            AND {named_claim} \
            AND e.worker_id = $4 \
            AND e.state = 2 \
-           AND e.lease_until > horsies.horsies_now() \
-           AND e.due_at <= horsies.horsies_now() \
-           AND (e.deadline IS NULL OR e.deadline > horsies.horsies_clock_timestamp()) \
-           AND (SELECT w.state FROM horsies.{workflow_runs_leaf} w \
+           AND e.lease_until > perennial.perennial_now() \
+           AND e.due_at <= perennial.perennial_now() \
+           AND (e.deadline IS NULL OR e.deadline > perennial.perennial_clock_timestamp()) \
+           AND (SELECT w.state FROM perennial.{workflow_runs_leaf} w \
                 WHERE w.id = e.workflow_run_id \
                   AND w.retention_class_id = $5) = 1 \
          RETURNING e.task_run_id, e.begun_at, e.deadline",
@@ -2576,7 +2576,7 @@ async fn update_group_b_in(
         let class = item.retention_class_id;
         let meta = item.registered_class(class_meta)?;
         let owner = item.owner_of_step()?;
-        let leaf = retention_leaf_name("horsies_workflow_runs", owner, class, meta)?;
+        let leaf = retention_leaf_name("perennial_workflow_runs", owner, class, meta)?;
         by_leaf.entry((class, leaf)).or_default().push(item);
     }
     for ((class, leaf), mut update_items) in by_leaf {
@@ -2709,7 +2709,7 @@ pub(crate) async fn begin_attempt_batch(
 // ---------------------------------------------------------------------------
 
 /// Releases a claimed-not-begun (`state = 2`) attempt back to waiting (`state = 1`)
-/// via `horsies_release_attempt`, returning its queue/cluster permits and owing a
+/// via `perennial_release_attempt`, returning its queue/cluster permits and owing a
 /// route wake notice.
 pub async fn release_attempt(
     pool: &CorePool,
@@ -2772,7 +2772,7 @@ fn release_attempt_outcome_of(
         "TASK_ABSENT" => Ok(ReleaseAttemptOutcome::TaskAbsent),
         other => Err(RowDecodeError::Shape {
             statement: statement.name(),
-            reason: format!("unexpected horsies_release_attempt outcome {other:?}"),
+            reason: format!("unexpected perennial_release_attempt outcome {other:?}"),
         }
         .into()),
     }
@@ -2780,7 +2780,7 @@ fn release_attempt_outcome_of(
 
 /// Releases a claimed-not-begun (`state = 2`) attempt back to waiting
 /// (`state = 1`) on the `ISOLATED` route of its queue, via
-/// `horsies_release_attempt_to_isolated_route`: for a worker whose body of the
+/// `perennial_release_attempt_to_isolated_route`: for a worker whose body of the
 /// task does not run on the seats of the route that it claimed. The attempt
 /// number, the due time and the priority stay; the permits return and the wake
 /// notice of the new route is owed (drained after the commit on `Released`).
@@ -2815,7 +2815,7 @@ pub(crate) async fn release_attempt_to_isolated_route(
 }
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
-/// `horsies_release_begun_attempt`: the release of a body that returned at a
+/// `perennial_release_begun_attempt`: the release of a body that returned at a
 /// worker drain. Effects: one drain-release row (the attempt began, and this
 /// worker released it), then the queue row returns to waiting; its permits
 /// return and a route wake notice is owed (drained after the commit on
@@ -2854,7 +2854,7 @@ pub async fn release_begun_attempt(
         other => {
             return Err(RowDecodeError::Shape {
                 statement: CALL_RELEASE_BEGUN_ATTEMPT.name(),
-                reason: format!("unexpected horsies_release_begun_attempt outcome {other:?}"),
+                reason: format!("unexpected perennial_release_begun_attempt outcome {other:?}"),
             }
             .into())
         }
@@ -2866,7 +2866,7 @@ pub async fn release_begun_attempt(
 }
 
 /// Releases an attempt that no child process took back to waiting
-/// (`state = 1`) via `horsies_release_unreached_attempt`: a claimed one
+/// (`state = 1`) via `perennial_release_unreached_attempt`: a claimed one
 /// (`state = 2`) or one that the worker parent began (`state = 3`), whichever
 /// the row has. Effects: the permits return, a route wake notice is owed
 /// (drained after the commit on `Released`), the deadline before the first
@@ -2915,7 +2915,7 @@ pub async fn release_unreached_attempt(
         other => {
             return Err(RowDecodeError::Shape {
                 statement: CALL_RELEASE_UNREACHED_ATTEMPT.name(),
-                reason: format!("unexpected horsies_release_unreached_attempt outcome {other:?}"),
+                reason: format!("unexpected perennial_release_unreached_attempt outcome {other:?}"),
             }
             .into())
         }
@@ -2927,7 +2927,7 @@ pub async fn release_unreached_attempt(
 }
 
 /// Extends `lease_until` for claimed-not-begun (`state = 2`) attempts owned by
-/// `worker_id` via `horsies_renew_attempt_leases`.
+/// `worker_id` via `perennial_renew_attempt_leases`.
 pub async fn renew_attempt_leases(
     pool: &CorePool,
     log: StatementLog,
@@ -2967,7 +2967,7 @@ pub async fn renew_attempt_leases(
     })
 }
 
-/// Polls `horsies_attempt_queue` for a set of `(task_run_id, claim_generation)`
+/// Polls `perennial_attempt_queue` for a set of `(task_run_id, claim_generation)`
 /// pairs owned by `worker_id`, classifying each as running, stop-requested
 /// (`state = 5`), claimed-not-begun, or claim-lost.
 pub(crate) async fn poll_attempt_stop_states(
@@ -3062,7 +3062,7 @@ pub(crate) async fn poll_attempt_stop_states(
             AttemptQueueState::Claimed => AttemptStopState::ClaimedNotBegun,
             // The fence above matched the worker and the generation, which
             // only a claimed, begun or stopped entry holds
-            // (CHECK `horsies_attempt_queue_worker_by_state`).
+            // (CHECK `perennial_attempt_queue_worker_by_state`).
             AttemptQueueState::Waiting
             | AttemptQueueState::Parked
             | AttemptQueueState::WaitsForLimitPlace
@@ -3071,7 +3071,7 @@ pub(crate) async fn poll_attempt_stop_states(
                     statement: POLL_ATTEMPT_STOP_STATES.name(),
                     reason: format!(
                         "attempt {task_run_id} in queue state {} holds a worker and a claim \
-                         generation (CHECK horsies_attempt_queue_worker_by_state)",
+                         generation (CHECK perennial_attempt_queue_worker_by_state)",
                         raw.state
                     ),
                 }
@@ -3091,7 +3091,7 @@ mod stop_cause_tests {
     #[test]
     fn each_stored_stop_cause_decodes_and_another_code_is_a_defect() {
         let attempt = Uuid::from_u128(5);
-        // The codes of CHECK horsies_attempt_queue_stop_by_state.
+        // The codes of CHECK perennial_attempt_queue_stop_by_state.
         for (code, cause) in [
             (3, AttemptStopCause::TaskRunCancel),
             (4, AttemptStopCause::WorkflowRunEnding),

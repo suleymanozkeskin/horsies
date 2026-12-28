@@ -1,6 +1,6 @@
 //! Bounded worker relay for same-database held caller commands
-//! (`horsies_caller_commands`, `state = 1`) and separate app-database outbox
-//! rows (`horsies_app_outbox`, in the declared schema of each app database).
+//! (`perennial_caller_commands`, `state = 1`) and separate app-database outbox
+//! rows (`perennial_app_outbox`, in the declared schema of each app database).
 //! Each separate app database is relayed when its relay wake says (the
 //! `wake` module): at a notice and at a safety pass, or at a poll interval.
 //!
@@ -9,7 +9,7 @@
 //!   tries at most `RELAY_BATCH` (64) commands, reads the stop of its relay
 //!   before each, and passes over the commands that stay queued. The next pass
 //!   goes on behind the last tried command (the `walk` module).
-//! - Lock order: the caller command row in `horsies_caller_commands` is locked
+//! - Lock order: the caller command row in `perennial_caller_commands` is locked
 //!   FIRST (via `FOR UPDATE SKIP LOCKED` for same-DB held rows, or via the
 //!   primary-key `INSERT ... ON CONFLICT (command_id) DO NOTHING` placeholder
 //!   for separate app-DB outbox rows), before any apply advisory locks or
@@ -40,7 +40,7 @@
 //!   signal-or-start calls (`kind = 5`, its start in repeat mode), so commands
 //!   that sat queued past
 //!   `MAX_CLIENT_CLOCK_SKEW_SECS` still apply cleanly. Every kind comes from
-//!   either source: a held row on the horsies database or an outbox row of a
+//!   either source: a held row on the Perennial database or an outbox row of a
 //!   separate app database.
 //! - A held signal whose run does not exist stays queued while a queued
 //!   command can still make that run (the `start_of_run` module). It is not a
@@ -66,10 +66,10 @@
 //!   out of its own time. Only a failure that the next command would meet too (a
 //!   lost connection, a full server such as `53200`) ends the pass.
 //! - Separate app-database outbox relay commits the `state = 2` row in
-//!   `horsies_caller_commands` on the horsies database FIRST, and only THEN
-//!   deletes the row from `horsies_app_outbox` on the app database. If the
-//!   worker crashes between the horsies commit and the app-DB delete, the next
-//!   relay sees the existing `state = 2` row on the horsies database and
+//!   `perennial_caller_commands` on the Perennial database FIRST, and only THEN
+//!   deletes the row from `perennial_app_outbox` on the app database. If the
+//!   worker crashes between the Perennial commit and the app-DB delete, the next
+//!   relay sees the existing `state = 2` row on the Perennial database and
 //!   deletes the app-DB row idempotently without re-applying.
 
 use std::collections::HashSet;
@@ -146,7 +146,7 @@ pub(crate) use app_databases::{AppDatabaseRelayOutcome, AppDatabaseRelayReport};
 pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutboxRelays};
 #[cfg(test)]
 pub(crate) use pass::{
-    apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
+    apply_outbox_row_to_perennial, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
 };
 pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs};
 pub use pass::{
@@ -177,16 +177,16 @@ pub(crate) use walk::RelayWalk;
 /// read tests it on the locked row, and it finds the row by its primary key.
 static LOCK_FIRST_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_lock_first_queued_caller_command",
-    "SELECT c.command_id, c.queued_at, c.kind, c.payload, horsies.horsies_now() AS read_at, \
+    "SELECT c.command_id, c.queued_at, c.kind, c.payload, perennial.perennial_now() AS read_at, \
             set_config('lock_timeout', $1, true) AS lock_wait \
      FROM ( \
          SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
-         FROM horsies.horsies_caller_commands q \
+         FROM perennial.perennial_caller_commands q \
          WHERE q.applied_at IS NULL \
            AND q.kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
          ORDER BY q.queued_at ASC, q.command_id ASC \
      ) AS oldest \
-     JOIN horsies.horsies_caller_commands c ON c.command_id = oldest.command_id \
+     JOIN perennial.perennial_caller_commands c ON c.command_id = oldest.command_id \
      WHERE c.state = 1 \
      ORDER BY oldest.queued_at ASC \
      LIMIT 1 \
@@ -205,14 +205,14 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
             set_config('lock_timeout', $4, true) AS lock_wait \
      FROM ( \
          SELECT DISTINCT ON (q.queued_at) q.queued_at, q.command_id \
-         FROM horsies.horsies_caller_commands q \
+         FROM perennial.perennial_caller_commands q \
          WHERE q.applied_at IS NULL \
            AND q.kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
            AND (q.queued_at, q.command_id) > ($1, $2) \
            AND q.queued_at <= $3 \
          ORDER BY q.queued_at ASC, q.command_id ASC \
      ) AS oldest \
-     JOIN horsies.horsies_caller_commands c ON c.command_id = oldest.command_id \
+     JOIN perennial.perennial_caller_commands c ON c.command_id = oldest.command_id \
      WHERE c.state = 1 \
      ORDER BY oldest.queued_at ASC \
      LIMIT 1 \
@@ -227,9 +227,9 @@ static LOCK_NEXT_QUEUED_CALLER_COMMAND: TypedStatement = TypedStatement::new(
 
 static COMPLETE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_complete_caller_command",
-    "UPDATE horsies.horsies_caller_commands \
+    "UPDATE perennial.perennial_caller_commands \
      SET state = 2::smallint, \
-         applied_at = horsies.horsies_now(), \
+         applied_at = perennial.perennial_now(), \
          answer = $2, \
          answer_detail = $3, \
          payload = NULL \
@@ -253,10 +253,10 @@ static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
     "WITH relay_lock AS ( \
          SELECT pg_try_advisory_xact_lock($3, hashtext($4)) AS held \
      ), claimed AS ( \
-         INSERT INTO horsies.horsies_caller_commands ( \
+         INSERT INTO perennial.perennial_caller_commands ( \
              command_id, queued_at, applied_at, kind, state, answer, payload, answer_detail \
          ) \
-         SELECT $1, horsies.horsies_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL \
+         SELECT $1, perennial.perennial_now(), NULL, $2, 1::smallint, NULL, '\\x00'::bytea, NULL \
          FROM relay_lock \
          WHERE relay_lock.held \
          ON CONFLICT (command_id) DO NOTHING \
@@ -278,43 +278,43 @@ static CLAIM_OUTBOX_COMMAND_SLOT: TypedStatement = TypedStatement::new(
 static READ_EXISTING_COMMAND_STATE: TypedStatement = TypedStatement::new(
     "relay_read_existing_command_state",
     "SELECT state \
-     FROM horsies.horsies_caller_commands \
+     FROM perennial.perennial_caller_commands \
      WHERE command_id = $1 \
      FOR SHARE",
     &[ParameterType::Uuid],
 );
 
 static SAVEPOINT_RELAY_APPLY: SqlScript =
-    SqlScript::new("relay_savepoint_apply", "SAVEPOINT horsies_relay_apply");
+    SqlScript::new("relay_savepoint_apply", "SAVEPOINT perennial_relay_apply");
 static RELEASE_SAVEPOINT_RELAY_APPLY: SqlScript = SqlScript::new(
     "relay_release_savepoint_apply",
-    "RELEASE SAVEPOINT horsies_relay_apply",
+    "RELEASE SAVEPOINT perennial_relay_apply",
 );
 static ROLLBACK_SAVEPOINT_RELAY_APPLY: SqlScript = SqlScript::new(
     "relay_rollback_savepoint_apply",
-    "ROLLBACK TO SAVEPOINT horsies_relay_apply",
+    "ROLLBACK TO SAVEPOINT perennial_relay_apply",
 );
 static SAVEPOINT_RELAY_LEAF: SqlScript =
-    SqlScript::new("relay_savepoint_leaf", "SAVEPOINT horsies_relay_leaf");
+    SqlScript::new("relay_savepoint_leaf", "SAVEPOINT perennial_relay_leaf");
 static RELEASE_SAVEPOINT_RELAY_LEAF: SqlScript = SqlScript::new(
     "relay_release_savepoint_leaf",
-    "RELEASE SAVEPOINT horsies_relay_leaf",
+    "RELEASE SAVEPOINT perennial_relay_leaf",
 );
 static ROLLBACK_SAVEPOINT_RELAY_LEAF: SqlScript = SqlScript::new(
     "relay_rollback_savepoint_leaf",
-    "ROLLBACK TO SAVEPOINT horsies_relay_leaf",
+    "ROLLBACK TO SAVEPOINT perennial_relay_leaf",
 );
 
 static RELAY_CHECK_RERUN_SOURCE_LIVE: TypedStatement = TypedStatement::new(
     "relay_check_rerun_source_live",
-    "SELECT 1 AS live FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+    "SELECT 1 AS live FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     &[ParameterType::Uuid],
 );
 
 static RELAY_LOAD_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
     "relay_load_family_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE family = $1 \
        AND ($2::smallint IS NULL OR retention_class_id = $2) \
      ORDER BY retention_class_id ASC",
@@ -327,7 +327,7 @@ static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
         "SELECT ",
         range_absence_columns!(),
         " \
-     FROM horsies.horsies_retention_classes rc JOIN ",
+     FROM perennial.perennial_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$3"),
         " \
      WHERE rc.family = $1 \
@@ -341,7 +341,7 @@ static RELAY_PROBE_COVERING_RANGES: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// One queued row fetched from `horsies_app_outbox` on a separate app database.
+/// One queued row fetched from `perennial_app_outbox` on a separate app database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppOutboxRow {
     pub command_id: Uuid,
@@ -357,17 +357,17 @@ pub struct RefusedCall {
     pub refusal: HeldCallRefusalNotice,
 }
 
-/// Outcome of applying one [`AppOutboxRow`] to the horsies database before
+/// Outcome of applying one [`AppOutboxRow`] to the Perennial database before
 /// deleting the app-database outbox row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxApplyOutcome {
-    /// Applied and committed in `horsies_caller_commands` (`state = 2`).
+    /// Applied and committed in `perennial_caller_commands` (`state = 2`).
     Applied,
     /// Single keyed send replayed an existing task run (`state = 2, answer = 2`).
     KeyReplayed,
     /// Durably refused at apply time (`state = 2, answer = 3`).
     Refused(RefusedCall),
-    /// Row was already committed in `horsies_caller_commands` (`state = 2`) by
+    /// Row was already committed in `perennial_caller_commands` (`state = 2`) by
     /// a prior relay run before a crash or by a concurrent worker. Nothing was
     /// re-applied; the app-database outbox row may now be deleted safely.
     AlreadyApplied,
@@ -398,8 +398,8 @@ pub enum OutboxApplyOutcome {
 }
 
 impl OutboxApplyOutcome {
-    /// Whether the horsies database durably holds the `state = 2` command
-    /// record, making deletion from `horsies_app_outbox` crash-safe.
+    /// Whether the Perennial database durably holds the `state = 2` command
+    /// record, making deletion from `perennial_app_outbox` crash-safe.
     pub const fn safe_to_delete_app_outbox_row(self) -> bool {
         matches!(
             self,
@@ -413,7 +413,7 @@ impl OutboxApplyOutcome {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RelayLockMeeting {
     /// The pass took the relay lock at every row it reached (always so for
-    /// the held commands of the horsies database, which take no relay lock).
+    /// the held commands of the Perennial database, which take no relay lock).
     #[default]
     NotMet,
     /// Another relay held the lock at the outbox row `command_id`: the pass
@@ -432,7 +432,7 @@ pub struct RelayPassReport {
     /// in pass order.
     pub refused: Vec<RefusedCall>,
     /// Separate app-DB outbox rows whose `state = 2` record already existed on
-    /// the horsies database (crash-replay cleanup without re-applying).
+    /// the Perennial database (crash-replay cleanup without re-applying).
     pub already_applied_cleaned: usize,
     /// Commands that stay queued for a reason that passes by itself: a key that
     /// moved in every try, and the command of
@@ -559,7 +559,7 @@ enum InnerTxApplyResult {
 
 /// Deletes one already-committed outbox row from the table of `outbox` on
 /// the separate app database. Must only be called AFTER
-/// [`apply_outbox_row_to_horsies`] committed on the horsies database.
+/// [`apply_outbox_row_to_perennial`] committed on the Perennial database.
 pub(crate) async fn delete_app_outbox_row(
     app_pool: &CorePool,
     outbox: &AppOutbox,
@@ -720,7 +720,7 @@ async fn apply_outbox_names_command(
 enum KnownPayload {
     /// The names of a call, which the relay resolves: an outbox row.
     Names,
-    /// The prepared call: a held row of the horsies database.
+    /// The prepared call: a held row of the Perennial database.
     Prepared,
 }
 
@@ -1074,9 +1074,9 @@ async fn verify_rerun_source_in_tx(
             })
         })?;
 
-        let ends_leaf = retention_leaf_name("horsies_task_run_ends", source_id, class_id, meta)?;
+        let ends_leaf = retention_leaf_name("perennial_task_run_ends", source_id, class_id, meta)?;
         let sql = format!(
-            "SELECT outcome FROM horsies.{ends_leaf} WHERE task_run_id = $1 AND retention_class_id = $2"
+            "SELECT outcome FROM perennial.{ends_leaf} WHERE task_run_id = $1 AND retention_class_id = $2"
         );
         log.log_script(&SAVEPOINT_RELAY_LEAF);
         tx.run_script(&SAVEPOINT_RELAY_LEAF, deadline)
@@ -1309,9 +1309,9 @@ mod tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, ReplayedRunEnd};
     use crate::broker::outbox::{
-        call_answer_horsies, call_answer_outbox, ensure_app_outbox_schema, outbox_send_batch_in_tx,
-        outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx, AppOutbox,
-        AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
+        call_answer_outbox, call_answer_perennial, ensure_app_outbox_schema,
+        outbox_send_batch_in_tx, outbox_send_in_tx, send_batch_in_caller_tx, send_in_caller_tx,
+        AppOutbox, AppliedCommandOutcome, BatchAppliedItem, CallAnswerOutcome, CallerBatchOutcome,
         CallerSendOutcome, FIXTURE_RETENTION,
     };
     use crate::broker::pools::session_core_pool_for_test_url;
@@ -1387,8 +1387,8 @@ mod tests {
 
         // Verify relay notice was owed.
         let owed_count: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
-             WHERE channel = 'horsies_relay' AND payload = 'command'",
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
+             WHERE channel = 'perennial_relay' AND payload = 'command'",
         )
         .fetch_one(&fx.pool)
         .await
@@ -1397,7 +1397,7 @@ mod tests {
 
         // Before relay: CallAnswerOutcome::NotYetApplied.
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call1)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call1)
                 .await
                 .expect("call_answer before relay"),
             CallAnswerOutcome::NotYetApplied
@@ -1415,7 +1415,7 @@ mod tests {
 
         // After relay: Applied(TaskSent) and idempotency key has keep = NULL (Once.forever).
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call1)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call1)
                 .await
                 .expect("call_answer after relay"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskSent {
@@ -1423,7 +1423,7 @@ mod tests {
             })
         );
         let key_keep_is_null: bool = sql::query_scalar(
-            "SELECT keep IS NULL FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+            "SELECT keep IS NULL FROM perennial.perennial_idempotency_keys WHERE subject_id = $1",
         )
         .bind(run_id)
         .fetch_one(&fx.pool)
@@ -1469,7 +1469,7 @@ mod tests {
                 .expect("relay dup");
         assert_eq!(dup_report.replayed, 1);
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_dup)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_dup)
                 .await
                 .expect("call_answer dup"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskKeyReplayed {
@@ -1530,7 +1530,7 @@ mod tests {
                 .expect("relay batch");
         assert_eq!(batch_report.applied, 1);
         assert_eq!(
-            call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_batch)
+            call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_batch)
                 .await
                 .expect("call_answer batch"),
             CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskBatchApplied {
@@ -1671,7 +1671,7 @@ mod tests {
         assert_eq!(report.refused.len(), 2);
         assert_eq!(report.applied, 0);
 
-        match call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_conflict)
+        match call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_conflict)
             .await
             .expect("call_answer conflict")
         {
@@ -1682,7 +1682,7 @@ mod tests {
             other => panic!("expected KeyConflict refusal, got {other:?}"),
         }
 
-        match call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call_full)
+        match call_answer_perennial(&fx.core, StatementLog::Off, &db_name, &call_full)
             .await
             .expect("call_answer full")
         {
@@ -1699,7 +1699,7 @@ mod tests {
 
         // Neither refused command created a task run.
         let leaked: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1::uuid[])",
         )
         .bind(vec![conflict_id, full_id])
         .fetch_one(&fx.pool)
@@ -1717,12 +1717,12 @@ mod tests {
         let outbox = AppOutbox::in_public_schema_without_notice(db_name.clone());
         ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
             .await
-            .expect("install horsies_app_outbox");
+            .expect("install perennial_app_outbox");
         let now = fx.db_now().await;
 
         // Insert 3 commands with strictly increasing UUIDv7 timestamps so
         // `(queued_at, command_id)` ordering is deterministic (1 < 2 < 3):
-        //   1. Single task send (we will simulate crash after horsies commit, before app-DB delete!)
+        //   1. Single task send (we will simulate crash after Perennial commit, before app-DB delete!)
         //   2. Single keyed send with Once.forever
         //   3. 2-item batch send
         let base_ms = now.timestamp_millis();
@@ -1812,12 +1812,12 @@ mod tests {
         .expect("outbox batch 3");
         app_tx.commit(app_deadline).await.expect("commit app tx");
 
-        // Advance horsies clock past skew bound (15 minutes) to prove relay uses Repeat mode.
+        // Advance Perennial clock past skew bound (15 minutes) to prove relay uses Repeat mode.
         let _ = fx.advance_clock(Duration::from_secs(15 * 60)).await;
 
         // Deterministic crash-replay test on command 1:
-        // Step A: fetch row 1 and apply it to horsies DB (commits state = 2 + task run).
-        // Step B: SIMULATE WORKER CRASH — DO NOT delete from horsies_app_outbox!
+        // Step A: fetch row 1 and apply it to Perennial DB (commits state = 2 + task run).
+        // Step B: SIMULATE WORKER CRASH — DO NOT delete from perennial_app_outbox!
         let fetched = fetch_app_outbox_page(
             &app_pool,
             &outbox,
@@ -1830,7 +1830,7 @@ mod tests {
         .into_rows();
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].command_id, id1);
-        let first_apply = apply_outbox_row_to_horsies(
+        let first_apply = apply_outbox_row_to_perennial(
             &fx.core,
             (&app_pool, &outbox),
             StatementLog::Off,
@@ -1842,7 +1842,7 @@ mod tests {
         .expect("apply row 1 before simulated crash");
         assert_eq!(first_apply, OutboxApplyOutcome::Applied);
 
-        // Verify horsies_app_outbox STILL has row 1 (crash before delete), and
+        // Verify perennial_app_outbox STILL has row 1 (crash before delete), and
         // call_answer_outbox sees NotYetApplied while outbox row remains.
         assert_eq!(
             call_answer_outbox(&fx.core, &app_pool, StatementLog::Off, &outbox, &call1)
@@ -1852,7 +1852,7 @@ mod tests {
         );
 
         // Step C: bounded pass of limit = 2 runs after restart:
-        // - Row 1 sees existing state = 2 on horsies DB -> AlreadyApplied (no duplicate!), deletes outbox row 1.
+        // - Row 1 sees existing state = 2 on Perennial DB -> AlreadyApplied (no duplicate!), deletes outbox row 1.
         // - Row 2 applies normally (Once.forever) and deletes outbox row 2.
         // - Row 3 stays queued for the next pass (bounded batch!).
         let pass1 = relay_app_outbox(
@@ -1906,9 +1906,9 @@ mod tests {
         .into_rows();
         assert!(remaining.is_empty());
 
-        // Exact single copy of every task run in horsies DB (zero duplicates!).
+        // Exact single copy of every task run in Perennial DB (zero duplicates!).
         let total_runs: i64 = sql::query_scalar(
-            "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = ANY($1::uuid[])",
+            "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = ANY($1::uuid[])",
         )
         .bind(vec![id1, id2, id3a, id3b])
         .fetch_one(&fx.pool)
@@ -1951,7 +1951,7 @@ mod tests {
         );
 
         // 4. Separate app-DB outbox refusal (KeyConflict) commits state = 2,
-        //    answer = 3 on horsies DB, deletes app-DB outbox row, and returns
+        //    answer = 3 on Perennial DB, deletes app-DB outbox row, and returns
         //    CallAnswerOutcome::RefusedAtApply(KeyConflict).
         let now_conflict = fx.db_now().await;
         let conflict_id = fx.mint_id_at_db_now().await;

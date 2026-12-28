@@ -118,7 +118,7 @@ pub fn render_reason_codes_module() -> String {
 
 #[cfg(test)]
 mod tests {
-    use horsies_core::catalog::{
+    use perennial_core::catalog::{
         BuiltInCode, CancelCause, DeadlineCause, DeployCode, InvalidCallCode, TransientCode,
         WorkflowFailureCause,
     };

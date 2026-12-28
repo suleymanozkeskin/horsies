@@ -1,9 +1,9 @@
 //! The error classes of the core's catalogs, as static data for clients.
 //!
 //! An error enum of the core has one variant per error class that the core
-//! produces. `#[derive(horsies_core_derive::ErrorCatalog)]` records, per
+//! produces. `#[derive(perennial_core_derive::ErrorCatalog)]` records, per
 //! variant, the class: its name, its doc (the variant's `///` lines),
-//! and its slots in order. `horsies-codegen` renders the classes
+//! and its slots in order. `perennial-codegen` renders the classes
 //! and the union of each catalog from [`ERROR_CATALOGS`], so a class is
 //! named once, here. The classes that only one client produces stay in
 //! that client; each public union of a client is a generated union plus them.
@@ -30,7 +30,7 @@
 //! types.
 //!
 //! A client builds the class of a value from [`ErrorClassValues`]
-//! (`#[derive(horsies_core_derive::ErrorClassValues)]`): the values of the
+//! (`#[derive(perennial_core_derive::ErrorClassValues)]`): the values of the
 //! instance slots, by name, in the class's order. The `cause` slot is
 //! built from the variant's typed cause (`#[error_slot(cause)]`, an
 //! [`ExceptionCause`]), so the class keeps the cause's own text. A
@@ -165,7 +165,7 @@ pub trait ErrorEnum: 'static {
 }
 
 /// An error enum whose instance slot values the derive generates
-/// (`#[derive(horsies_core_derive::ErrorClassValues)]`). Each variant with
+/// (`#[derive(perennial_core_derive::ErrorClassValues)]`). Each variant with
 /// a `cause` slot carries its typed cause.
 pub trait ErrorClassValues: ErrorEnum {
     /// The values of the instance slots of this value's class
@@ -366,7 +366,7 @@ pub struct ExceptionClass {
 }
 
 /// A row that the database returned does not satisfy the wire contract
-/// (Python `horsies.core.lifecycle.outcomes.OutcomeDecodeError`;
+/// (Python `perennial.core.lifecycle.outcomes.OutcomeDecodeError`;
 /// [`OutcomeDecodeError`] in the core).
 pub const OUTCOME_DECODE_ERROR: ExceptionClass = ExceptionClass {
     module: "lifecycle_errors",
@@ -378,7 +378,7 @@ pub const OUTCOME_DECODE_ERROR: ExceptionClass = ExceptionClass {
 };
 
 /// The database state violates an invariant of the history reads (Python
-/// `horsies.core.history.errors.HistoryContractError`; the core's
+/// `perennial.core.history.errors.HistoryContractError`; the core's
 /// [`HistoryContractSource`]).
 pub const HISTORY_CONTRACT_ERROR: ExceptionClass = ExceptionClass {
     module: "history_errors",
@@ -774,7 +774,7 @@ mod tests {
     }
 
     /// The slots of two broker classes, as Python declares them
-    /// (`clients/python/horsies/core/brokers/result_types.py`).
+    /// (`clients/python/perennial/core/brokers/result_types.py`).
     #[test]
     fn a_class_has_python_s_slots_in_python_s_order() {
         let classes = <DatabaseOperationError as ErrorEnum>::ERROR_CATALOG.classes;
@@ -827,7 +827,7 @@ mod tests {
     }
 
     /// The slots of three send classes, as Python declares them
-    /// (`clients/python/horsies/core/models/task_send_types.py`).
+    /// (`clients/python/perennial/core/models/task_send_types.py`).
     #[test]
     fn a_send_class_has_python_s_slots_in_python_s_order() {
         let classes = <TaskSendError as ErrorEnum>::ERROR_CATALOG.classes;

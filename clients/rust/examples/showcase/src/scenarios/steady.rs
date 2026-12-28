@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use horsies::Client;
+use perennial::Client;
 
 use super::{
     bullet, heading, load_catalog, next_order, prepare_database, register_runtime,
@@ -16,7 +16,7 @@ use crate::tasks::promotions::{
 };
 use crate::workflows::restock::Restock;
 use crate::{simulate, tuning};
-use horsies::{Graph, Task};
+use perennial::{Graph, Task};
 
 pub fn start_fulfillment_hint(order: &Order) {
     say(format!(

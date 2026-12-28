@@ -154,21 +154,21 @@ impl Call {
     /// it counts by.
     fn written_row(&self) -> (&'static str, Uuid) {
         const COMMAND_ROW: &str =
-            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE command_id = $1";
+            "SELECT count(*) FROM perennial.perennial_operator_commands WHERE command_id = $1";
         match self {
             Self::Send(item) => (
-                "SELECT count(*) FROM horsies.horsies_task_runs WHERE id = $1",
+                "SELECT count(*) FROM perennial.perennial_task_runs WHERE id = $1",
                 item.task_run_id,
             ),
             Self::CancelTask(cancel) => (COMMAND_ROW, cancel.command_id),
             Self::Signal(signal) => (
-                "SELECT count(*) FROM horsies.horsies_workflow_run_signals \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_signals \
                  WHERE workflow_run_id = $1",
                 signal.target.workflow_run_id,
             ),
             Self::Command(command) => (COMMAND_ROW, command.command_id),
             Self::Start(start) => (
-                "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
                 start.workflow_run_id,
             ),
         }

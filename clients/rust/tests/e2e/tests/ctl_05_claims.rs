@@ -1,27 +1,27 @@
 //! Scenario CTL-05: the claims desk, a paused durable run that keeps taking facts.
 
-use horsies::{
+use perennial::{
     ChildProcessFacts, ChildProcessState, Client, CommandOutcome, HistoryRow, PauseReason,
     RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause,
     StepFacts, StepKind, StepStateCode, WaitError, WorkerEntry, WorkerStateCode, WorkflowRef,
     WorkflowRunEvent, WorkflowRunState,
     sets::{DurableRunEndReason, WorkflowRunEndCancel, WorkflowRunEndDeadline},
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::claims_desk::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::claims_desk::{
     self as program, ClaimIn, ClaimRef, Evidence, Settled, VerifyRef,
 };
-use horsies_e2e::run_lock::{HeldRunLock, wait_for_step_at_rest};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::run_lock::{HeldRunLock, wait_for_step_at_rest};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -618,7 +618,7 @@ async fn scenario(mode: Mode, cooperative: bool) {
         invariants::check_origin(
             &app,
             &child_ref,
-            &horsies::Origin::SentByRun {
+            &perennial::Origin::SentByRun {
                 run_id: RunId::Workflow(run.id().clone()),
                 step: Some(2),
             },
@@ -666,7 +666,7 @@ async fn ctl_05_bodies_that_ignore_their_stop_request_on_shared_async() {
     scenario(Mode::SharedAsync, false).await;
 }
 
-fn evidence(label: &str) -> horsies::SignalCall<Evidence, std::convert::Infallible> {
+fn evidence(label: &str) -> perennial::SignalCall<Evidence, std::convert::Infallible> {
     program::EVIDENCE.with_match_key(
         Evidence {
             note: label.to_owned(),
@@ -699,7 +699,7 @@ async fn ended_by_the_cancel(app: &Client, run: &ClaimRef) -> Vec<HistoryRow> {
         app,
         run,
         RunEndKind::Cancelled,
-        horsies::ReasonCode::CancelledByOperator,
+        perennial::ReasonCode::CancelledByOperator,
     )
     .await;
     invariants::history(app, run).await
@@ -780,7 +780,7 @@ async fn ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock() {
         matches!(
             &refused,
             SignalOutcome::NotSignaled(
-                horsies::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
+                perennial::sets::SignalReason::SignalRefusedWorkflowRunEnding(_)
             )
         ),
         "the cancel held the lock first: {refused:?}"
@@ -799,8 +799,8 @@ async fn ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies() {
-    use horsies_e2e::harness::live_worker_id;
-    use horsies_e2e::programs::claims_desk::{Done, Label};
+    use perennial_e2e::harness::live_worker_id;
+    use perennial_e2e::programs::claims_desk::{Done, Label};
 
     let mut scenario = Scenario::start(WORKER, "ctl01_no_attempt")
         .await
@@ -889,7 +889,7 @@ async fn ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies(
             &app,
             run,
             RunEndKind::Cancelled,
-            horsies::ReasonCode::CancelledByOperator,
+            perennial::ReasonCode::CancelledByOperator,
         )
         .await;
         let waits: Vec<_> = invariants::steps(&app, run)
@@ -914,9 +914,9 @@ async fn ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
-    use horsies::DurableFunction;
-    use horsies_e2e::harness::live_worker_id;
-    use horsies_e2e::programs::surface_reasons::{self as surface, label_of};
+    use perennial::DurableFunction;
+    use perennial_e2e::harness::live_worker_id;
+    use perennial_e2e::programs::surface_reasons::{self as surface, label_of};
 
     // A paused run does not run its body, so only the engine can quarantine it then: here the wake-up that ran at the
     // pause loses its child process, on a worker whose crash limit is 1.
@@ -987,7 +987,7 @@ async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
         &app,
         &run,
         RunEndKind::Failed,
-        horsies::ReasonCode::FailedByOperator,
+        perennial::ReasonCode::FailedByOperator,
     )
     .await;
     invariants::check_no_stuck_run(&app).await;
@@ -997,8 +997,8 @@ async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_05_a_change_wait_resolves_during_pause() {
-    use horsies_e2e::harness::live_worker_id;
-    use horsies_e2e::programs::claims_desk::{Done, Label};
+    use perennial_e2e::harness::live_worker_id;
+    use perennial_e2e::programs::claims_desk::{Done, Label};
 
     let mut scenario = Scenario::start(WORKER, "ctl05_wait_paused")
         .await
@@ -1154,8 +1154,8 @@ async fn ctl_05_a_change_wait_resolves_during_pause() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_05_a_new_work_call_of_a_running_wake_up_suspends_while_paused() {
-    use horsies_e2e::harness::live_worker_id;
-    use horsies_e2e::programs::claims_desk::{Done, Label};
+    use perennial_e2e::harness::live_worker_id;
+    use perennial_e2e::programs::claims_desk::{Done, Label};
 
     let mut scenario = Scenario::start(WORKER, "ctl05_work_paused")
         .await

@@ -1,4 +1,4 @@
-# horsies API v10: the reason types. A reason says why a call did not happen, or why it may have happened.
+# Perennial API v10: the reason types. A reason says why a call did not happen, or why it may have happened.
 # An outcome is not a reason: no type is a base of both.
 # Every reason has `code`, `retry`, `subject` and `detail`. A reason with one code names it in `code`; a coded reason
 # class names its catalog in `catalog` (its exact codes per call come from the call's profile).
@@ -310,7 +310,7 @@ meaning = "Test runtime: run_until_idle ran max_items items and work is still du
 catalog = "BuiltInCode | WorkflowFailureCause"
 retry = "NEVER"
 fields = { ended_at = "time" }
-meaning = "The run failed with a horsies cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned."
+meaning = "The run failed with a Perennial cause. Its code is never FAILED_OUTCOME_RETURNED: that code is the separate reason FailedOutcomeReturned."
 
 [reason.FailedOutcomeReturned]
 retry = "NEVER"
@@ -357,6 +357,6 @@ ScheduleNameTaken = "an outcome (the other fact of schedules.create; the name ac
 SignalRefusedWorkflowRunEnded = "RunAlreadyEnded is the one name for an ended run"
 GraphRunRefusesEndRequest = "request_end takes a DurableRunRef: a GraphRunRef there is a type error, and a DurableRunRef made from the id of a graph run answers RunOfAnotherDefinition"
 VersionMoveOfGraphRun = "move_to_version takes a DurableRunRef: the same rule as GraphRunRefusesEndRequest"
-OutputAfterLimit = "output.write gives no outcome; horsies records the failure"
-InlineStepHasNoOutput = "output.write gives no outcome; horsies records the failure"
+OutputAfterLimit = "output.write gives no outcome; Perennial records the failure"
+InlineStepHasNoOutput = "output.write gives no outcome; Perennial records the failure"
 SignalAlreadyReplied = "ctx.reply returns nothing; a second reply to one signal is a defect that stops the run"

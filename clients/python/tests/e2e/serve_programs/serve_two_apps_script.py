@@ -7,27 +7,27 @@ import asyncio
 import sys
 from datetime import timedelta
 
-import horsies
-from horsies.core.worker.child_entry import current_child_start
+import perennial
+from perennial.core.worker.child_entry import current_child_start
 from tests.e2e.serve_programs import serve_tasks
 
 _LIVE_WORKER_SECONDS = 60
 
 
-@horsies.task(
+@perennial.task(
     'sp_second_app_only',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=30),
     cancel_grace=timedelta(seconds=1),
-    on_stop_request=horsies.OnStopRequest.KILL_AFTER_GRACE,
-    retention=horsies.Retention.days(1),
+    on_stop_request=perennial.OnStopRequest.KILL_AFTER_GRACE,
+    retention=perennial.Retention.days(1),
 )
-def second_app_only(attempt: horsies.Attempt, label: str) -> horsies.TaskResult[str]:
+def second_app_only(attempt: perennial.Attempt, label: str) -> perennial.TaskResult[str]:
     _ = attempt
-    return horsies.Ok(label)
+    return perennial.Ok(label)
 
 
-SECOND_DEFINITIONS = horsies.Definitions(
+SECOND_DEFINITIONS = perennial.Definitions(
     tasks=(
         serve_tasks.isolated_facts,
         serve_tasks.shared_async_facts,
@@ -38,23 +38,23 @@ SECOND_DEFINITIONS = horsies.Definitions(
 )
 
 
-def build_app(worker_name: str, definitions: horsies.Definitions) -> horsies.AsyncHorsies:
-    created = horsies.AsyncHorsies.create(
+def build_app(worker_name: str, definitions: perennial.Definitions) -> perennial.AsyncPerennial:
+    created = perennial.AsyncPerennial.create(
         definitions,
         database=serve_tasks.database(),
-        worker=horsies.Worker(worker_name, isolated=horsies.IsolatedProcesses(count=1)),
+        worker=perennial.Worker(worker_name, isolated=perennial.IsolatedProcesses(count=1)),
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
-async def drain_the_live_worker(app: horsies.AsyncHorsies) -> None:
+async def drain_the_live_worker(app: perennial.AsyncPerennial) -> None:
     async with asyncio.timeout(_LIVE_WORKER_SECONDS):
         while True:
             health = await app.ops.health()
-            if isinstance(health, horsies.Found) and health.value.workers:
+            if isinstance(health, perennial.Found) and health.value.workers:
                 drained = await app.ops.drain_worker(health.value.workers[0].id, reason='the program serves its second app')
-                assert isinstance(drained, horsies.Applied), drained
+                assert isinstance(drained, perennial.Applied), drained
                 return
             await asyncio.sleep(0.2)
 
@@ -68,7 +68,7 @@ async def main() -> int:
         await drain
         stopped = await second.serve()
     sys.stdout.write(f'second serve ended: {stopped!r}\n')
-    return 0 if isinstance(stopped, horsies.Ok) else 1
+    return 0 if isinstance(stopped, perennial.Ok) else 1
 
 
 if __name__ == '__main__':

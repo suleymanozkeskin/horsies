@@ -8,7 +8,7 @@ tags: [concepts, outcomes, reasons, Sent, NotSent, MaybeSent, retry]
 
 # Outcomes
 
-No call of the horsies client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls horsies, or an unrecoverable failure (for example corrupt stored bytes), raises `HorsiesDefect`, with the subject and the cause. A library defect that ends a process prints its subject and cause.
+No call of the Perennial client raises for an expected failure. A call returns an outcome value. Only a defect in the code that calls Perennial, or an unrecoverable failure (for example corrupt stored bytes), raises `PerennialDefect`, with the subject and the cause. A library defect that ends a process prints its subject and cause.
 
 ## The Three Facts of a Write
 
@@ -47,12 +47,12 @@ Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | The state of the target refuses the call now. |
 | `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Call `app.repeat(maybe)`. |
-| `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire may have happened. The same call again is safe: its answer says which state it found. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
+| `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire may have happened. The same call again is safe: its answer says which state it found. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again). |
 | `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. `app.repeat(maybe)` is safe too, for a `MaybeKeyed...` outcome. |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 
-The reason classes are `InvalidCall`, `DeployError`, `TransientError`, `LostReply`, `OutcomeUnknowable`, `RunLimitFull`, `RunNotFound` and the rest of the list in [Errors Reference](/horsies/tasks/errors/). The first three carry a code from a closed set that belongs to the call.
+The reason classes are `InvalidCall`, `DeployError`, `TransientError`, `LostReply`, `OutcomeUnknowable`, `RunLimitFull`, `RunNotFound` and the rest of the list in [Errors Reference](/perennial/tasks/errors/). The first three carry a code from a closed set that belongs to the call.
 
 ## An Example
 
@@ -61,11 +61,11 @@ The reason classes are `InvalidCall`, `DeployError`, `TransientError`, `LostRepl
 ```python title="tasks.py"
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 
-@horsies.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(input)
 
@@ -79,7 +79,7 @@ DEFINITIONS = Definitions(tasks=(echo,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -89,8 +89,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -98,7 +98,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -111,8 +111,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -139,11 +139,11 @@ def advice(retry: RetryCondition) -> str:
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(echo, "hello"):
@@ -177,8 +177,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -199,12 +199,12 @@ subject: ReasonSubject(call=<CallName.SEND: 'SEND'>, target=None)
 ## Rules for the Caller
 
 - Match every outcome of a write. A call whose result is dropped hides the third fact.
-- Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/horsies/tasks/sending-tasks/).
+- Never answer `MaybeSent` by sending again with no key. Use `app.repeat(maybe)`, or send with a key and repeat the same call. See [Sending Tasks](/perennial/tasks/sending-tasks/).
 - A reason with `retry` `NEVER` or `AFTER_CALL_CHANGE` is a fact about the call or the target. Log it and stop.
-- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`, and with a key `parse_lost_keyed_send`, `parse_lost_keyed_start`). A lost signal, `signal_or_start`, batch or rerun reads back with `horsies.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. A method refuses the text of the other kind, with a key or with none, with `TEXT_OF_ANOTHER_KIND`. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
+- The `Maybe...` of a call stores with `to_text()` and reads back with the `parse_lost_*` method of the definition (`parse_lost_send`, `parse_lost_start`, and with a key `parse_lost_keyed_send`, `parse_lost_keyed_start`). A lost signal, `signal_or_start`, batch or rerun reads back with `perennial.parse_lost_call(text)`. The text holds the input of the call: treat it as private data. A method refuses the text of the other kind, with a key or with none, with `TEXT_OF_ANOTHER_KIND`. Only a lost reply has a text: a `Maybe...` with `OutcomeUnknowable` (from `app.repeat` and `app.held_answer`) has no `to_text()` for a type checker, and the call is a defect.
 
 ## Next Steps
 
-- [Sending Tasks](/horsies/tasks/sending-tasks/)
-- [Retrieving Results](/horsies/tasks/retrieving-results/)
-- [Errors Reference](/horsies/tasks/errors/)
+- [Sending Tasks](/perennial/tasks/sending-tasks/)
+- [Retrieving Results](/perennial/tasks/retrieving-results/)
+- [Errors Reference](/perennial/tasks/errors/)

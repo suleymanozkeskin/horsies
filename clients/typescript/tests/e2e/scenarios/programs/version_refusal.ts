@@ -15,7 +15,7 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import { BODY_TIMEOUT, RETENTION, type WorkerProfileOptions, scenarioDefinitions } from "./common.ts";
 

@@ -8,7 +8,7 @@ tags: [tasks, definitions, execution, queue, tutorial]
 
 # Defining Tasks
 
-A task is an `async def` or `def` function that horsies runs on a worker. The decorator `@horsies.task` declares it. Every task goes into a `Definitions` value. A process that sends or runs the task builds its app from the same `Definitions`.
+A task is an `async def` or `def` function that Perennial runs on a worker. The decorator `@perennial.task` declares it. Every task goes into a `Definitions` value. A process that sends or runs the task builds its app from the same `Definitions`.
 
 ## A Complete Example
 
@@ -20,8 +20,8 @@ The program has three files: `tasks.py`, `app.py` and `producer.py`. It defines 
 import time
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AsyncAttempt,
     Attempt,
     Definitions,
@@ -36,22 +36,22 @@ from horsies import (
 REPORTS = Queue("reports", priority=10)
 
 
-class DivisionByZero(horsies.Error, code="DIVISION_BY_ZERO"):
+class DivisionByZero(perennial.Error, code="DIVISION_BY_ZERO"):
     numerator: int
 
 
-@horsies.task("add", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("add", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def add(attempt: AsyncAttempt, input: tuple[int, int]) -> TaskResult[int]:
     return Ok(input[0] + input[1])
 
 
-@horsies.task("slugify", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("slugify", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 def slugify(attempt: Attempt, input: str) -> TaskResult[str]:
     time.sleep(0.05)
     return Ok(input.lower().replace(" ", "-"))
 
 
-@horsies.task(
+@perennial.task(
     "render_report",
     execution=Execution.ISOLATED,
     timeout=timedelta(minutes=1),
@@ -63,7 +63,7 @@ async def render_report(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(f"report:{input}:attempt-{attempt.number}")
 
 
-@horsies.task("divide", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("divide", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def divide(attempt: AsyncAttempt, input: tuple[int, int]) -> TaskResult[int, DivisionByZero]:
     numerator, denominator = input
     if denominator == 0:
@@ -71,7 +71,7 @@ async def divide(attempt: AsyncAttempt, input: tuple[int, int]) -> TaskResult[in
     return Ok(numerator // denominator)
 
 
-@horsies.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("explode", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def explode(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     raise ValueError(f"cannot handle {input}")
 
@@ -85,8 +85,8 @@ DEFINITIONS = Definitions(tasks=(add, slugify, render_report, divide, explode))
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     IsolatedProcesses,
@@ -106,8 +106,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -115,7 +115,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -128,8 +128,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Cancelled,
     Completed,
     Database,
@@ -147,11 +147,11 @@ WAIT = timedelta(seconds=30)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(add, (2, 3)):
@@ -201,8 +201,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -237,7 +237,7 @@ explode: failed with UNHANDLED_EXCEPTION
 
 ## The Decorator
 
-`@horsies.task(name, *, execution, timeout, ...)` has three required arguments. Every other argument has a default.
+`@perennial.task(name, *, execution, timeout, ...)` has three required arguments. Every other argument has a default.
 
 | Argument | Required | Default | Meaning |
 |----------|----------|---------|---------|
@@ -245,12 +245,12 @@ explode: failed with UNHANDLED_EXCEPTION
 | `execution` | yes | | `Execution.SHARED` or `Execution.ISOLATED`. See below. |
 | `timeout` | yes | | The time limit of one attempt, from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when its body does not stop. |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
-| `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
+| `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/perennial/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
-| `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
-| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()` or `attempt.wait_stop_request()`. `horsies check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. |
-| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
-| `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
+| `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then Perennial stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
+| `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body: the body must call `attempt.stop_request()` or `attempt.wait_stop_request()`. `perennial check` lists a body that calls neither with the finding `STOP_REQUEST_NOT_READ`. |
+| `output_limit` | no | 1 GiB | How much live output one attempt stores: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. See [Live Output](/perennial/tasks/retrieving-results/#live-output). |
+| `published` | no | none | The published values that the task writes. See [Retrieving Results](/perennial/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
 
 ## Execution and the Kind of the Body
@@ -267,26 +267,26 @@ A body reads a stop request with `attempt.stop_request()`. What stops the body d
 
 | Seat | After a cancel | At the `timeout` | At a worker drain |
 |------|----------------|------------------|-------------------|
-| Async seat | horsies cancels the coroutine when `cancel_grace` passes: `asyncio.CancelledError` is raised at its current `await`. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Async seat | Perennial cancels the coroutine when `cancel_grace` passes: `asyncio.CancelledError` is raised at its current `await`. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Thread seat | The body runs on: a thread cannot be cancelled. Its `timeout` still applies. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Isolated child process | The child process is killed when `cancel_grace` passes. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the body stops itself. | As after a cancel. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the child process is killed 5 seconds after the timeout. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
-See [Stop Requests](/horsies/tasks/error-handling/#stop-requests).
+See [Stop Requests](/perennial/tasks/error-handling/#stop-requests).
 
-The worker must have a child process group for the mode of each task. See [Running a Worker](/horsies/quick-start/running-a-worker/).
+The worker must have a child process group for the mode of each task. See [Running a Worker](/perennial/quick-start/running-a-worker/).
 
-An `async def` body must await the asyncio tasks and the calls in a thread (`asyncio.to_thread`) that it starts. The attempt ends only after they have ended. An isolated run that leaves such work costs its child process. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+An `async def` body must await the asyncio tasks and the calls in a thread (`asyncio.to_thread`) that it starts. The attempt ends only after they have ended. An isolated run that leaves such work costs its child process. See [When a Seat Is Free Again](/perennial/workers/execution-modes/#when-a-seat-is-free-again).
 
 ## The Body
 
 The body takes the attempt and one input value and returns a `TaskResult`.
 
-- The input is one value. Its type and the result type are the contract of the task, and horsies holds every stored value to them. horsies encodes dataclasses, pydantic models, `TypedDict` types, `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, a `datetime` with a time zone, `date`, `time`, `Decimal`, `timedelta`, enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, unions of these types, and run ids and run refs. Another type is refused by `AsyncHorsies.create` and `horsies check` with `TYPE_CANNOT_CROSS_WIRE`. A tuple has one type for each item, or `tuple[T, ...]`; a tuple with an unpacked part, such as `tuple[int, *tuple[bool, ...]]`, is refused.
-- To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
-- An `async def` body awaits the asyncio tasks that it starts. horsies waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves).
+- The input is one value. Its type and the result type are the contract of the task, and Perennial holds every stored value to them. Perennial encodes dataclasses, pydantic models, `TypedDict` types, `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, a `datetime` with a time zone, `date`, `time`, `Decimal`, `timedelta`, enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, unions of these types, and run ids and run refs. Another type is refused by `AsyncPerennial.create` and `perennial check` with `TYPE_CANNOT_CROSS_WIRE`. A tuple has one type for each item, or `tuple[T, ...]`; a tuple with an unpacked part, such as `tuple[int, *tuple[bool, ...]]`, is refused.
+- To change a type while runs hold values of it, add a field with a default and deploy the workers before the producers. A stored value that does not fit is refused when it is read. See [Change a Stored Type](/perennial/operations/deploying-code-changes/#change-a-stored-type).
+- An `async def` body awaits the asyncio tasks that it starts. Perennial waits for a task that the body leaves, and then cancels it: see [Tasks That the Body Leaves](/perennial/workers/shared-async-tasks/#tasks-that-the-body-leaves).
 - `Ok(value)` ends the run as completed with the value.
-- A value that a body returned belongs to horsies until the end of the run is stored. Other code must not change it: no asyncio task, thread or shared cache may write to a list, dict or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
-- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
+- A value that a body returned belongs to Perennial until the end of the run is stored. Other code must not change it: no asyncio task, thread or shared cache may write to a list, dict or object that the body returned. A large value is encoded in pieces, and other code of the process runs between them, so a change can be stored in part. When other code keeps the object, return a copy.
+- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `perennial.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 
 #### A Value Reads Back Equal
@@ -305,14 +305,14 @@ class Parcel:
         self.weight *= 2  # runs again at each read
 ```
 
-`Parcel(3)` has the weight 6. Its stored form holds 6, and a reader would get 12. horsies refuses such a value before it stores it:
+`Parcel(3)` has the weight 6. Its stored form holds 6, and a reader would get 12. Perennial refuses such a value before it stores it:
 
 - A task body that returns it ends with `RESULT_DOES_NOT_READ_BACK`.
 - A send, a start or a signal with it is refused as an input that does not fit.
 - A durable function that returns it does not end: its run is quarantined with the reason `RESULT_DOES_NOT_READ_BACK`. A corrected build and an unblock complete the run.
-- `ctx.record`, `ctx.publish` and a step input raise a `HorsiesDefect`.
+- `ctx.record`, `ctx.publish` and a step input raise a `PerennialDefect`.
 
-The message names the class and the field. horsies compares only values of a type that can differ: a dataclass with `__post_init__`, a field with `init=False` or its own `__init__`, and a pydantic model with a validator, `model_post_init` or its own `__init__`. A class whose code changes nothing the second time, such as one that strips a text, passes.
+The message names the class and the field. Perennial compares only values of a type that can differ: a dataclass with `__post_init__`, a field with `init=False` or its own `__init__`, and a pydantic model with a validator, `model_post_init` or its own `__init__`. A class whose code changes nothing the second time, such as one that strips a text, passes.
 
 The attempt gives the facts of this try:
 
@@ -320,20 +320,20 @@ The attempt gives the facts of this try:
 |----------|---------|
 | `attempt.number` | The 1-based attempt number. |
 | `attempt.operation_key` | The same text in every attempt of the run and in every rerun of it. Pass it to an outside system as its equality key. |
-| `attempt.fencing_token` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
+| `attempt.fencing_token` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/perennial/concepts/fencing-token/). |
 | `attempt.run_id` | The id of the task run. |
 | `attempt.app` | The calls that a body may make without waiting: sends, starts, signals, `repeat`, the commands on a run, and the reads `state`, `published` and `workflow_run`. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
 | `attempt.origin` | What made this run, as an `Origin` value: `SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf` or `EndHookOf`. |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.worker` | The id of the worker, or `RanOnTestRuntime` on the test runtime. |
-| `attempt.publish(declaration, value)`, `attempt.read_published(declaration)` | Write a published value, and read the latest one that this run wrote. See [Published Values](/horsies/tasks/retrieving-results/#published-values). |
-| `attempt.output.write(chunk)` | Append a chunk to the live output. See [Live Output](/horsies/tasks/retrieving-results/#live-output). |
-| `attempt.stop_request()` | The stop request that reached the attempt, or `NoStopRequest`. See [Stop Requests](/horsies/tasks/error-handling/#stop-requests). |
-| `await attempt.wait_stop_request()` | Waits until a stop request reaches the attempt, and gives it (`async def` bodies only). See [Wait for a Stop Request](/horsies/tasks/error-handling/#wait-for-a-stop-request). |
+| `attempt.publish(declaration, value)`, `attempt.read_published(declaration)` | Write a published value, and read the latest one that this run wrote. See [Published Values](/perennial/tasks/retrieving-results/#published-values). |
+| `attempt.output.write(chunk)` | Append a chunk to the live output. See [Live Output](/perennial/tasks/retrieving-results/#live-output). |
+| `attempt.stop_request()` | The stop request that reached the attempt, or `NoStopRequest`. See [Stop Requests](/perennial/tasks/error-handling/#stop-requests). |
+| `await attempt.wait_stop_request()` | Waits until a stop request reaches the attempt, and gives it (`async def` bodies only). See [Wait for a Stop Request](/perennial/tasks/error-handling/#wait-for-a-stop-request). |
 
 ## Definitions
 
-`Definitions(tasks=(...), workflows=(...), schedules=ScheduleSet(name, (...)), default_retention=..., cluster=Cluster(...))` is the registry of the program. It is a pure value: `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. `cluster` holds the settings of the whole database.
+`Definitions(tasks=(...), workflows=(...), schedules=ScheduleSet(name, (...)), default_retention=..., cluster=Cluster(...))` is the registry of the program. It is a pure value: `perennial check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. `cluster` holds the settings of the whole database.
 
 ### One Registry for One Database
 
@@ -343,9 +343,9 @@ The workers of one database share one registry, which is in the database. Each w
 |------------|-----------------------------------|
 | A task | Its queue, its options and its retention, for the next send. |
 | The `Cluster` settings | The whole value. |
-| The code schedules | The schedules of its own `ScheduleSet`. It never changes another set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
+| The code schedules | The schedules of its own `ScheduleSet`. It never changes another set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
 
-Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `horsies check --live` reports a live worker that registered another task mode, other task options, other cluster settings or other schedules of the same schedule set than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` and `WORKERS_DISAGREE_ON_SCHEDULES`.
+Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `perennial check --live` reports a live worker that registered another task mode, other task options, other cluster settings or other schedules of the same schedule set than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` and `WORKERS_DISAGREE_ON_SCHEDULES`.
 
 ## Queues
 
@@ -353,7 +353,7 @@ Two services on one database can each list their own tasks. When both list one t
 
 ## Next Steps
 
-- [Sending Tasks](/horsies/tasks/sending-tasks/)
-- [Retrieving Results](/horsies/tasks/retrieving-results/)
-- [Retry Policy](/horsies/tasks/retry-policy/)
-- [Error Handling](/horsies/tasks/error-handling/)
+- [Sending Tasks](/perennial/tasks/sending-tasks/)
+- [Retrieving Results](/perennial/tasks/retrieving-results/)
+- [Retry Policy](/perennial/tasks/retry-policy/)
+- [Error Handling](/perennial/tasks/error-handling/)

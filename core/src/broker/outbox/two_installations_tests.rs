@@ -1,5 +1,5 @@
 //! Live PostgreSQL tests of one outbox table that two installations name: two
-//! services, each with a horsies database of its own, share a business
+//! services, each with a Perennial database of its own, share a business
 //! database and leave the schema of its outbox at the default. The table
 //! belongs to the installation that installed it.
 
@@ -48,8 +48,8 @@ impl World {
         other_db
             .client()
             .batch_execute(
-                "SELECT horsies.horsies_reset_installation(i.installation_id) \
-                 FROM horsies.horsies_installation AS i",
+                "SELECT perennial.perennial_reset_installation(i.installation_id) \
+                 FROM perennial.perennial_installation AS i",
             )
             .await
             .expect("give the second installation an id of its own");
@@ -96,7 +96,7 @@ impl World {
     async fn queued_calls(&self) -> i64 {
         self.app_db
             .client()
-            .query_one("SELECT count(*) FROM public.horsies_app_outbox", &[])
+            .query_one("SELECT count(*) FROM public.perennial_app_outbox", &[])
             .await
             .expect("count the queued calls")
             .get(0)
@@ -174,7 +174,7 @@ async fn an_outbox_without_an_owner_goes_to_the_first_relay_that_finds_a_call() 
     let _dropped = w
         .app_db
         .client()
-        .execute("DELETE FROM public.horsies_app_outbox_owner", &[])
+        .execute("DELETE FROM public.perennial_app_outbox_owner", &[])
         .await
         .expect("take the owner away");
     let _call = w.commit_send_of_the_owner().await;

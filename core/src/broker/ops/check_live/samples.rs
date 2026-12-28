@@ -119,7 +119,7 @@ macro_rules! task_results_page {
                 "SELECT e.task_run_id AS run_id, 0 AS step_seq, e.retention_class_id AS class, ",
                 $first_id,
                 " AS first_id, 0 AS second_id, octet_length(e.result) AS value_bytes \
-                 FROM horsies.horsies_task_run_ends e \
+                 FROM perennial.perennial_task_run_ends e \
                  WHERE (e.task_run_id, 0, e.retention_class_id) \
                        < ($1::uuid, $2::integer, $3::smallint) \
                  ORDER BY e.task_run_id DESC, e.retention_class_id DESC"
@@ -148,7 +148,7 @@ static WORKFLOW_RESULTS_PAGE: TypedStatement = TypedStatement::new(
             "SELECT r.id AS run_id, 0 AS step_seq, r.retention_class_id AS class, \
                     r.workflow_version_id AS first_id, 0 AS second_id, \
                     CASE WHEN r.state = 7 THEN octet_length(r.result_or_error) END AS value_bytes \
-             FROM horsies.horsies_workflow_runs r \
+             FROM perennial.perennial_workflow_runs r \
              WHERE (r.id, 0, r.retention_class_id) < ($1::uuid, $2::integer, $3::smallint) \
              ORDER BY r.id DESC, r.retention_class_id DESC"
         ],
@@ -166,7 +166,7 @@ static STEP_OUTCOMES_PAGE: TypedStatement = TypedStatement::new(
         [
             "SELECT o.workflow_run_id AS run_id, o.step_seq, o.retention_class_id AS class, \
                     CASE WHEN o.outcome_kind = 1 THEN octet_length(o.envelope) END AS value_bytes \
-             FROM horsies.horsies_workflow_run_step_outcomes o \
+             FROM perennial.perennial_workflow_run_step_outcomes o \
              WHERE (o.workflow_run_id, o.step_seq, o.retention_class_id) \
                    < ($1::uuid, $2::integer, $3::smallint) \
              ORDER BY o.workflow_run_id DESC, o.step_seq DESC, o.retention_class_id DESC"
@@ -174,14 +174,14 @@ static STEP_OUTCOMES_PAGE: TypedStatement = TypedStatement::new(
         "SELECT p.*, r.workflow_version_id AS first_id, t.task_name_id AS second_id \
          FROM page_rows p \
          CROSS JOIN LATERAL ( \
-           SELECT r.workflow_version_id FROM horsies.horsies_workflow_runs r \
+           SELECT r.workflow_version_id FROM perennial.perennial_workflow_runs r \
            WHERE r.id = p.run_id AND r.retention_class_id = p.class LIMIT 1) r \
          CROSS JOIN LATERAL ( \
-           SELECT s.task_run_id FROM horsies.horsies_workflow_run_steps s \
+           SELECT s.task_run_id FROM perennial.perennial_workflow_run_steps s \
            WHERE s.workflow_run_id = p.run_id AND s.step_seq = p.step_seq \
              AND s.retention_class_id = p.class AND s.kind IN (1, 2, 3) LIMIT 1) s \
          CROSS JOIN LATERAL ( \
-           SELECT t.task_name_id FROM horsies.horsies_task_runs t \
+           SELECT t.task_name_id FROM perennial.perennial_task_runs t \
            WHERE t.id = s.task_run_id AND t.retention_class_id = p.class LIMIT 1) t \
          WHERE p.value_bytes IS NOT NULL AND r.workflow_version_id = ANY ($5::integer[])"
     ),
@@ -197,12 +197,12 @@ static PENDING_CHILD_RUNS_PAGE: TypedStatement = TypedStatement::new(
             "SELECT r.id AS run_id, 0 AS step_seq, r.retention_class_id AS class, \
                     r.workflow_version_id AS first_id, 0 AS second_id, \
                     CASE WHEN r.origin <> 6 AND r.shape_id IS NOT NULL AND EXISTS ( \
-                           SELECT 1 FROM horsies.horsies_workflow_run_steps s \
+                           SELECT 1 FROM perennial.perennial_workflow_run_steps s \
                            WHERE s.workflow_run_id = r.id \
                              AND s.retention_class_id = r.retention_class_id \
                              AND s.kind = 4 AND s.ended_at IS NULL) \
                          THEN octet_length(r.input) END AS value_bytes \
-             FROM horsies.horsies_workflow_runs r \
+             FROM perennial.perennial_workflow_runs r \
              WHERE r.workflow_version_id = ($5::integer[])[1] AND r.ended_at IS NULL \
                AND (r.id, 0, r.retention_class_id) < ($1::uuid, $2::integer, $3::smallint) \
              ORDER BY r.id DESC, r.retention_class_id DESC"
@@ -224,11 +224,11 @@ static TASK_RESULTS: TypedStatement = TypedStatement::new(
             false AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
-     JOIN horsies.horsies_task_run_ends e \
+     JOIN perennial.perennial_task_run_ends e \
        ON e.task_run_id = k.run_id AND e.retention_class_id = k.class \
-     JOIN horsies.horsies_task_runs t \
+     JOIN perennial.perennial_task_runs t \
        ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
-     LEFT JOIN horsies.horsies_workflow_runs w ON w.id = t.workflow_run_id \
+     LEFT JOIN perennial.perennial_workflow_runs w ON w.id = t.workflow_run_id \
      WHERE e.result IS NOT NULL \
      ORDER BY k.place",
     KEY_PARAMETERS,
@@ -241,12 +241,12 @@ static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
     "SELECT k.place, r.id AS run_id, r.result_or_error AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
             NULL::uuid AS rerun_root_task_run_id, \
-            EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs p \
+            EXISTS (SELECT 1 FROM perennial.perennial_workflow_runs p \
                     WHERE p.id = r.parent_workflow_run_id AND p.ended_at IS NULL) \
               AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
-     JOIN horsies.horsies_workflow_runs r \
+     JOIN perennial.perennial_workflow_runs r \
        ON r.id = k.run_id AND r.retention_class_id = k.class \
      WHERE r.result_or_error IS NOT NULL \
      ORDER BY k.place",
@@ -263,10 +263,10 @@ static STEP_OUTCOMES: TypedStatement = TypedStatement::new(
             r.ended_at IS NULL AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
-     JOIN horsies.horsies_workflow_run_step_outcomes o \
+     JOIN perennial.perennial_workflow_run_step_outcomes o \
        ON o.workflow_run_id = k.run_id AND o.step_seq = k.step_seq \
        AND o.retention_class_id = k.class \
-     JOIN horsies.horsies_workflow_runs r \
+     JOIN perennial.perennial_workflow_runs r \
        ON r.id = k.run_id AND r.retention_class_id = k.class \
      WHERE o.envelope IS NOT NULL \
      ORDER BY k.place",
@@ -292,13 +292,13 @@ pub(super) static PENDING_CHILD_RUNS: TypedStatement = TypedStatement::new(
             s.nodes, s.edges, s.policy \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
-     JOIN horsies.horsies_workflow_runs r \
+     JOIN perennial.perennial_workflow_runs r \
        ON r.id = k.run_id AND r.retention_class_id = k.class \
-     JOIN horsies.horsies_graph_shapes s ON s.shape_id = r.shape_id \
-     LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
-     LEFT JOIN horsies.horsies_workflow_runs rr \
+     JOIN perennial.perennial_graph_shapes s ON s.shape_id = r.shape_id \
+     LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
+     LEFT JOIN perennial.perennial_workflow_runs rr \
        ON rr.id = r.root_workflow_run_id AND rr.retention_class_id = r.retention_class_id \
-     LEFT JOIN horsies.horsies_schedule_names rsn ON rsn.schedule_name_id = rr.schedule_name_id \
+     LEFT JOIN perennial.perennial_schedule_names rsn ON rsn.schedule_name_id = rr.schedule_name_id \
      WHERE r.ended_at IS NULL \
      ORDER BY k.place",
     KEY_PARAMETERS,

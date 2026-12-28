@@ -35,11 +35,11 @@ static READ_RERUN_DEFINITION: TypedStatement = TypedStatement::new(
     "SELECT t.kind, q.priority AS queue_priority, o.options AS task_options, \
             t.run_limit_id, t.run_limit_scope, l.name AS run_limit_name, \
             l.key_field AS run_limit_key_field \
-     FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-     LEFT JOIN horsies.horsies_queues q \
+     FROM perennial.perennial_task_names t \
+     JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
+     LEFT JOIN perennial.perennial_queues q \
        ON CASE WHEN $2::text IS NULL THEN q.queue_id = t.queue_id ELSE q.name = $2 END \
-     LEFT JOIN horsies.horsies_run_limits l ON l.run_limit_id = t.run_limit_id \
+     LEFT JOIN perennial.perennial_run_limits l ON l.run_limit_id = t.run_limit_id \
      WHERE t.name = $1",
     &[ParameterType::Text, ParameterType::Text],
 );

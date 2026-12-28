@@ -1,4 +1,4 @@
-//! The exit status of the command `horsies check` and `horsies check --live`:
+//! The exit status of the command `perennial check` and `perennial check --live`:
 //! one closed set for the three clients.
 //!
 //! The number of each variant is part of the command line contract: a

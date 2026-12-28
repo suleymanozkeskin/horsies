@@ -2434,7 +2434,7 @@ mod tests {
         for (text, offset) in [
             ("{\"__h_task_result__\":true}", 1),
             ("[{\"a\":{\"__builtin_task_code__\":\"X\"}}]", 7),
-            ("{\"\\u005f_horsies_x\":1}", 1),
+            ("{\"\\u005f_perennial_x\":1}", 1),
         ] {
             assert_eq!(
                 check_json_text_with(text, TextRule::UserValue),
@@ -2696,7 +2696,7 @@ mod tests {
             nested(MAX_JSON_DEPTH + 1),
             "{\"__h_task_result__\":true}".to_owned(),
             "[{\"a\":{\"__builtin_task_code__\":\"X\"}}]".to_owned(),
-            "{\"\\u005f_horsies_x\":1}".to_owned(),
+            "{\"\\u005f_perennial_x\":1}".to_owned(),
             "{\"note\":\"__h_task_result__\"}".to_owned(),
             format!("[{}]", "9".repeat(MAX_INT_DIGITS + 1)),
             format!("[{}]", "9".repeat(MAX_INT_DIGITS)),

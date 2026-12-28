@@ -6,13 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Duration, type BuiltInCode, type WorkerId } from "../../../horsies/src/index.ts";
+import { Duration, type BuiltInCode, type WorkerId } from "../../../perennial/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 
 describe("scenario harness checks fail on planted bad values", () => {
   test("harness: waitUntil fails when its read never gives a value", async () => {
@@ -218,8 +218,8 @@ describe("scenario harness checks fail on planted bad values", () => {
             claims: 1,
             claimedAt: Instant.fromDate(new Date(1_000)),
             beganAt: Instant.fromDate(new Date(1_000)),
-            end: { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: "RECOVERY", endedAt: Instant.fromDate(new Date(2_000)) },
-            text: `ENDED BY_HORSIES ${code}`,
+            end: { kind: "ATTEMPT_ENDED_BY_ENGINE", code, endedBy: "RECOVERY", endedAt: Instant.fromDate(new Date(2_000)) },
+            text: `ENDED BY_ENGINE ${code}`,
           },
           {
             kind: "ENDED",
@@ -286,7 +286,7 @@ describe("scenario harness checks fail on planted bad values", () => {
       "process.exit(0);",
     ].join("\n");
 
-    const folder = mkdtempSync(path.join(tmpdir(), "horsies-leak-check-"));
+    const folder = mkdtempSync(path.join(tmpdir(), "perennial-leak-check-"));
     const childFile = path.join(folder, "child");
     const workers = new harness.Workers("postgresql://no-database", folder);
 

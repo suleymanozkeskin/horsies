@@ -12,7 +12,7 @@ log of its worker container:
 - one stop line ``{"kind": "stopped", "pid", "ts_wall", "cause"}`` when the own ``VmRSS`` cannot
   be read, or after ``L49_PARENT_MEMORY_SAMPLE_LIMIT`` samples.
 
-Takes its interval and sample limit from the L49 profile; uses no ``horsies`` API.
+Takes its interval and sample limit from the L49 profile; uses no ``perennial`` API.
 """
 
 from __future__ import annotations
@@ -58,16 +58,16 @@ LINE_KIND_SAMPLE: Final = 'sample'
 LINE_KIND_STOPPED: Final = 'stopped'
 HEAP_COUNTER_MALLINFO2: Final = 'mallinfo2'
 HEAP_COUNTER_UNAVAILABLE: Final = 'unavailable'
-# horsies sets this variable to "1" in every child process (task, handler and preload children)
-# before the child imports the app (horsies.core.worker.child_runner.import_app_for_child).
-HORSIES_CHILD_PROCESS_ENV: Final = 'HORSIES_CHILD_PROCESS'
+# Perennial sets this variable to "1" in every child process (task, handler and preload children)
+# before the child imports the app (perennial.core.worker.child_runner.import_app_for_child).
+PERENNIAL_CHILD_PROCESS_ENV: Final = 'PERENNIAL_CHILD_PROCESS'
 ENV_FLAG_ON: Final = '1'
 
 
 def samples_parent_memory(environ: Mapping[str, str]) -> bool:
     """True in the worker parent of an L49 worker service: the service sets the sampler variable,
-    and no horsies child marked the process. The harness and the producer set neither. Pure."""
-    return environ.get(L49_PARENT_MEMORY_SAMPLER_ENV) == ENV_FLAG_ON and environ.get(HORSIES_CHILD_PROCESS_ENV) != ENV_FLAG_ON
+    and no Perennial child marked the process. The harness and the producer set neither. Pure."""
+    return environ.get(L49_PARENT_MEMORY_SAMPLER_ENV) == ENV_FLAG_ON and environ.get(PERENNIAL_CHILD_PROCESS_ENV) != ENV_FLAG_ON
 
 
 class MallInfo2(ctypes.Structure):

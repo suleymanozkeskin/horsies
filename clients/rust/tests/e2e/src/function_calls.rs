@@ -1,6 +1,6 @@
-//! How often the sessions of a scenario database called an SQL function of horsies.
+//! How often the sessions of a scenario database called an SQL function of Perennial.
 //!
-//! A write that horsies refuses changes no row, so no read of the API shows that a worker sent it. PostgreSQL counts the
+//! A write that Perennial refuses changes no row, so no read of the API shows that a worker sent it. PostgreSQL counts the
 //! calls of functions (`track_functions`), so a scenario can wait until the write ran before it asserts that nothing
 //! changed.
 
@@ -29,7 +29,7 @@ pub async fn counted_calls(url: &str, name: &str) -> i64 {
     client
         .query_one(
             "SELECT coalesce(sum(calls), 0)::bigint FROM pg_stat_user_functions \
-             WHERE schemaname = 'horsies' AND funcname = $1::text",
+             WHERE schemaname = 'perennial' AND funcname = $1::text",
             &[&name],
         )
         .await

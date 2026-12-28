@@ -2,7 +2,7 @@
 
 Pure cargo-fuzz targets for the core parsers and stored-form readers. The
 crate is outside the core workspace (`core/fuzz/Cargo.toml` has an empty
-`[workspace]` table) and depends on `horsies-core` by path and
+`[workspace]` table) and depends on `perennial-core` by path and
 `libfuzzer-sys` from crates.io. It does no database call and no network call.
 The files under `fuzz_targets/` are the `fuzz_target!` entry points; each
 calls one function in `src/targets/`.
@@ -52,7 +52,7 @@ corpora again. The script is deterministic.
 ## Run
 
 `R/tools/fuzz-run.sh <worktree> [seconds-per-target]` runs every target on
-`horsies-build` through `hb-run`.
+`perennial-build` through `hb-run`.
 
 The runner first builds the fuzz crate in the build slot with codegen units
 16 (`cargo +nightly fuzz build --codegen-units 16`). It then runs each target
@@ -72,6 +72,6 @@ with exit 1.
 
 ## Tooling
 
-`horsies-build` has the nightly toolchain, `cargo-fuzz 0.13.2`, `g++` and the
+`perennial-build` has the nightly toolchain, `cargo-fuzz 0.13.2`, `g++` and the
 `libfuzzer-sys` crate. This crate uses the nightly toolchain for the fuzz
 targets only. No product build or test uses nightly.

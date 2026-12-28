@@ -9,9 +9,9 @@ import {
   Queue,
   Retention,
   Retry,
-  type Horsies,
+  type Perennial,
   type TaskRunRef,
-} from "horsies";
+} from "perennial-engine";
 
 const queue = Queue("default", { priority: 50 });
 
@@ -26,12 +26,12 @@ const report = defineTask({
   retention: Retention.days(7),
 });
 
-export async function sendReports(app: Horsies): Promise<number> {
-  await app.send(report, { n: 1 }); // expect: horsies/no-dropped-result droppedResult
+export async function sendReports(app: Perennial): Promise<number> {
+  await app.send(report, { n: 1 }); // expect: perennial/no-dropped-result droppedResult
 
-  app.send(report, { n: 2 }); // expect: horsies/no-dropped-result droppedPromisedResult, @typescript-eslint/no-floating-promises floatingVoid
+  app.send(report, { n: 2 }); // expect: perennial/no-dropped-result droppedPromisedResult, @typescript-eslint/no-floating-promises floatingVoid
 
-  void (await app.send(report, { n: 3 })); // expect: horsies/no-dropped-result voidedResult
+  void (await app.send(report, { n: 3 })); // expect: perennial/no-dropped-result voidedResult
 
   ignore(await app.send(report, { n: 5 }));
 
@@ -44,8 +44,8 @@ export async function sendReports(app: Horsies): Promise<number> {
   return readCount(app, sent.run);
 }
 
-async function readCount(app: Horsies, run: TaskRunRef<{ readonly n: number }, number, never>): Promise<number> {
-  await app.wait(run, { maxWait: Duration.seconds(5) }); // expect: horsies/no-dropped-result droppedResult
+async function readCount(app: Perennial, run: TaskRunRef<{ readonly n: number }, number, never>): Promise<number> {
+  await app.wait(run, { maxWait: Duration.seconds(5) }); // expect: perennial/no-dropped-result droppedResult
 
   const outcome = await app.wait(run, { maxWait: Duration.seconds(5) });
 

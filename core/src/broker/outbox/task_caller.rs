@@ -2,7 +2,7 @@
 //!
 //! - Same database, unkeyed: the rows are written inline on the caller's
 //!   transaction ([`apply_send_in_caller`]).
-//! - Same database, keyed: the call is held in `horsies_caller_commands` and
+//! - Same database, keyed: the call is held in `perennial_caller_commands` and
 //!   applied after the caller's commit.
 //! - Separate app database: a rerun is deferred into the outbox of that
 //!   database. A send is not here: its outbox row is the names form that the
@@ -66,7 +66,7 @@ fn task_definition(items: &[PreparedTaskSend]) -> RunDefinition {
     }
 }
 
-/// A record of a call written on the horsies database.
+/// A record of a call written on the Perennial database.
 fn same_database_record(
     app_database: AppDatabaseName,
     storage: DeferredCallStorage,
@@ -88,7 +88,7 @@ fn same_database_record(
 }
 
 /// Holds the command `command_id` of `kind` with `payload` in
-/// `horsies_caller_commands` on the caller's transaction: checks the sizes and
+/// `perennial_caller_commands` on the caller's transaction: checks the sizes and
 /// the clock skew of `items`, finds and admits their period ranges, inserts
 /// the queued command and owes the relay notice. Returns the id of the
 /// caller's transaction.
@@ -147,7 +147,7 @@ async fn insert_into_outbox<T: CallerTransaction>(
     Ok(())
 }
 
-/// A single task send on the caller's transaction on the horsies database.
+/// A single task send on the caller's transaction on the Perennial database.
 ///
 /// Unkeyed: written inline. Keyed: held. The route priorities of the send
 /// were written in autocommit before the caller's transaction. The outcome
@@ -238,7 +238,7 @@ fn written_send(
     ))
 }
 
-/// A task send batch on the caller's transaction on the horsies database.
+/// A task send batch on the caller's transaction on the Perennial database.
 ///
 /// All unkeyed: written inline. Any keyed: the whole batch is held as one
 /// command (`kind = 7`).
@@ -330,7 +330,7 @@ fn check_batch_size(items: &[PreparedTaskSend]) -> Result<(), CallerCallError> {
     Ok(())
 }
 
-/// A prepared task rerun on the caller's transaction on the horsies database.
+/// A prepared task rerun on the caller's transaction on the Perennial database.
 ///
 /// Unkeyed: written inline with its lineage. Keyed: held (`kind = 4`).
 pub(crate) async fn rerun_in_caller<T: CallerTransaction>(

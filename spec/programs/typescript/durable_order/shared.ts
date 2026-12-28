@@ -1,6 +1,6 @@
-// Shared horsies declarations (queues, schemas, signal, errors) for durable_order.
+// Shared Perennial declarations (queues, schemas, signal, errors) for durable_order.
 
-import { defineError, defineSignal, h, Queue, type Schema } from "horsies";
+import { defineError, defineSignal, h, Queue, type Schema } from "perennial-engine";
 
 import type {
   OrderInput,

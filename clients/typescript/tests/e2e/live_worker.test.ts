@@ -10,7 +10,7 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -23,16 +23,16 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
-import type { WorkerId } from "horsies";
+} from "perennial-engine";
+import type { WorkerId } from "perennial-engine";
 
 import { assertOk, assertDone } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;
 
-const HORSIES_INDEX_URL = pathToFileURL(
-  path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
+const PERENNIAL_INDEX_URL = pathToFileURL(
+  path.resolve(import.meta.dirname, "../../perennial/src/index.ts"),
 ).href;
 
 
@@ -156,7 +156,7 @@ function spawnLiveWorkerScript(
 }
 
 async function waitForLiveWorker(
-  client: Horsies,
+  client: Perennial,
   handle: SpawnedWorkerHandle,
   timeoutMs = 25_000,
 ): Promise<WorkerId> {
@@ -286,7 +286,7 @@ describe("live worker e2e (app.serve, child hosts, execution profiles, drainWork
 
       assertOk(check(defs));
 
-      const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-async-"));
+      const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-e2e-async-"));
       const workerScript = path.join(tmpDir, "shared_async_worker.ts");
 
       const scriptSource = `
@@ -294,7 +294,7 @@ import {
   AllOf,
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -304,7 +304,7 @@ import {
   h,
   implement,
   ok,
-} from ${JSON.stringify(HORSIES_INDEX_URL)};
+} from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 const workQueue = Queue("e2e_async_work", { priority: 50 });
 const wfQueue = Queue("e2e_async_wf", { priority: 20 });
@@ -403,8 +403,8 @@ const emitNotice = (event: { readonly kind: string }): void => {
   process.stdout.write("NOTICE:" + JSON.stringify({ kind: event.kind }) + "\\n");
 };
 
-const dbUrl = process.env["HORSIES_E2E_DB_URL"] ?? "";
-const created = Horsies.create(defs, {
+const dbUrl = process.env["PERENNIAL_E2E_DB_URL"] ?? "";
+const created = Perennial.create(defs, {
   database: { url: dbUrl },
   worker: {
     name: "e2e-shared-async-worker",
@@ -450,8 +450,8 @@ process.exit(0);
 
       writeFileSync(workerScript, scriptSource, "utf8");
 
-      const handle = spawnLiveWorkerScript(workerScript, { HORSIES_E2E_DB_URL: dbUrl });
-      const client = assertOk(Horsies.create(defs, { database: { url: dbUrl } }));
+      const handle = spawnLiveWorkerScript(workerScript, { PERENNIAL_E2E_DB_URL: dbUrl });
+      const client = assertOk(Perennial.create(defs, { database: { url: dbUrl } }));
 
       try {
         const workerId = await waitForLiveWorker(client, handle);
@@ -541,7 +541,7 @@ process.exit(0);
   });
 
   test("ISOLATED live worker executes isolated task & workflow and drains cleanly; SHARED_THREAD profile checks", { timeout: TEST_TIMEOUT_MS }, async () => {
-    // --- 1. Static check & Horsies.create validation for SHARED_THREAD ---
+    // --- 1. Static check & Perennial.create validation for SHARED_THREAD ---
     assert.ok(SUPPORTED_EXECUTION_KINDS.includes("SHARED_ASYNC"));
     assert.ok(SUPPORTED_EXECUTION_KINDS.includes("ISOLATED"));
     assert.ok(SUPPORTED_EXECUTION_KINDS.includes("SHARED_THREAD"));
@@ -586,7 +586,7 @@ process.exit(0);
       );
     }
 
-    // Worker config specifying sharedThread group alongside a supported sharedAsync task passes Horsies.create
+    // Worker config specifying sharedThread group alongside a supported sharedAsync task passes Perennial.create
     const asyncCheckTask = defineTask({
       name: "e2e_async_with_thread_group",
       input: h.object({ n: h.int() }), output: h.object({ n: h.int() }),
@@ -601,7 +601,7 @@ process.exit(0);
     });
 
     const threadGroupApp = assertOk(
-      Horsies.create(asyncCheckDefs, {
+      Perennial.create(asyncCheckDefs, {
         database: { url: "postgresql://postgres@127.0.0.1:55433/postgres" },
         worker: {
           name: "profile-check-worker",
@@ -652,14 +652,14 @@ process.exit(0);
 
       assertOk(check(isoDefs));
 
-      const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-iso-"));
+      const tmpDir = mkdtempSync(path.join(tmpdir(), "perennial-e2e-iso-"));
       const workerScript = path.join(tmpDir, "isolated_worker.ts");
 
       const scriptSource = `
 import {
   Definitions,
   Duration,
-  Horsies,
+  Perennial,
   Queue,
   Retention,
   Retry,
@@ -668,7 +668,7 @@ import {
   h,
   implement,
   ok,
-} from ${JSON.stringify(HORSIES_INDEX_URL)};
+} from ${JSON.stringify(PERENNIAL_INDEX_URL)};
 
 
 const isoWorkQ = Queue("e2e_iso_work", { priority: 50 });
@@ -705,8 +705,8 @@ const isoDefs = Definitions({
   ],
 });
 
-const dbUrl = process.env["HORSIES_E2E_ISO_DB_URL"] ?? "";
-const created = Horsies.create(isoDefs, {
+const dbUrl = process.env["PERENNIAL_E2E_ISO_DB_URL"] ?? "";
+const created = Perennial.create(isoDefs, {
   database: { url: dbUrl },
   worker: {
     name: "e2e-isolated-worker",
@@ -746,8 +746,8 @@ process.exit(0);
 
       writeFileSync(workerScript, scriptSource, "utf8");
 
-      const handle = spawnLiveWorkerScript(workerScript, { HORSIES_E2E_ISO_DB_URL: dbUrl });
-      const client = assertOk(Horsies.create(isoDefs, { database: { url: dbUrl } }));
+      const handle = spawnLiveWorkerScript(workerScript, { PERENNIAL_E2E_ISO_DB_URL: dbUrl });
+      const client = assertOk(Perennial.create(isoDefs, { database: { url: dbUrl } }));
 
       try {
         const workerId = await waitForLiveWorker(client, handle);

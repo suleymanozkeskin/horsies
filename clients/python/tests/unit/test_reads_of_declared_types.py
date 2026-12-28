@@ -16,20 +16,20 @@ from typing import Annotated, ClassVar, Final, Generic, Literal, NotRequired, Pr
 import pydantic
 import pytest
 
-import horsies
-from horsies.core.client_checks.record_unions import read_record_unions
-from horsies.core.client_checks.union_forms import shared_json_forms
-from horsies.core.codec import MAX_ENCODE_DEPTH, check_wire_type, decode_bytes, decode_parsed, encode_value
-from horsies.core.codec_failures import MemberMissing, MemberNotInType, NoUnionBranch, ValueRefused, WrongJsonKind
+import perennial
+from perennial.core.client_checks.record_unions import read_record_unions
+from perennial.core.client_checks.union_forms import shared_json_forms
+from perennial.core.codec import MAX_ENCODE_DEPTH, check_wire_type, decode_bytes, decode_parsed, encode_value
+from perennial.core.codec_failures import MemberMissing, MemberNotInType, NoUnionBranch, ValueRefused, WrongJsonKind
 
 
 # SAFETY: `value` is a value of any type of the wire and `declared` a Python type expression, which the standard library has no type for.
 def _read_back(value: object, declared: object) -> object:
     """The value that `declared` reads from the stored form of `value`."""
     encoded = encode_value(value)
-    assert isinstance(encoded, horsies.Ok), encoded
+    assert isinstance(encoded, perennial.Ok), encoded
     read = decode_bytes(encoded.value, declared)
-    assert isinstance(read, horsies.Ok), read
+    assert isinstance(read, perennial.Ok), read
     return read.value
 
 
@@ -76,7 +76,7 @@ def test_a_record_that_names_a_class_defined_later_reads_in_a_process_that_never
     read = decode_bytes(b'{"lines":[{"n":1}]}', names.Order)
     # The model or the class is made only now: pydantic learns the later class when it makes the first one.
     order = {'lines': [names.Line(1)]} if kind == 'TypedDict' else names.Order(lines=[names.Line(1)])
-    assert read == horsies.Ok(order)
+    assert read == perennial.Ok(order)
     assert check_wire_type(names.Order, subject='input') == []
 
 
@@ -85,10 +85,10 @@ def test_a_record_read_while_its_module_is_imported_reads_again_when_the_missing
     module: types.ModuleType, kind: str
 ) -> None:
     names = _run_in(module, _ORDER_OF[kind])
-    with pytest.raises(horsies.HorsiesDefect, match='Line'):
+    with pytest.raises(perennial.PerennialDefect, match='Line'):
         _ = decode_bytes(b'{"lines":[{"n":1}]}', names.Order)
     _ = _run_in(module, _LINE)
-    assert isinstance(decode_bytes(b'{"lines":[{"n":1}]}', names.Order), horsies.Ok)
+    assert isinstance(decode_bytes(b'{"lines":[{"n":1}]}', names.Order), perennial.Ok)
 
 
 def test_two_classes_that_one_function_makes_each_read_their_own_fields() -> None:
@@ -98,7 +98,7 @@ def test_two_classes_that_one_function_makes_each_read_their_own_fields() -> Non
     counts, texts = make(int, 1), make(str, 'a')
     assert _read_back(counts(), counts) == counts()
     assert _read_back(texts(), texts) == texts()
-    assert decode_bytes(b'{"x":"a"}', counts) == horsies.Err(WrongJsonKind('int', 'str', path='x'))
+    assert decode_bytes(b'{"x":"a"}', counts) == perennial.Err(WrongJsonKind('int', 'str', path='x'))
 
 
 # --- the members of a record
@@ -121,8 +121,8 @@ class _FixedOrder(_Order):
 @pytest.mark.parametrize('declared', [_Order, _PartOfAnOrder, _FixedOrder])
 def test_a_typed_dict_needs_its_required_members_only(declared: type[object]) -> None:
     # The annotations of this module are texts when Python makes the classes, so `__required_keys__` has both members.
-    assert decode_bytes(b'{"id":1}', declared) == horsies.Ok({'id': 1})
-    assert decode_bytes(b'{"note":"a"}', declared) == horsies.Err(MemberMissing(declared.__name__, 'id'))
+    assert decode_bytes(b'{"id":1}', declared) == perennial.Ok({'id': 1})
+    assert decode_bytes(b'{"note":"a"}', declared) == perennial.Err(MemberMissing(declared.__name__, 'id'))
     assert check_wire_type(declared, subject='input') == []
 
 
@@ -265,13 +265,13 @@ def test_an_enum_member_reads_back_from_the_json_form_of_its_value(value: enum.E
 
 
 def test_an_enum_reads_a_value_of_an_older_program_through_its_own_missing_rule() -> None:
-    assert decode_parsed('RED', _Color) == horsies.Ok(_Color.RED)
-    assert decode_parsed('blue', _Color) == horsies.Err(ValueRefused('_Color', 'not a value of _Color'))
+    assert decode_parsed('RED', _Color) == perennial.Ok(_Color.RED)
+    assert decode_parsed('blue', _Color) == perennial.Err(ValueRefused('_Color', 'not a value of _Color'))
 
 
 @pytest.mark.parametrize('stored', [True, 1.0, '1', None])
 def test_an_enum_of_integers_reads_no_other_kind_of_json_value(stored: bool | float | str | None) -> None:
-    assert isinstance(decode_parsed(stored, _Level), horsies.Err)
+    assert isinstance(decode_parsed(stored, _Level), perennial.Err)
 
 
 # --- unions
@@ -353,7 +353,7 @@ def test_a_value_nested_in_a_union_of_records_is_read_once(level: dict[str, str]
     # Each level fits the second record of its kind. The first one differs only in a member that is declared after the nested value.
     _LEAVES_MADE.clear()
     read = decode_parsed(_leaf_inside(20, level), _Nested)
-    assert isinstance(read, horsies.Ok), read
+    assert isinstance(read, perennial.Ok), read
     assert _LEAVES_MADE == ['a']
 
 
@@ -364,13 +364,13 @@ def test_each_record_of_a_nested_union_reads_back_as_itself() -> None:
 
 def test_the_refusal_of_an_object_names_the_record_that_it_fits_and_no_other_record() -> None:
     refused = decode_parsed({'left': 1, 'right': 'two', 'op': 'add'}, _Term)
-    assert isinstance(refused, horsies.Err) and isinstance(refused.error, NoUnionBranch), refused
+    assert isinstance(refused, perennial.Err) and isinstance(refused.error, NoUnionBranch), refused
     assert [reason.partition(':')[0] for reason in refused.error.tried] == ["<class 'int'>", repr(_Add)]
 
 
 def test_an_optional_value_gives_the_failure_of_its_type() -> None:
-    assert decode_parsed('a', int | None) == horsies.Err(WrongJsonKind('int', 'str'))
-    assert decode_parsed([{'id': 1, 'extra': 2}], list[_Order] | None) == horsies.Err(MemberNotInType('[0][entry 1]'))
+    assert decode_parsed('a', int | None) == perennial.Err(WrongJsonKind('int', 'str'))
+    assert decode_parsed([{'id': 1, 'extra': 2}], list[_Order] | None) == perennial.Err(MemberNotInType('[0][entry 1]'))
 
 
 # --- the place of a failure
@@ -409,12 +409,12 @@ _GOOD: Final[Mapping[str, str]] = {'price': '1.50'}
 )
 def test_a_stored_value_that_does_not_fit_names_the_part_that_fails(stored: Mapping[str, object], message: str) -> None:  # SAFETY: each case is a JSON object with values of any kind
     refused = decode_parsed(stored, _Shop)
-    assert isinstance(refused, horsies.Err) and refused.error.message == message, refused
+    assert isinstance(refused, perennial.Err) and refused.error.message == message, refused
 
 
 def test_a_failure_of_the_whole_value_has_no_place() -> None:
     refused = decode_bytes(b'"text"', int)
-    assert isinstance(refused, horsies.Err) and refused.error.message == 'expected int, got str', refused
+    assert isinstance(refused, perennial.Err) and refused.error.message == 'expected int, got str', refused
 
 
 class _WithARule(pydantic.BaseModel):
@@ -423,7 +423,7 @@ class _WithARule(pydantic.BaseModel):
 
 def test_the_refusal_of_a_model_names_the_place_of_the_model_and_its_own_field() -> None:
     refused = decode_parsed([{'count': 1}, {'count': 11}], list[_WithARule])
-    assert isinstance(refused, horsies.Err), refused
+    assert isinstance(refused, perennial.Err), refused
     assert refused.error.message == '[1]: _WithARule validation failed: count: Input should be less than or equal to 10'
 
 
@@ -445,7 +445,7 @@ class _Bag:
 )
 def test_a_value_that_cannot_cross_the_wire_names_the_part_that_fails(bad: object, problem: str) -> None:  # SAFETY: each case is a value that has no wire form
     refused = encode_value(_Bag(order=[_Line(Decimal(1)), {'note': bad}]))
-    assert isinstance(refused, horsies.Err) and refused.error.message == f'order[1][entry 0]: {problem}', refused
+    assert isinstance(refused, perennial.Err) and refused.error.message == f'order[1][entry 0]: {problem}', refused
 
 
 # --- sets
@@ -453,7 +453,7 @@ def test_a_value_that_cannot_cross_the_wire_names_the_part_that_fails(bad: objec
 
 def test_an_item_that_a_set_cannot_hold_is_a_value_that_does_not_fit() -> None:
     refused = decode_bytes(b'[[1,2]]', set[object])
-    assert isinstance(refused, horsies.Err) and isinstance(refused.error, ValueRefused), refused
+    assert isinstance(refused, perennial.Err) and isinstance(refused.error, ValueRefused), refused
     assert _read_back({(1, 2)}, set[tuple[int, int]]) == {(1, 2)}
 
 
@@ -511,13 +511,13 @@ def test_an_alias_that_names_only_itself_has_no_wire_form(module: types.ModuleTy
 def test_the_record_unions_of_a_program_with_a_type_that_grows_can_be_read(module: types.ModuleType, place: str) -> None:
     declared = _run_in(module, _GROWING[place]).Growing[int]
 
-    async def body(attempt: horsies.AsyncAttempt, value: object) -> horsies.TaskResult[int]:  # SAFETY: the test writes the type of the case into the annotations
+    async def body(attempt: perennial.AsyncAttempt, value: object) -> perennial.TaskResult[int]:  # SAFETY: the test writes the type of the case into the annotations
         _ = (attempt, value)
-        return horsies.Ok(1)
+        return perennial.Ok(1)
 
-    body.__annotations__ = {'attempt': horsies.AsyncAttempt, 'value': declared, 'return': horsies.TaskResult[int]}
-    task = horsies.task('grows', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=1))(body)
-    assert read_record_unions(horsies.Definitions(tasks=(task,))) == []
+    body.__annotations__ = {'attempt': perennial.AsyncAttempt, 'value': declared, 'return': perennial.TaskResult[int]}
+    task = perennial.task('grows', execution=perennial.Execution.SHARED, timeout=timedelta(seconds=1))(body)
+    assert read_record_unions(perennial.Definitions(tasks=(task,))) == []
 
 
 def _nested(levels: int) -> list[object]:  # SAFETY: a list that holds a list, and so on
@@ -541,13 +541,13 @@ def test_a_value_as_deep_as_the_encoder_allows_reads_back() -> None:
 def test_a_value_that_nests_deeper_than_the_free_stack_is_a_value_that_does_not_fit() -> None:
     stored = json.dumps(_nested(MAX_ENCODE_DEPTH)).encode()
 
-    def with_a_full_stack(frames: int) -> horsies.Ok[object] | horsies.Err[object]:  # SAFETY: the two results of the decoder
+    def with_a_full_stack(frames: int) -> perennial.Ok[object] | perennial.Err[object]:  # SAFETY: the two results of the decoder
         return decode_bytes(stored, _Json) if frames == 0 else with_a_full_stack(frames - 1)
 
     free = sys.getrecursionlimit() - len(inspect.stack(context=0))
     # The native decoder uses an explicit heap stack instead of Python recursion per JSON level,
     # so MAX_ENCODE_DEPTH still decodes cleanly when only MAX_ENCODE_DEPTH Python frames remain.
-    assert isinstance(with_a_full_stack(free - MAX_ENCODE_DEPTH), horsies.Ok)
+    assert isinstance(with_a_full_stack(free - MAX_ENCODE_DEPTH), perennial.Ok)
     # When the Python call stack itself is exhausted on entry, decode_bytes refuses cleanly instead of raising RecursionError.
     refused = with_a_full_stack(free - 3)
-    assert isinstance(refused, horsies.Err) and isinstance(refused.error, ValueRefused), refused
+    assert isinstance(refused, perennial.Err) and isinstance(refused.error, ValueRefused), refused

@@ -15,7 +15,7 @@ import {
   type NotCompleted,
   type WorkflowContext,
   type WorkflowResult,
-} from "horsies";
+} from "perennial-engine";
 
 import {
   ApprovalDenied,

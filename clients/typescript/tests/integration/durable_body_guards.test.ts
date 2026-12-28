@@ -1,8 +1,8 @@
 // How a wake-up of a durable function ends when its body breaks a rule of the context, on the test runtime: a
 // synchronous call while another call runs, a refused call that the body hides, a recorded value that is too large or
 // that no longer fits its schema, and a thrown error with facts that are no text. A step whose deadline passed before its
-// start is no such rule: it ends with the deadline. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
-// (HORSIES_TEST_DATABASE_URL).
+// start is no such rule: it ends with the deadline. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database
+// (PERENNIAL_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -22,8 +22,8 @@ import {
   ignore,
   implement,
   ok,
-} from "../../horsies/src/index.ts";
-import type { Quarantine, WorkflowContext } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { Quarantine, WorkflowContext } from "../../perennial/src/index.ts";
 import { assertDone, assertOk, requireQuarantine } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 

@@ -87,15 +87,15 @@ async fn delete_run(purge: &Holder, run: TaskRunLocation) {
     let key: [&(dyn ToSql + Sync); 2] = [&run.task_run_id, &run.retention_class_id];
     for table in TASK_FACT_TABLES {
         let sql = format!(
-            "DELETE FROM horsies.{} WHERE {} = $1 AND retention_class_id = $2",
+            "DELETE FROM perennial.{} WHERE {} = $1 AND retention_class_id = $2",
             table.table_name, table.id_column
         );
         let _rows = purge.execute(&sql, &key).await;
     }
     let marked = purge
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 5, purged_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 5, purged_at = perennial.perennial_now() \
              WHERE retention_class_id = $2 AND lower_id <= $1 AND upper_id > $1",
             &key,
         )
@@ -117,7 +117,7 @@ async fn beside_a_purge<T>(
     purge.begin().await;
     purge
         .batch(&format!(
-            "LOCK TABLE horsies.{held} IN ACCESS EXCLUSIVE MODE"
+            "LOCK TABLE perennial.{held} IN ACCESS EXCLUSIVE MODE"
         ))
         .await;
     let (output, ()) = tokio::join!(reader, async {
@@ -148,7 +148,7 @@ async fn detach_range_of(
     let leaf: String = session
         .query_one(
             &format!(
-                "SELECT c.relname::text FROM horsies.{run_table} r \
+                "SELECT c.relname::text FROM perennial.{run_table} r \
                  JOIN pg_class c ON c.oid = r.tableoid WHERE r.id = $1"
             ),
             &[&run],
@@ -164,7 +164,7 @@ async fn detach_range_of(
         let name = table.table_name;
         session
             .batch_execute(&format!(
-                "ALTER TABLE horsies.{name}_c{class} DETACH PARTITION horsies.{name}{suffix}"
+                "ALTER TABLE perennial.{name}_c{class} DETACH PARTITION perennial.{name}{suffix}"
             ))
             .await
             .expect("detach a leaf");
@@ -178,14 +178,14 @@ async fn detach_range_of(
 async fn drop_leaves_in(dropper: &Holder, range: &DetachedRange) {
     for leaf in &range.leaves {
         dropper
-            .batch(&format!("DROP TABLE IF EXISTS horsies.{leaf}"))
+            .batch(&format!("DROP TABLE IF EXISTS perennial.{leaf}"))
             .await;
     }
     let key: [&(dyn ToSql + Sync); 2] = [&range.run, &range.class];
     let marked = dropper
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
-             SET state = 4, closed_at = horsies.horsies_now(), dropped_at = horsies.horsies_now() \
+            "UPDATE perennial.perennial_partition_ranges \
+             SET state = 4, closed_at = perennial.perennial_now(), dropped_at = perennial.perennial_now() \
              WHERE retention_class_id = $2 AND lower_id <= $1 AND upper_id > $1",
             &key,
         )
@@ -222,7 +222,7 @@ async fn an_end_wait_whose_task_run_is_purged_between_its_reads_is_refused_as_dr
     let end = fact_of(run, TaskRunFact::End);
 
     let registration = register(&h, end, SeenToken::NotSeenYet, waiter);
-    let read = beside_a_purge(&h, run, "horsies_task_run_ends", registration).await;
+    let read = beside_a_purge(&h, run, "perennial_task_run_ends", registration).await;
 
     assert_dropped(&read);
     h.teardown().await;
@@ -239,7 +239,7 @@ async fn a_value_wait_whose_task_run_is_purged_between_its_reads_is_refused_as_d
     let value = fact_of(run, TaskRunFact::PublishedValue { value_name_id: 1 });
 
     let registration = register(&h, value, SeenToken::NotSeenYet, waiter);
-    let read = beside_a_purge(&h, run, "horsies_task_run_published_values", registration).await;
+    let read = beside_a_purge(&h, run, "perennial_task_run_published_values", registration).await;
 
     assert_dropped(&read);
     assert_eq!(waiters_and_notices(&h, run.task_run_id, 3).await, (0, 0));
@@ -257,7 +257,7 @@ async fn an_end_wait_whose_failed_task_run_is_purged_before_its_failure_is_read_
 
     let registration = register(&h, end, SeenToken::NotSeenYet, waiter);
     // The stored state joins the task names, and the end fact does not.
-    let read = beside_a_purge(&h, run, "horsies_task_names", registration).await;
+    let read = beside_a_purge(&h, run, "perennial_task_names", registration).await;
 
     assert_dropped(&read);
     h.teardown().await;
@@ -306,8 +306,8 @@ async fn a_recorded_value_read_whose_task_run_is_purged_between_its_reads_is_ref
         .db
         .client()
         .execute(
-            "INSERT INTO horsies.horsies_value_names (value_name_id, task_name_id, owner_kind, name) \
-             SELECT 1, task_name_id, 1, 'progress' FROM horsies.horsies_task_runs WHERE id = $1",
+            "INSERT INTO perennial.perennial_value_names (value_name_id, task_name_id, owner_kind, name) \
+             SELECT 1, task_name_id, 1, 'progress' FROM perennial.perennial_task_runs WHERE id = $1",
             &[&run.task_run_id],
         )
         .await
@@ -319,7 +319,7 @@ async fn a_recorded_value_read_whose_task_run_is_purged_between_its_reads_is_ref
         RecordedReadWhat::PublishedValue {
             value_name: "progress".to_owned(),
         },
-        "horsies_task_run_published_values",
+        "perennial_task_run_published_values",
     )
     .await;
 
@@ -338,7 +338,7 @@ async fn a_recorded_state_read_whose_task_run_is_purged_between_its_reads_is_ref
     let run = ended_task(&h, TaskHandlerOutcome::Completed(b"1".to_vec())).await;
 
     let read =
-        recorded_read_beside_a_purge(&h, run, RecordedReadWhat::State, "horsies_task_run_ends")
+        recorded_read_beside_a_purge(&h, run, RecordedReadWhat::State, "perennial_task_run_ends")
             .await;
 
     assert_eq!(
@@ -355,7 +355,7 @@ async fn an_end_wait_that_meets_the_open_drop_of_its_task_run_is_refused_as_drop
     let run = ended_task(&h, TaskHandlerOutcome::Completed(b"1".to_vec())).await;
     let waiter = h.start_graph(DURABLE, 1, b"{}").await;
     let id = (run.task_run_id, run.retention_class_id);
-    let range = detach_range_of(&h, RetentionFamily::Task, "horsies_task_runs", id).await;
+    let range = detach_range_of(&h, RetentionFamily::Task, "perennial_task_runs", id).await;
     let end = fact_of(run, TaskRunFact::End);
 
     let registration = register(&h, end, SeenToken::NotSeenYet, waiter);
@@ -373,7 +373,7 @@ async fn ended_workflow_run_to_drop(h: &GraphTestHarness) -> (Uuid, DetachedRang
     end_in(h, &ender, run).await;
     ender.commit().await;
     let id = (run, h.workflow_class_id);
-    let range = detach_range_of(h, RetentionFamily::Workflow, "horsies_workflow_runs", id).await;
+    let range = detach_range_of(h, RetentionFamily::Workflow, "perennial_workflow_runs", id).await;
     (run, range)
 }
 
@@ -421,7 +421,7 @@ async fn the_drop_of_an_id_range_waits_for_a_transaction_that_holds_its_run_leaf
     let h = signals_fixture().await;
     let run = ended_task(&h, TaskHandlerOutcome::Completed(b"1".to_vec())).await;
     let id = (run.task_run_id, run.retention_class_id);
-    let range = detach_range_of(&h, RetentionFamily::Task, "horsies_task_runs", id).await;
+    let range = detach_range_of(&h, RetentionFamily::Task, "perennial_task_runs", id).await;
     let run_leaf = range.leaves.first().expect("the run leaf is the first one");
     let observer = h.db.connect().await;
     let deadline = h.pool.caller_work_deadline();

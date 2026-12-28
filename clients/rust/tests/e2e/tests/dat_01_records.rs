@@ -4,23 +4,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
-use horsies::{
+use perennial::{
     Client, Reason, ReasonCode, RunEndKind, SendOutcome, StartOutcome, StepError, WaitAnswer,
     WaitError,
     sets::{SendReason, StartReason, TaskRunEndReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
+use perennial_e2e::invariants::{
     self, BodyKey, StepAddress, body_key, completed_text, effect_set, failed_text,
 };
-use horsies_e2e::mix_helpers::wait_step_run_id;
-use horsies_e2e::programs::records::{
+use perennial_e2e::mix_helpers::wait_step_run_id;
+use perennial_e2e::programs::records::{
     self as program, Address, BlobIn, BlobOut, Bytes, Channel, Contact, Credit, Customer,
     DataRejected, Decimal, EchoIn, EchoOut, FrozenSet, ImportIn, Interaction, Micros,
     NEAR_LIMIT_MARGIN_BYTES, Rank, RejectIn, ReportOut, STORED_VALUE_LIMIT_BYTES, Scores, Tier,
     Violation,
 };
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::selection::{Mode, Program, Selection};
 use uuid::Uuid;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");

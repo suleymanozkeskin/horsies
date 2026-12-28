@@ -17,7 +17,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.app.instance import app, fault_echo, fault_l36_end_shared_async
 from faults.tier1.harness.compat_api import Succeeded, is_ok, send_task
 from faults.tier1.harness.db import fetch_worker_beat_state, wait_postgres
@@ -64,7 +64,7 @@ _OPERATIONAL_ERRORS: Final[tuple[type[BaseException], ...]] = (
 def _pgbouncer_client_count() -> int:
     conninfo = (
         f'host={PGBOUNCER_HOST} port={PGBOUNCER_PORT} dbname=pgbouncer '
-        'user=horsies password=horsies sslmode=disable connect_timeout=2'
+        'user=perennial password=perennial sslmode=disable connect_timeout=2'
     )
     with psycopg.connect(conninfo, autocommit=True, cursor_factory=psycopg.ClientCursor) as conn:
         with conn.cursor() as cur:
@@ -72,14 +72,14 @@ def _pgbouncer_client_count() -> int:
             columns = [str(d.name).lower() for d in (cur.description or ())]
             rows = cur.fetchall()
     db_index = columns.index('database')
-    return sum(1 for row in rows if str(row[db_index]).strip() == 'horsies_faults')
+    return sum(1 for row in rows if str(row[db_index]).strip() == 'perennial_faults')
 
 
 def _worker_row_alive(db_url: str, *, hostname: str, since_utc: datetime) -> bool:
     with psycopg.connect(db_url, autocommit=True, connect_timeout=5) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                'SELECT COUNT(*) FROM horsies.horsies_workers '
+                'SELECT COUNT(*) FROM perennial.perennial_workers '
                 'WHERE hostname = %s AND booted_at >= %s AND dead_at IS NULL AND stopped_at IS NULL',
                 (hostname, since_utc),
             )

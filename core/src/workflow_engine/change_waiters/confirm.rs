@@ -119,10 +119,10 @@ fn asked_targets(facts: &[WaitedFact]) -> BTreeMap<Uuid, Vec<WaitedFact>> {
 static CONFIRM_TASK_RUNS: TypedStatement = TypedStatement::new(
     "change_waiters_confirm_task_runs",
     "SELECT q.task_run_id, \
-            EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters c \
+            EXISTS (SELECT 1 FROM perennial.perennial_run_change_waiters c \
                     WHERE c.target_id = q.task_run_id AND c.fact_kind = 1 \
                       AND c.value_name_id = 0 AND c.waiter_run_id = $2) AS has_waiter_row \
-     FROM horsies.horsies_attempt_queue q \
+     FROM perennial.perennial_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) \
      FOR KEY SHARE OF q SKIP LOCKED",
     &[ParameterType::UuidArray, ParameterType::Uuid],
@@ -135,9 +135,9 @@ const CONFIRM_WORKFLOW_RUNS: &str = "change_waiters_confirm_workflow_runs";
 fn confirm_workflow_runs_sql(leaf: &str) -> String {
     format!(
         "SELECT w.id, w.state, w.state_change_seq, \
-                ARRAY(SELECT c.fact_kind FROM horsies.horsies_run_change_waiters c \
+                ARRAY(SELECT c.fact_kind FROM perennial.perennial_run_change_waiters c \
                       WHERE c.target_id = w.id AND c.waiter_run_id = $3) AS facts_with_a_row \
-         FROM horsies.{leaf} w \
+         FROM perennial.{leaf} w \
          WHERE w.id = ANY($1::uuid[]) AND w.retention_class_id = $2 \
          FOR SHARE OF w SKIP LOCKED"
     )
@@ -178,7 +178,7 @@ pub(crate) async fn confirm_unchanged_targets_on(
         .into_iter()
         .collect();
     let classes = load_retention_classes_on(conn, log, &class_ids, deadline).await?;
-    for group in groups_by_leaf("horsies_workflow_runs", workflow_runs, &classes)? {
+    for group in groups_by_leaf("perennial_workflow_runs", workflow_runs, &classes)? {
         for ids in group.ids.chunks(TARGETS_CONFIRMED_AT_ONCE) {
             let rows =
                 read_workflow_rows_on(conn, log, waiter_run_id, (&group, ids), deadline).await?;

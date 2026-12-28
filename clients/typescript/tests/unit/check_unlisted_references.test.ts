@@ -13,7 +13,7 @@ import {
   implement,
   ok,
   Retention,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const LISTED = defineTask({ name: "ref_listed", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) });
 const UNLISTED = defineTask({ name: "ref_unlisted", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(5) });

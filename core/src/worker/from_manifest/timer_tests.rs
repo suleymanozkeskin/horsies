@@ -59,7 +59,7 @@ async fn open_wait_due(database: &TestDatabase, run: Uuid) -> Option<DateTime<Ut
     database
         .client()
         .query_opt(
-            "SELECT due_at FROM horsies.horsies_workflow_run_open_waits WHERE workflow_run_id = $1",
+            "SELECT due_at FROM perennial.perennial_workflow_run_open_waits WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -72,7 +72,7 @@ async fn ended_steps(database: &TestDatabase, run: Uuid) -> i64 {
     database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND ended_at IS NOT NULL",
             &[&run],
         )

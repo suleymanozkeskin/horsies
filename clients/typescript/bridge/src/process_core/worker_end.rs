@@ -2,8 +2,8 @@
 //!
 //! - The worker stopped, on a signal or a drain request. `app.serve()`
 //!   returns, and the process ends as the program of its runtime ends. The
-//!   command `horsies worker` gives a cleanup of the module its time
-//!   (`horsies/src/engine/process_end.ts`). The last log records reach the
+//!   command `perennial worker` gives a cleanup of the module its time
+//!   (`perennial/src/engine/process_end.ts`). The last log records reach the
 //!   log at the end of the environment ([`super::environment`]).
 //! - The worker stopped itself, because its liveness check failed. Another
 //!   worker may run its runs already, so a thread of the core ends the
@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use horsies_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
+use perennial_core::process_exit::{ExitDrain, ProcessExit, EXIT_DRAIN_BOUND};
 
 use crate::logging::bridge::running_log;
 
@@ -48,7 +48,7 @@ mod tests {
     /// Set only in the process that
     /// [`the_last_log_record_of_a_worker_that_stops_itself_reaches_stderr`]
     /// starts.
-    const PROBE_ENV: &str = "HORSIES_TYPESCRIPT_SELF_STOP_PROBE";
+    const PROBE_ENV: &str = "PERENNIAL_TYPESCRIPT_SELF_STOP_PROBE";
     const PROBE_TEST: &str = "process_core::worker_end::tests::self_stop_probe";
     /// The exit code of the probe.
     const PROBE_CODE: i32 = 5;

@@ -1,7 +1,7 @@
 ---
 title: Send in Your Transaction
 section: python
-summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. `tx.now` writes a call in the transaction, and `tx.after_commit` holds a call that horsies applies after the commit.
+summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the Perennial database or on a separate app database with an outbox. `tx.now` writes a call in the transaction, and `tx.after_commit` holds a call that Perennial applies after the commit.
 related: [deployment-topology, ../configuration/broker-connections, ../configuration/app-config]
 tags: [operations, caller transaction, outbox, app database, transaction, held_answer]
 ---
@@ -10,45 +10,45 @@ tags: [operations, caller transaction, outbox, app database, transaction, held_a
 
 Two questions choose the form:
 
-| Are your tables in the horsies database? | Which call do you make? | Use | What it guarantees |
+| Are your tables in the Perennial database? | Which call do you make? | Use | What it guarantees |
 |------|------|------|------|
 | Yes | `send`, `start`, `send_batch`, `start_batch` or `rerun`, with no key | `tx.now` | The run exists if and only if your transaction commits. |
-| Yes | A call with a key, or a signal | `tx.after_commit` | horsies applies the call after your commit. The apply can refuse it: read the answer of the call. |
+| Yes | A call with a key, or a signal | `tx.after_commit` | Perennial applies the call after your commit. The apply can refuse it: read the answer of the call. |
 | No, in a separate app database | Any call | `tx.after_commit`, through the outbox table of that database | The same as in the row above. |
 
-A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
+A caller transaction adds Perennial calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The object of the call says when the call takes effect:
 
 - `tx.now` **writes** the call: its run is made in your transaction. The run exists if and only if the transaction commits, and a refusal comes before the commit.
-- `tx.after_commit` **holds** the call: a record of the call is written in your transaction. horsies applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
+- `tx.after_commit` **holds** the call: a record of the call is written in your transaction. Perennial applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
 
 The rule: a new run with no key is written in your transaction; every other call is held. The transaction has no call of its own, so each call shows its guarantee.
 
-`app.transaction(connection)` takes the open connection of your driver and returns the caller transaction. A connection in autocommit, or with no open transaction, is refused `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`. horsies never commits and never rolls back your transaction. It never changes a setting of it.
+`app.transaction(connection)` takes the open connection of your driver and returns the caller transaction. A connection in autocommit, or with no open transaction, is refused `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`. Perennial never commits and never rolls back your transaction. It never changes a setting of it.
 
 ## Two Forms
 
 | Form | Created by | The calls |
 |------|------------|-----------|
-| On the horsies database | `app.transaction(conn)` | `tx.now` and `tx.after_commit`. |
+| On the Perennial database | `app.transaction(conn)` | `tx.now` and `tx.after_commit`. |
 | On a separate app database | `app.transaction(conn, database="name")` | `tx.after_commit` only. Every call is held, in an outbox table of your app database. |
 
-Use the first form when your tables and the horsies tables are in one database. Use the second form when they are in different databases.
+Use the first form when your tables and the Perennial tables are in one database. Use the second form when they are in different databases.
 
-In the first form, the connection must be on the horsies database of the app. On a connection of another horsies database a call is refused with `DeployError(CALLER_CONNECTION_OTHER_DATABASE)`, and it writes nothing there.
+In the first form, the connection must be on the Perennial database of the app. On a connection of another Perennial database a call is refused with `DeployError(CALLER_CONNECTION_OTHER_DATABASE)`, and it writes nothing there.
 
-A durable function writes your rows in a [database step](/horsies/concepts/workflows/durable-functions/#database-steps). The body of the step gets a caller transaction of the first form.
+A durable function writes your rows in a [database step](/perennial/concepts/workflows/durable-functions/#database-steps). The body of the step gets a caller transaction of the first form.
 
-Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/horsies/configuration/broker-connections/).
+Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/perennial/configuration/broker-connections/).
 
 ## The Calls
 
 | Object | Its calls |
 |--------|-----------|
 | `tx.now` | `send`, `start`, `send_batch`, `start_batch`, `rerun` |
-| `tx.after_commit` on the horsies database | `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed` |
+| `tx.after_commit` on the Perennial database | `send_keyed`, `send_batch_keyed`, `start_keyed`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed` |
 | `tx.after_commit` on a separate app database | All of these calls |
 
-Each call takes the arguments of the same call of the app. A key and a signal need more than your own rows: another transaction can hold the key or write the run. So horsies holds these calls and applies them after the commit, and no horsies writer waits for your transaction.
+Each call takes the arguments of the same call of the app. A key and a signal need more than your own rows: another transaction can hold the key or write the run. So Perennial holds these calls and applies them after the commit, and no Perennial writer waits for your transaction.
 
 A signal to a run that the same transaction starts with `tx.now.start` is held, and it arrives after the commit. The run can be at work by then. A signal that comes before the run waits for it stays in the buffer of the run.
 
@@ -59,7 +59,7 @@ A call in a caller transaction gives one of these:
 | Outcome | Meaning |
 |---------|---------|
 | `SentOnCommit(run)` | The send is written in your transaction. `run` exists if and only if the transaction commits. A start gives `StartedOnCommit(run)`, a rerun `RerunOnCommit(run)`, and a batch `BatchSentOnCommit(runs)` or `BatchStartedOnCommit(runs)`. |
-| `SendHeld(run, call)` | The call is held. After your commit horsies applies it. `run` is the run it makes if the apply works. `call` reads the answer. The keyed start, the signal and the keyed rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
+| `SendHeld(run, call)` | The call is held. After your commit Perennial applies it. `run` is the run it makes if the apply works. `call` reads the answer. The keyed start, the signal and the keyed rerun have the same form: `StartHeld`, `SignalHeld` and so on. |
 | `NotSent(CallerTransactionFailed)` | A statement failed on your connection, or your transaction was already aborted. The transaction can only roll back. `reason.cause` names why. |
 | `NotSent(InvalidCall)` or `NotSent(DeployError)` | The call is wrong, or the deployment refuses it. Nothing was written. |
 
@@ -67,7 +67,7 @@ A rerun reads its source at the call, with a key too. A source that completed, t
 
 A failed call leaves your transaction able only to roll back. The commit of your code decides, so a call in a caller transaction has no `Maybe...` outcome.
 
-A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome: roll the transaction back. horsies runs no statement on your connection after the cancel.
+A call that is cancelled (a timeout, a cancelled `asyncio` task) has no outcome: roll the transaction back. Perennial runs no statement on your connection after the cancel.
 
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
@@ -94,11 +94,11 @@ async with conn.transaction():
 
 ## Isolation Level
 
-The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. horsies sets the level of its own transactions itself.
+The calls run in your transaction, so they take its isolation level. Begin it at READ COMMITTED, the default of PostgreSQL. Perennial sets the level of its own transactions itself.
 
 At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTATE `40001`, when another transaction changed a row that the call needs. The call then gives `NotSent(CallerTransactionFailed)`, or the same reason of its own outcome. Roll back and run the whole transaction again.
 
-`horsies check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
+`perennial check --live` gives the finding `SERVER_DEFAULT_ISOLATION_NOT_READ_COMMITTED` when a transaction that names no level gets another one.
 
 ## Example: The Order and Its Receipt Commit Together
 
@@ -110,8 +110,8 @@ At REPEATABLE READ or SERIALIZABLE, PostgreSQL can refuse a call with the SQLSTA
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ class Receipt:
     order_id: str
 
 
-@horsies.task("send_receipt", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("send_receipt", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def send_receipt(attempt: AsyncAttempt, input: Receipt) -> TaskResult[str]:
     return Ok(f"receipt for {input.order_id}")
 
@@ -133,7 +133,7 @@ DEFINITIONS = Definitions(tasks=(send_receipt,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -143,12 +143,12 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"]), worker=WORKER):
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -163,8 +163,8 @@ from datetime import timedelta
 
 import psycopg
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Database,
     Err,
     NotSent,
@@ -182,7 +182,7 @@ class OrderRefused(Exception):
     """The transaction must roll back."""
 
 
-async def place_order(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id: str, fail_after_send: bool) -> None:
+async def place_order(app: AsyncPerennial, conn: psycopg.AsyncConnection, order_id: str, fail_after_send: bool) -> None:
     """The order row and the receipt task commit together, or neither exists."""
     async with conn.transaction():
         await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order_id,))
@@ -196,8 +196,8 @@ async def place_order(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id
             raise OrderRefused("the payment failed after the send")
 
 
-async def place_order_once(app: AsyncHorsies, conn: psycopg.AsyncConnection, order_id: str) -> None:
-    """A keyed send is held: horsies applies it after the commit. `held_answer` reads the answer."""
+async def place_order_once(app: AsyncPerennial, conn: psycopg.AsyncConnection, order_id: str) -> None:
+    """A keyed send is held: Perennial applies it after the commit. `held_answer` reads the answer."""
     async with conn.transaction():
         await conn.execute("INSERT INTO orders (order_id) VALUES (%s)", (order_id,))
         tx = app.transaction(conn)
@@ -218,11 +218,11 @@ async def place_order_once(app: AsyncHorsies, conn: psycopg.AsyncConnection, ord
 
 async def main() -> None:
     url = os.environ["DATABASE_URL"]
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=url)):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=url)):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app, await psycopg.AsyncConnection.connect(url) as conn:
         await conn.execute("CREATE TABLE IF NOT EXISTS orders (order_id text PRIMARY KEY)")
@@ -252,19 +252,19 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 | State | Meaning |
 |-------|---------|
 | `CallNotCommittedYet` | No record exists yet, and the call could still be committed. |
-| `CallNotYetApplied` | The transaction committed. horsies has not applied the call yet. |
+| `CallNotYetApplied` | The transaction committed. Perennial has not applied the call yet. |
 | `CallNotCommitted` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 
 `call.to_text()` gives a text that you can store, and `HeldCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` (`MaybeKeyedSent` with a key) with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
 ### Name the Type of an Outcome
 
-A `match` on a call needs no type name. To give the outcome to a function of your own, take the type of the call from `horsies.sets`. The root of the package does not export these names.
+A `match` on a call needs no type name. To give the outcome to a function of your own, take the type of the call from `perennial.sets`. The root of the package does not export these names.
 
 <!-- check: skip partial -- shows one function of a larger program -->
 ```python
-from horsies import AnyTaskRunRef
-from horsies.sets import HeldKeyedSendAnswer, TxKeyedSendOutcome
+from perennial import AnyTaskRunRef
+from perennial.sets import HeldKeyedSendAnswer, TxKeyedSendOutcome
 
 
 def log_send(outcome: TxKeyedSendOutcome[AnyTaskRunRef]) -> None: ...
@@ -279,7 +279,7 @@ A held call waits in `CallNotYetApplied` until a worker applies it. The wait can
 
 A delay, a relative start bound and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose start bound or deadline passed while it waited is refused with the code `DEADLINE_NOT_AFTER_DUE_TIME`, or its run ends by the deadline.
 
-When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/horsies/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
+When the apply refuses a held call, Perennial writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/perennial/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
 
 ### Find the Held Call of a Refusal
 
@@ -290,7 +290,7 @@ When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in t
 from datetime import timedelta
 
 import psycopg
-from horsies import FeedEvent, HeldCallRefusedEvent, KeyedSendItem, NotSent, Once, SendBatchHeld
+from perennial import FeedEvent, HeldCallRefusedEvent, KeyedSendItem, NotSent, Once, SendBatchHeld
 
 
 async def charge_invoices(conn: psycopg.AsyncConnection, invoices: list[Invoice]) -> None:
@@ -320,7 +320,7 @@ def mark_refused(event: FeedEvent) -> None:
 app.ops.on_notice(mark_refused)
 ```
 
-`on_notice` can drop an event. When each refusal must reach your row, read the same event from the [feed](/horsies/observability/events/).
+`on_notice` can drop an event. When each refusal must reach your row, read the same event from the [feed](/perennial/observability/events/).
 
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
@@ -336,15 +336,15 @@ AppDatabase("sales", url=os.environ["SALES_DATABASE_URL"], relay_wake=RelayWake.
 | Setting | Meaning |
 |---------|---------|
 | `name` | `[a-z][a-z0-9_]{0,62}`. An app declares at most 64 app databases. |
-| `url` | The URL of the app database. horsies uses it to relay the outbox rows and for live checks. It is never logged. |
+| `url` | The URL of the app database. Perennial uses it to relay the outbox rows and for live checks. It is never logged. |
 | `schema` | The schema of the outbox table, 1 to 63 bytes. The default is `public`. |
 | `relay_wake` | How a worker learns that the outbox has new rows. Required. `RelayWake.listen_on_database_url()` listens through the URL of the app database. `RelayWake.listen_on_session_url(url)` listens through a session-mode URL of the same database. `RelayWake.poll(every)` reads the outbox every `every` (100 ms at least). |
 
 A worker refuses to start when `listen_on_database_url()` meets a transaction pooler, where `LISTEN` does not work.
 
-Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table, its queue index and its owner table, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table, its queue index and its owner table, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the Perennial database is `DeployError(APP_DATABASE_IS_ENGINE_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again); an outbox that another Perennial installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/perennial/operations/app-outbox-ddl/).
 
-An outbox table belongs to one horsies installation: the one whose app installed it. When a second service with its own horsies database shares the app database, give its `AppDatabase` another `schema`. A worker of another installation does not start on the table, and its relay takes no row of it. After a reset of the installation id of a copied horsies database, delete the row of `horsies_app_outbox_owner` in the copied app database: the next worker start takes the outbox.
+An outbox table belongs to one Perennial installation: the one whose app installed it. When a second service with its own Perennial database shares the app database, give its `AppDatabase` another `schema`. A worker of another installation does not start on the table, and its relay takes no row of it. After a reset of the installation id of a copied Perennial database, delete the row of `perennial_app_outbox_owner` in the copied app database: the next worker start takes the outbox.
 
 <!-- check: skip partial -- uses app -->
 ```python
@@ -355,7 +355,7 @@ match await app.ops.install_outbox("sales"):
         raise SystemExit(f"{reason.code.value}: {reason.detail}")
 ```
 
-On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. It has only `tx.after_commit`. Every call writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the horsies database and applies the call there. `app.held_answer(call)` reads the answer as for any held call.
+On a separate app database, `app.transaction(conn, database="sales")` returns the outbox transaction. It has only `tx.after_commit`. Every call writes one row into the outbox table of the app database, inside your transaction, and returns a held outcome (`SendHeld`, `StartHeld`, ...). After your commit, a worker that serves the app relays the row to the Perennial database and applies the call there. `app.held_answer(call)` reads the answer as for any held call.
 
 <!-- check: skip partial -- uses os, app, conn and sale of the examples above -->
 ```python
@@ -367,16 +367,16 @@ match await tx.after_commit.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale
         await conn.rollback()
 ```
 
-`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an outbox table of another horsies installation (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`), an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`), and an app database that cannot be read (`APP_DATABASE_UNREADABLE`).
+`perennial check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an outbox table of another Perennial installation (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`), an app database that is the Perennial database (`APP_DATABASE_IS_ENGINE_DATABASE`), and an app database that cannot be read (`APP_DATABASE_UNREADABLE`).
 
-A worker reads each app database at its start and compares its installation id with the id of the horsies database:
+A worker reads each app database at its start and compares its installation id with the id of the Perennial database:
 
-- The same id means that the two are one database. The worker refuses to start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3.
-- An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `horsies.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
-- A relay that listens needs its `LISTEN`. When the app database does not answer, the relay polls every 5 seconds instead, and the worker serves all its other work. The worker tries the `LISTEN` again, at first after half a second and later every 30 seconds, and the relay listens once it works. Until then, the check `APP_DATABASE_RELAYS` of the [health read](/horsies/monitoring/health-reads/) fails, and `horsies check --live` gives the finding `APP_DATABASE_RELAY_WITHOUT_LISTEN`.
+- The same id means that the two are one database. The worker refuses to start with `APP_DATABASE_IS_ENGINE_DATABASE`, and `perennial worker` exits with the code 3.
+- An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `perennial.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
+- A relay that listens needs its `LISTEN`. When the app database does not answer, the relay polls every 5 seconds instead, and the worker serves all its other work. The worker tries the `LISTEN` again, at first after half a second and later every 30 seconds, and the relay listens once it works. Until then, the check `APP_DATABASE_RELAYS` of the [health read](/perennial/monitoring/health-reads/) fails, and `perennial check --live` gives the finding `APP_DATABASE_RELAY_WITHOUT_LISTEN`.
 - A `LISTEN` that can never work refuses the start, so that you see a wrong configuration at the deploy: a URL through a transaction pooler, a refused setting, a wrong password, or a database that does not exist.
 
 ## Next Steps
 
-- [Deployment Topology](/horsies/operations/deployment-topology/)
-- [Database Connections](/horsies/configuration/broker-connections/)
+- [Deployment Topology](/perennial/operations/deployment-topology/)
+- [Database Connections](/perennial/configuration/broker-connections/)

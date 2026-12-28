@@ -11,7 +11,7 @@ from typing import Any, Final
 import psycopg
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -130,20 +130,20 @@ approval wait (4), ship (5)."""
 
 
 async def order_ref(
-    app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef, order_id: str
-) -> horsies.AnyWorkflowRunRef | None:
+    app: perennial.AsyncPerennial, prog: Program, root: perennial.AnyWorkflowRunRef, order_id: str
+) -> perennial.AnyWorkflowRunRef | None:
     run_id = await inv.step_run_id(app, root, f'order_{order_id}', prog.fulfil_order)
     return None if run_id is None else prog.fulfil_order.ref(run_id)
 
 
-async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflowRunRef) -> inv.WorkflowWaitOutcome:
+async def drive(rt: perennial.TestRuntime, prog: Program, root: perennial.AnyWorkflowRunRef) -> inv.WorkflowWaitOutcome:
     """Run the engine until idle, send each sound order its approval once its run exists, and advance the clock past
     the death span, until the batch ends. Gives the end of the batch."""
     signaled: set[str] = set()
     for _ in range(DRIVE_ROUNDS):
         idle = await rt.run_until_idle(max_items=IDLE_STEPS)
         # guarantee: P8-11
-        assert isinstance(idle, horsies.Ok), idle
+        assert isinstance(idle, perennial.Ok), idle
         for order in BATCH.orders:
             if order.damaged_item is not None or order.order_id in signaled:
                 continue
@@ -152,23 +152,23 @@ async def drive(rt: horsies.TestRuntime, prog: Program, root: horsies.AnyWorkflo
                 continue
             sent = await rt.app.signal(ref, Approved(approver=APPROVER), match_key=order.order_id)
             # guarantee: D04p
-            assert isinstance(sent, horsies.Signaled), f'signal to {order.order_id}: {sent}'
+            assert isinstance(sent, perennial.Signaled), f'signal to {order.order_id}: {sent}'
             signaled.add(order.order_id)
         end = await rt.app.wait(root, max_wait=timedelta(0))
-        if not isinstance(end, horsies.StillOpen):
+        if not isinstance(end, perennial.StillOpen):
             return end
         advanced = await rt.clock.advance(RECOVERY_ADVANCE)
         # guarantee: D56p
-        assert isinstance(advanced, horsies.Ok), advanced
+        assert isinstance(advanced, perennial.Ok), advanced
     raise AssertionError(f'the batch is not ended after {DRIVE_ROUNDS} rounds')
 
 
-async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def task_runs_of(app: perennial.AsyncPerennial, prog: Program, root: perennial.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run of every body of the program, by `<body>:<key>`."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
 
     async def add(
-        label: str, run_id: horsies.TaskRunId | horsies.WorkflowRunId | None, definition: inv.AnyDefinition
+        label: str, run_id: perennial.TaskRunId | perennial.WorkflowRunId | None, definition: inv.AnyDefinition
     ) -> None:
         # guarantee: W8
         assert run_id is not None, f'{label}: no run'
@@ -193,8 +193,8 @@ async def task_runs_of(app: horsies.AsyncHorsies, prog: Program, root: horsies.A
 
 
 async def count_lost_attempts(
-    app: horsies.AsyncHorsies, runs: dict[str, Any], *, expected_code: horsies.BuiltInCode,  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
-    expected_ended_by: horsies.EndedBy,
+    app: perennial.AsyncPerennial, runs: dict[str, Any], *, expected_code: perennial.BuiltInCode,  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+    expected_ended_by: perennial.EndedBy,
 ) -> tuple[int, dict[str, set[int]]]:
     """history_matches_effects: every attempt before the last of a run ended by the exact expected loss code and
     ended_by (or is the declared pricing error of attempt 1); the last attempt completed (or is the damaged item's
@@ -203,22 +203,22 @@ async def count_lost_attempts(
     lost_by_label: dict[str, set[int]] = {}
     for label, run in runs.items():
         facts = await inv.attempts(app, run)
-        assert all(isinstance(a, horsies.AttemptEnded) for a in facts), f'{label}: {facts}'
+        assert all(isinstance(a, perennial.AttemptEnded) for a in facts), f'{label}: {facts}'
         for attempt in facts[:-1]:
             end = attempt.end
-            if isinstance(end, horsies.AttemptFailed):
+            if isinstance(end, perennial.AttemptFailed):
                 assert label == 'price:b1' and attempt.number == 1, f'{label}: attempt {attempt.number} failed before the last'
             else:
-                assert isinstance(end, horsies.AttemptEndedByHorsies), f'{label}: {attempt}'
+                assert isinstance(end, perennial.AttemptEndedByEngine), f'{label}: {attempt}'
                 assert end.code is expected_code, f'{label}: {attempt}'
                 assert end.ended_by is expected_ended_by, f'{label}: {attempt}'
                 lost += 1
                 lost_by_label.setdefault(label, set()).add(attempt.number)
         last = facts[-1].end
         if label == 'pack:o3:g':
-            assert isinstance(last, horsies.AttemptFailed), f'{label}: {facts[-1]}'
+            assert isinstance(last, perennial.AttemptFailed), f'{label}: {facts[-1]}'
         else:
-            assert isinstance(last, horsies.AttemptCompleted), f'{label}: {facts[-1]}'
+            assert isinstance(last, perennial.AttemptCompleted), f'{label}: {facts[-1]}'
     return lost, lost_by_label
 
 
@@ -231,23 +231,23 @@ def db_rows(url: str) -> dict[str, int]:
 def point_params() -> list[pytest.ParameterSet]:
     """One test per crash point that the program reaches, with what the crash leaves."""
     return [
-        pytest.param(horsies.CrashPoint[name], effect, id=name)
+        pytest.param(perennial.CrashPoint[name], effect, id=name)
         for name, effect in EFFECT_OF_POINT.items()
         if isinstance(effect, Effect)
     ]
 
 
-async def live_worker_ids(app: horsies.AsyncHorsies) -> set[horsies.WorkerId]:
+async def live_worker_ids(app: perennial.AsyncPerennial) -> set[perennial.WorkerId]:
     health = await app.ops.health()
-    assert isinstance(health, horsies.Found), health
-    return {w.id for w in health.value.workers if w.state is horsies.WorkerStateCode.LIVE}
+    assert isinstance(health, perennial.Found), health
+    return {w.id for w in health.value.workers if w.state is perennial.WorkerStateCode.LIVE}
 
 
 async def workflow_runs_of(
-    app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef
-) -> list[horsies.AnyWorkflowRunRef]:
+    app: perennial.AsyncPerennial, prog: Program, root: perennial.AnyWorkflowRunRef
+) -> list[perennial.AnyWorkflowRunRef]:
     """The batch, each order, and each order's child graph."""
-    runs: list[horsies.AnyWorkflowRunRef] = [root]
+    runs: list[perennial.AnyWorkflowRunRef] = [root]
     for order in BATCH.orders:
         ref = await order_ref(app, prog, root, order.order_id)
         assert ref is not None
@@ -260,29 +260,29 @@ async def workflow_runs_of(
 
 def test_flt_07_the_specification_names_every_crash_point() -> None:
     """A new crash point must get a row in the table of what it leaves behind, so that no point goes unswept."""
-    assert {point.name for point in horsies.CrashPoint} == set(EFFECT_OF_POINT)
+    assert {point.name for point in perennial.CrashPoint} == set(EFFECT_OF_POINT)
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize(('point', 'effect'), point_params())
 async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same(
-    scenario: Scenario, point: horsies.CrashPoint, effect: Effect, monkeypatch: pytest.MonkeyPatch
+    scenario: Scenario, point: perennial.CrashPoint, effect: Effect, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prog = program()
     monkeypatch.setenv('DATABASE_URL', scenario.url)
     with psycopg.connect(scenario.url, autocommit=True) as connection:
         connection.execute(DB_ROWS_SCHEMA)
-    created = await horsies.TestRuntime.create(prog.definitions, url=scenario.url)
-    assert isinstance(created, horsies.Ok), created
+    created = await perennial.TestRuntime.create(prog.definitions, url=scenario.url)
+    assert isinstance(created, perennial.Ok), created
     async with created.value as rt:
         workers_before = await live_worker_ids(rt.app)
         rt.crash_at(point)
         started = await rt.app.start(prog.fulfil_batch, BATCH)
         match started:
-            case horsies.Started():
+            case perennial.Started():
                 assert not effect.start_reply_lost, f'{point.name}: the reply of the start was not lost: {started}'
-            case horsies.MaybeStarted(reason=horsies.LostReply()):
+            case perennial.MaybeStarted(reason=perennial.LostReply()):
                 assert effect.start_reply_lost, f'{point.name}: the reply of the start was lost: {started}'
             case _:
                 raise AssertionError(f'{point.name}: start answered {started}')
@@ -291,17 +291,17 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         workers_after = await live_worker_ids(rt.app)
 
         # outcome_everywhere: the batch and each order read their specified end on every surface.
-        assert end == horsies.Completed(EXPECTED_REPORT), end
-        await inv.check_workflow_end(rt.app, root, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(EXPECTED_REPORT), end
+        await inv.check_workflow_end(rt.app, root, perennial.RunEndKind.COMPLETED, end)
         for order_id in ('o1', 'o2'):
             ref = await order_ref(rt.app, prog, root, order_id)
             assert ref is not None, f'{order_id}: no run'
             await inv.check_workflow_end(
-                rt.app, ref, horsies.RunEndKind.COMPLETED, horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
+                rt.app, ref, perennial.RunEndKind.COMPLETED, perennial.Completed(Shipment(order_id=order_id, approver=APPROVER))
             )
         o3 = await order_ref(rt.app, prog, root, 'o3')
         assert o3 is not None, 'o3: no run'
-        await inv.check_workflow_end(rt.app, o3, horsies.RunEndKind.FAILED, PackFailed(order_id='o3'))
+        await inv.check_workflow_end(rt.app, o3, perennial.RunEndKind.FAILED, PackFailed(order_id='o3'))
 
         # The crash fired where the point says: a fresh worker took over (or the child process died).
         replaced = await live_worker_ids(rt.app) != workers_before
@@ -310,10 +310,10 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         # history_matches_effects: the attempts that a loss ended.
         runs = await task_runs_of(rt.app, prog, root)
         expected_loss_code = (
-            horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
-            if effect.worker_replaced else horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
+            perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+            if effect.worker_replaced else perennial.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS
         )
-        expected_ended_by = horsies.EndedBy.RECOVERY if effect.worker_replaced else horsies.EndedBy.WORKER
+        expected_ended_by = perennial.EndedBy.RECOVERY if effect.worker_replaced else perennial.EndedBy.WORKER
         lost, lost_by_label = await count_lost_attempts(
             rt.app, runs, expected_code=expected_loss_code, expected_ended_by=expected_ended_by
         )
@@ -335,7 +335,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         assert extra <= lost, f'{extra} extra task body starts but {lost} lost attempts'
         for label, run in runs.items():
             for attempt in (await inv.attempts(rt.app, run))[:-1]:
-                if isinstance(attempt.end, horsies.AttemptFailed):
+                if isinstance(attempt.end, perennial.AttemptFailed):
                     continue
                 if effect.worker_replaced:
                     assert attempt.worker in workers_before and attempt.worker not in workers_after, (
@@ -392,16 +392,16 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
         lost_wake_ups = 0
         crashed_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
-            wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)
+            wake_ups = inv.events_of(await inv.history(rt.app, run), perennial.WakeUpEndedEvent)
             for event in wake_ups:
                 if event.ended_how not in inv.WAKE_UP_LOSS_CODES:
                     continue
                 if point.name == 'CHILD_PROCESS_DIES_IN_WAKE_UP':
-                    assert event.ended_how is horsies.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS, f'{point.name}: {event}'
+                    assert event.ended_how is perennial.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS, f'{point.name}: {event}'
                     assert event.worker in workers_after, f'{point.name}: the worker {event.worker} of the dead child lives on, after {workers_after}'
                     crashed_wake_ups += 1
                     continue
-                assert event.ended_how is horsies.WakeUpEndCode.WORKER_LOST, f'{point.name}: {event}'
+                assert event.ended_how is perennial.WakeUpEndCode.WORKER_LOST, f'{point.name}: {event}'
                 assert event.worker in workers_before and event.worker not in workers_after, (
                     f'{point.name}: wake-up lost on {event.worker}, before {workers_before}, after {workers_after}'
                 )
@@ -418,7 +418,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
             ref = await order_ref(rt.app, prog, root, order_id)
             assert ref is not None, f'{order_id}: no run'
             events = await inv.history(rt.app, ref)
-            accepted = inv.events_of(events, horsies.SignalAcceptedEvent)
-            consumed = inv.events_of(events, horsies.SignalConsumedEvent)
+            accepted = inv.events_of(events, perennial.SignalAcceptedEvent)
+            consumed = inv.events_of(events, perennial.SignalConsumedEvent)
             assert (len(accepted), len(consumed)) == ((0, 0) if order_id == 'o3' else (1, 1)), (order_id, accepted, consumed)
         await inv.check_no_stuck_run(rt.app)

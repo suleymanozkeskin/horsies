@@ -21,7 +21,7 @@ export const EARLIER = '2026-12-12T09:00:00.000000Z';
 export const RUN_ID = '0190a3c0-0000-7000-8000-000000000001';
 
 export const meta: Meta = {
-  horsies_version: '0.9.0',
+  perennial_version: '0.9.0',
   base_path: '/',
   actions: 'ENABLED',
   can_act: true,

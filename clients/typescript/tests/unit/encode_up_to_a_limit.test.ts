@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../horsies/src/engine/app.ts";
-import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
-import { encodeInPieces, encodeSchemaBytes } from "../../horsies/src/engine/schema.ts";
-import { defineError, err, h, ok } from "../../horsies/src/index.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { encodeDurableResultToNativeAnswer, encodeTaskResultToNativeAnswer } from "../../perennial/src/engine/app.ts";
+import { WalkWork, atOnce } from "../../perennial/src/engine/pieces.ts";
+import { encodeInPieces, encodeSchemaBytes } from "../../perennial/src/engine/schema.ts";
+import { defineError, err, h, ok } from "../../perennial/src/index.ts";
 
 const row = h.object({ label: h.string(), parts: h.array(h.int()) });
 

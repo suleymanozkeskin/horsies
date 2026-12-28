@@ -22,7 +22,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
 use crate::broker::outbox::{
-    call_answer_horsies, call_answer_outbox, decode_held_workflow_payload,
+    call_answer_outbox, call_answer_perennial, decode_held_workflow_payload,
     ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
     CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError, OutcomeUnknowableReason,
 };
@@ -121,7 +121,7 @@ fn rerun_op(h: &GraphTestHarness, source: Uuid, key: RerunKey) -> (RerunWorkflow
     let request = rerun_request(h, source, key);
     let run = request.command_id;
     (
-        RerunWorkflowRunInCaller::new(request, CallerDatabase::Horsies, main_database()),
+        RerunWorkflowRunInCaller::new(request, CallerDatabase::Engine, main_database()),
         run,
     )
 }
@@ -132,8 +132,8 @@ async fn rows_of_run(h: &GraphTestHarness, run: Uuid) -> Option<(i16, i16, i16)>
     client
         .query_opt(
             "SELECT w.origin, w.form, q.state \
-             FROM horsies.horsies_workflow_runs w \
-             JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+             FROM perennial.perennial_workflow_runs w \
+             JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = w.id \
              WHERE w.id = $1",
             &[&run],
         )
@@ -159,7 +159,7 @@ async fn a_workflow_rerun_in_a_database_step_carries_its_parent_run_and_step() {
     let row = client
         .query_one(
             "SELECT origin, started_by_workflow_run_id, started_by_step_seq \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -185,7 +185,7 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
         CallerWorkflowRerunOutcome::Written { workflow_run_id, .. } if workflow_run_id == rolled_run
     ));
     assert_eq!(lineage(&h, rolled_run).await, None);
-    let answer = call_answer_horsies(
+    let answer = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -201,7 +201,7 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
         lineage(&h, run).await,
         Some((4, Some(source), Some(source)))
     );
-    let answer = call_answer_horsies(
+    let answer = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -218,8 +218,8 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
             form: WorkflowForm::DurableFunction,
         })
     );
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 0);
-    assert_eq!(row_count(&h, "horsies_operator_commands").await, 0);
+    assert_eq!(row_count(&h, "perennial_caller_commands").await, 0);
+    assert_eq!(row_count(&h, "perennial_operator_commands").await, 0);
     h.teardown().await;
 }
 
@@ -236,7 +236,7 @@ async fn an_inline_rerun_has_no_answer_when_the_partition_of_its_run_is_lost() {
     let row = client
         .query_one(
             "SELECT tableoid::regclass::text AS leaf \
-             FROM horsies.horsies_workflow_runs WHERE id = $1",
+             FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -247,7 +247,7 @@ async fn an_inline_rerun_has_no_answer_when_the_partition_of_its_run_is_lost() {
         .await
         .expect("drop the partition");
 
-    let answer = call_answer_horsies(
+    let answer = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -278,17 +278,17 @@ async fn the_answer_of_an_inline_rerun_whose_run_has_no_lineage_is_an_error_that
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let written = run_driver(&h, &on, op, true).await.expect("written");
     let client = crate::test_support::connect(h.db.url()).await;
-    let checks = ["horsies_workflow_runs_origin_shape"];
-    lift_checks(&client, "horsies_workflow_runs", &checks).await;
+    let checks = ["perennial_workflow_runs_origin_shape"];
+    lift_checks(&client, "perennial_workflow_runs", &checks).await;
     change_one_row(
         &client,
-        "UPDATE horsies.horsies_workflow_runs \
+        "UPDATE perennial.perennial_workflow_runs \
          SET rerun_of_workflow_run_id = NULL, rerun_root_workflow_run_id = NULL WHERE id = $1",
         &[&run],
     )
     .await;
 
-    let refused = call_answer_horsies(
+    let refused = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -332,7 +332,7 @@ async fn a_keyed_rerun_is_held_and_the_relay_applies_it_once_under_its_key() {
     let first = run_driver(&h, &on, first_op, true).await.expect("held");
     assert!(matches!(first, CallerWorkflowRerunOutcome::Held { .. }));
     assert_eq!(lineage(&h, run).await, None, "held, not written");
-    let answer = call_answer_horsies(
+    let answer = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -355,7 +355,7 @@ async fn a_keyed_rerun_is_held_and_the_relay_applies_it_once_under_its_key() {
         lineage(&h, run).await,
         Some((4, Some(source), Some(source)))
     );
-    let second_answer = call_answer_horsies(
+    let second_answer = call_answer_perennial(
         &h.pool,
         StatementLog::Off,
         &main_database(),
@@ -493,7 +493,7 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
         .inner
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -516,7 +516,7 @@ async fn a_prelude_that_cannot_reach_the_database_answers_caller_transaction_fai
     let unreachable = Connected::new(
         ConnectedScope::WakeUpChild {
             pools: open_pools_for_test_url(
-                "postgresql://postgres@127.0.0.1:1/horsies_p4_c2a_unused",
+                "postgresql://postgres@127.0.0.1:1/perennial_p4_c2a_unused",
             ),
             log: StatementLog::Off,
         },
@@ -555,11 +555,11 @@ async fn a_keyed_start_is_held_on_the_caller_transaction_and_the_relay_starts_th
     );
     let answer = run_driver(&h, &on, op, true).await.expect("held");
     let CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { call, .. }) = answer else {
-        panic!("the horsies database holds the row");
+        panic!("the Perennial database holds the row");
     };
     assert_eq!(lineage(&h, run).await, None);
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
-    let state = call_answer_horsies(&h.pool, StatementLog::Off, &main_database(), &call)
+    assert_eq!(row_count(&h, "perennial_caller_commands").await, 1);
+    let state = call_answer_perennial(&h.pool, StatementLog::Off, &main_database(), &call)
         .await
         .expect("answer");
     assert_eq!(state, CallAnswerOutcome::NotYetApplied);
@@ -592,7 +592,7 @@ async fn a_keyed_start_writes_the_same_row_through_the_adapter_and_through_the_c
             Ok(CallerStartAnswer::Held(HeldCallAnswer::SameDatabase { .. }))
         ));
     }
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 2);
+    assert_eq!(row_count(&h, "perennial_caller_commands").await, 2);
     h.teardown().await;
 }
 
@@ -627,13 +627,16 @@ async fn a_batch_of_a_thousand_keyed_starts_is_held_as_one_row_and_the_relay_sta
         answer,
         CallerStartBatchAnswer::Held(HeldCallAnswer::SameDatabase { .. })
     ));
-    assert_eq!(row_count(&h, "horsies_caller_commands").await, 1);
-    let before = row_count(&h, "horsies_workflow_runs").await;
+    assert_eq!(row_count(&h, "perennial_caller_commands").await, 1);
+    let before = row_count(&h, "perennial_workflow_runs").await;
     let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
         .await
         .expect("relay");
     assert_eq!((report.applied, report.refused.len()), (1, 0));
-    assert_eq!(row_count(&h, "horsies_workflow_runs").await - before, 1000);
+    assert_eq!(
+        row_count(&h, "perennial_workflow_runs").await - before,
+        1000
+    );
     h.teardown().await;
 }
 
@@ -661,7 +664,7 @@ async fn a_start_on_a_separate_app_database_is_deferred_into_its_outbox() {
     let stored: Vec<u8> = crate::test_support::connect(app_db.url())
         .await
         .query_one(
-            "SELECT payload FROM horsies_app_outbox WHERE command_id = $1",
+            "SELECT payload FROM perennial_app_outbox WHERE command_id = $1",
             &[&run],
         )
         .await
@@ -721,7 +724,7 @@ async fn a_start_with_an_old_run_id_is_refused_for_its_clock_skew_and_writes_not
     let refusal = run_driver(&h, &on, op, true).await.expect_err("too old");
     assert_eq!(refusal.code(), RefusalCode::ClientClockSkewTooLarge);
     assert_eq!(refusal.subject.call, crate::operations::CallName::Start);
-    assert_eq!(row_count(&h, "horsies_workflow_runs").await, 0);
+    assert_eq!(row_count(&h, "perennial_workflow_runs").await, 0);
     h.teardown().await;
 }
 

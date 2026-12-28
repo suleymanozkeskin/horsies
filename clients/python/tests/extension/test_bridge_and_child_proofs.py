@@ -1,7 +1,7 @@
 """Extension bridge tests and the three Python `run_child_host` proofs (p4-binding-design §4.1).
 
 Proofs:
-1. Preload fork before tokio starts: importing `horsies` leaves `core_state() == 'not_started'`,
+1. Preload fork before tokio starts: importing `perennial` leaves `core_state() == 'not_started'`,
    forking before core starts leaves the child clean, and core starts cleanly inside the child.
 2. Child signal disposition: `SIGINT` is `SIG_IGN` and `SIGTERM` is a Python no-op handler, so
    the child survives both while a grandchild spawned via `exec` resets `SIGTERM` to `SIG_DFL`.
@@ -21,8 +21,8 @@ import time
 
 import pytest
 
-import horsies
-import horsies._core as _core
+import perennial
+import perennial._core as _core
 
 _PY_CLIENT_DIR = pathlib.Path(__file__).resolve().parents[2]
 
@@ -45,19 +45,19 @@ def test_core_bridge_basics_and_async_blocking() -> None:
 
 
 def test_core_bridge_defect_class_and_errors() -> None:
-    """`HorsiesDefect` is registered with `_core` and malformed wire JSON raises `ValueError`."""
-    _core.set_defect_class(horsies.HorsiesDefect)
+    """`PerennialDefect` is registered with `_core` and malformed wire JSON raises `ValueError`."""
+    _core.set_defect_class(perennial.PerennialDefect)
     with pytest.raises((ValueError, TypeError)):
         _core.encode_user_value(float('nan'))
 
 
 def test_proof_1_preload_fork_before_tokio_starts() -> None:
-    """Proof 1: `import horsies` does not start tokio; `os.fork()` works cleanly before core starts."""
+    """Proof 1: `import perennial` does not start tokio; `os.fork()` works cleanly before core starts."""
     script = """
 import os
 import sys
-import horsies
-import horsies._core as core
+import perennial
+import perennial._core as core
 
 assert core.core_state() == 'not_started', f'parent state before fork: {core.core_state()}'
 
@@ -97,7 +97,7 @@ import signal
 import subprocess
 import sys
 import time
-from horsies.core.worker.child_main import install_child_signal_handlers
+from perennial.core.worker.child_main import install_child_signal_handlers
 
 install_child_signal_handlers()
 assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN

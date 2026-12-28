@@ -302,7 +302,7 @@ struct CgroupFiles {
 
 impl CgroupFiles {
     fn new() -> CgroupFiles {
-        let root = std::env::temp_dir().join(format!("horsies-cgroup-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("perennial-cgroup-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).expect("create the test directory");
         let v2_root = root.join("v2");
         let v1_root = root.join("v1");

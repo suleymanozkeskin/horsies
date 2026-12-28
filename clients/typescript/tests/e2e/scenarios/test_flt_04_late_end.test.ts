@@ -19,7 +19,7 @@ import { WorkerOutage, type WatchedCommit } from "./worker_outage.ts";
 const PATIENT_WORKER = "queue_claim_prefetch_two_patient:shared_async";
 
 /** The SQL function that a worker calls for the end of an attempt (core/src/broker/terminalization.rs). */
-const END_FUNCTION = "horsies_end_task_run_batch";
+const END_FUNCTION = "perennial_end_task_run_batch";
 
 async function answered(commit: WatchedCommit): Promise<void> {
   await harness.waitUntil(async () => (commit.isAnswered ? true : undefined), {

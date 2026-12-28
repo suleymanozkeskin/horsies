@@ -22,7 +22,7 @@ from enum import Enum
 from typing import Final, cast
 from uuid import UUID
 
-from horsies import HeldCall, Error, StepKind
+from perennial import HeldCall, Error, StepKind
 from tests.json_values import Json, JsonObject
 
 _WORD_START: Final[re.Pattern[str]] = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')

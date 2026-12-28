@@ -67,7 +67,7 @@ async fn send_owed_notices(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _sent = client
         .query_one(
-            "SELECT notices_sent FROM horsies.horsies_send_owed_notices(1000)",
+            "SELECT notices_sent FROM perennial.perennial_send_owed_notices(1000)",
             &[],
         )
         .await
@@ -79,7 +79,7 @@ async fn waiter_rows(h: &GraphTestHarness) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_run_change_waiters",
+            "SELECT count(*) FROM perennial.perennial_run_change_waiters",
             &[],
         )
         .await
@@ -92,7 +92,7 @@ async fn owed_run_changes(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+            "SELECT count(*) FROM perennial.perennial_notice_outbox \
              WHERE channel = 'run_change' AND payload = $1",
             &[&run.to_string()],
         )
@@ -106,7 +106,7 @@ async fn state_change_seq_of(h: &GraphTestHarness, run: Uuid) -> i32 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT state_change_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -119,7 +119,7 @@ async fn status_value_name_id(h: &GraphTestHarness) -> i32 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 2 AND name = 'status'",
+            "SELECT value_name_id FROM perennial.perennial_value_names WHERE owner_kind = 2 AND name = 'status'",
             &[],
         )
         .await
@@ -777,11 +777,11 @@ async fn one_transaction_owes_one_run_change_per_run_and_a_second_transaction_ow
     client
         .batch_execute(&format!(
             "BEGIN; \
-             SELECT horsies.horsies_owe_run_change('{run}'); \
-             SELECT horsies.horsies_owe_run_change('{run}'); \
+             SELECT perennial.perennial_owe_run_change('{run}'); \
+             SELECT perennial.perennial_owe_run_change('{run}'); \
              COMMIT; \
              BEGIN; \
-             SELECT horsies.horsies_owe_run_change('{run}'); \
+             SELECT perennial.perennial_owe_run_change('{run}'); \
              COMMIT;"
         ))
         .await
@@ -798,7 +798,7 @@ async fn the_change_notice_table_has_no_trigger_and_no_run_change_trigger_functi
     let triggers: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_trigger \
-             WHERE tgrelid = 'horsies.horsies_run_change_notices'::regclass AND NOT tgisinternal",
+             WHERE tgrelid = 'perennial.perennial_run_change_notices'::regclass AND NOT tgisinternal",
             &[],
         )
         .await
@@ -808,7 +808,7 @@ async fn the_change_notice_table_has_no_trigger_and_no_run_change_trigger_functi
     let functions: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE n.nspname = 'horsies' AND p.proname = 'horsies_owe_run_change_notice'",
+             WHERE n.nspname = 'perennial' AND p.proname = 'perennial_owe_run_change_notice'",
             &[],
         )
         .await

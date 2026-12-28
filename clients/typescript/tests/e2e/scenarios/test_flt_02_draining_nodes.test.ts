@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -25,7 +25,7 @@ function isCancelledByOperator(outcome: unknown): boolean {
   );
 }
 
-async function waitEnding(app: H.Horsies, run: invariants.AnyWorkflowRunRef, subject: string): Promise<void> {
+async function waitEnding(app: H.Perennial, run: invariants.AnyWorkflowRunRef, subject: string): Promise<void> {
   await harness.waitUntil(
     async () => {
       const state = await app.state(run);
@@ -44,7 +44,7 @@ async function waitEnding(app: H.Horsies, run: invariants.AnyWorkflowRunRef, sub
 }
 
 async function nodeRunId(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyGraphRunRef,
   definition: H.TaskDefinition<any, any, never>,
 ): Promise<H.TaskRunId> {

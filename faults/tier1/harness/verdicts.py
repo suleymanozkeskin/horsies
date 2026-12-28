@@ -643,7 +643,7 @@ def decide_l03_verdict(obs: L3Observation) -> VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L3StartReplyObservation:
-    """Observed public state of a lost ``horsies_start_attempt`` reply fault run."""
+    """Observed public state of a lost ``perennial_start_attempt`` reply fault run."""
 
     total_tasks: int
     completed_tasks: int
@@ -969,7 +969,7 @@ def _l5_subcase_check(
                 return False, False
 
     if sub.retryable:
-        horsies_ok = (
+        perennial_ok = (
             sub.status == 'COMPLETED'
             and sub.attempts == (1, 2)
             and sub.post_sigcont_status == 'COMPLETED'
@@ -984,7 +984,7 @@ def _l5_subcase_check(
             and sub.attempt2_distinct_host
             and sub.attempt2_token_strictly_greater
         )
-        if not (horsies_ok and fenced_ok and refusal_ok and host_token_ok):
+        if not (perennial_ok and fenced_ok and refusal_ok and host_token_ok):
             return False, False
         overlap = (
             len(sub.unfenced_attempts) > 1
@@ -993,7 +993,7 @@ def _l5_subcase_check(
         )
         return True, overlap
 
-    horsies_ok = (
+    perennial_ok = (
         sub.status == 'FAILED'
         and sub.error_code == 'ATTEMPT_LOST_WITH_WORKER'
         and sub.attempts == (1,)
@@ -1005,7 +1005,7 @@ def _l5_subcase_check(
     )
     no_second_attempt_unfenced = all(attempt == 1 for attempt in sub.unfenced_attempts)
     if not (
-        horsies_ok
+        perennial_ok
         and fenced_ok
         and no_second_attempt_unfenced
         and not sub.attempt2_entry_seen
@@ -1419,7 +1419,7 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L17: LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE
+# L17: LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE
 # --------------------------------------------------------------------------- #
 
 
@@ -1638,7 +1638,7 @@ def decide_l36_verdict(obs: L36Observation) -> VerdictDecision:
 # L37: Rust and TypeScript worker images (L2, L3-claim, L3-start, L5)
 # --------------------------------------------------------------------------- #
 
-RUST_SEAT_THREAD_NAME: Final = 'horsies-child-seat'
+RUST_SEAT_THREAD_NAME: Final = 'perennial-child-seat'
 
 
 class L37Client(str, Enum):
@@ -1658,10 +1658,10 @@ def client_execution_mode_matches_marker(
 
     Observables checked per client:
     - Rust: ``SHARED_THREAD`` runs on a dedicated OS seat thread named
-      ``horsies-child-seat`` with no Tokio runtime (``has_running_loop == False``);
+      ``perennial-child-seat`` with no Tokio runtime (``has_running_loop == False``);
       ``ISOLATED`` (``#[blocking_task]`` via ``spawn_blocking``) and
       ``SHARED_ASYNC`` both run inside the child's Tokio runtime
-      (``has_running_loop == True`` and ``thread_name != 'horsies-child-seat'``),
+      (``has_running_loop == True`` and ``thread_name != 'perennial-child-seat'``),
       separated by ``body_kind`` (``blocking`` vs ``async``), distinct child PIDs
       in L5, and public ``TaskDetail.execution``.
     - TypeScript: ``SHARED_THREAD`` runs inside a Node ``worker_threads`` isolate
@@ -2213,7 +2213,7 @@ class L40PastWObservation:
     Clocks:
     - ``child_gone_db_s``, ``release_db_s``, and ``attempt2_start_db_s`` are all
       PostgreSQL server wall-clock epoch seconds (``clock_timestamp()`` /
-      ``horsies_task_attempts.started_at``).
+      ``perennial_task_attempts.started_at``).
     - ``hold_duration_s``, ``child_stopped_after_fault_s``, and
       ``worker_exit_after_fault_s`` are runner host ``time.monotonic()`` deltas
       from fault injection.
@@ -2436,7 +2436,7 @@ class L44SubcaseObservation:
 
     Clocks:
     - ``child_gone_db_s`` and ``attempt2_start_db_s`` are both PostgreSQL server
-      wall-clock epoch seconds (``clock_timestamp()`` / ``horsies_task_attempts.started_at``).
+      wall-clock epoch seconds (``clock_timestamp()`` / ``perennial_task_attempts.started_at``).
     - ``time_to_recovery_s`` is PostgreSQL server clock delta
       (``attempt1.finished_at - t_fault_db_s``).
     - ``child_stopped_after_fault_s``, ``time_to_worker_exit_s``, and
@@ -2852,7 +2852,7 @@ def compute_beat_lateness_stats(
     """Compute inter-beat plus optional head/tail gap and lateness stats on DB clock epochs. Pure.
 
     When ``attempt_windows`` maps ``task_id -> (started_at_db_s, finished_at_db_s)``
-    (same PostgreSQL server clock as ``horsies_heartbeats.sent_at = NOW()``), the
+    (same PostgreSQL server clock as ``perennial_heartbeats.sent_at = NOW()``), the
     head gap (``first_beat - started_at``) and tail gap (``finished_at - last_beat``)
     are included in ``max_gap_s`` and ``max_lateness_s`` so a silent head or tail
     cannot hide behind narrow interior beats.
@@ -4065,7 +4065,7 @@ def decide_l21_verdict(obs: L21Observation) -> VerdictDecision:
 
     Strictly requires BOTH:
     (a) worker exits 79 within ``[exit_lower_bound_s, exit_upper_bound_s]`` while holding only ends
-        (zero running child bodies proven via returning markers + ``horsies_task_run_duration_seconds_count``);
+        (zero running child bodies proven via returning markers + ``perennial_task_run_duration_seconds_count``);
     (b) peer recovery happens strictly AFTER worker exit 79, never before, with public
         ``RecoveryEvidenceKind.OWNER_GONE`` and public ordering proof from
         ``TaskError.data['liveness_lock_free_since']`` using the profile's ``owner_gone_span_s``:
@@ -4676,7 +4676,7 @@ def decide_l06_shared_async_verdict(obs: L6SharedAsyncRowObservation) -> Verdict
 
 
 # --------------------------------------------------------------------------- #
-# L1-lock: ACCESS EXCLUSIVE lock on horsies_tasks past EndWriteSpan min(RB, F)
+# L1-lock: ACCESS EXCLUSIVE lock on perennial_tasks past EndWriteSpan min(RB, F)
 # --------------------------------------------------------------------------- #
 
 
@@ -4685,7 +4685,7 @@ class L1LockObservation:
     """External observables for ``L1-lock`` (``task-end-survives-outage/lock``).
 
     Measures an ``ISOLATED`` task whose finalize write is blocked by
-    ``LOCK TABLE horsies_tasks IN ACCESS EXCLUSIVE MODE`` held past the
+    ``LOCK TABLE perennial_tasks IN ACCESS EXCLUSIVE MODE`` held past the
     worker's derived end-write span ``min(RB, F)`` by a named margin.
     """
 
@@ -4750,15 +4750,15 @@ class L1LockObservation:
 def decide_l01_lock_verdict(obs: L1LockObservation) -> VerdictDecision:
     """Decide ``L1-lock`` (``task-end-survives-outage/lock``). Pure.
 
-    Invariant: holding ``ACCESS EXCLUSIVE`` on ``horsies_tasks`` past the worker's
+    Invariant: holding ``ACCESS EXCLUSIVE`` on ``perennial_tasks`` past the worker's
     end-write span ``min(RB, F)`` by a named margin while an ``ISOLATED`` end write
     is blocked emits the public
     ``AttemptRecorded(AttemptRecordEndWriteSpanEnded(last_send='ROW_UNCHANGED'))``
-    event inside the lock window, increments ``horsies_finalize_span_ended_total``
-    by +1, and drops ``horsies_finalize_held_ends`` from >=1 back to 0 within
+    event inside the lock window, increments ``perennial_finalize_span_ended_total``
+    by +1, and drops ``perennial_finalize_held_ends`` from >=1 back to 0 within
     derived bounds; the worker stays alive across head (lock) and tail (recovery
     wait) ``/livez`` probes with zero restarts and serves a follow-up task; after
-    unlock, recovery (attributed via ``horsies_recovery_tasks_total{action="running_failed"}``
+    unlock, recovery (attributed via ``perennial_recovery_tasks_total{action="running_failed"}``
     across worker and reaper) marks the abandoned attempt ``FAILED (WORKER_CRASHED)``
     with 1 attempt only (no second attempt; child-exit/overlap check not exercised).
 
@@ -4994,7 +4994,7 @@ def _l47_gate(obs: L47Observation) -> SendInVerdictReason | None:
 
     ``post_drop_order_count == 0`` is a gate: with ``COMMIT`` failed on a lost connection and no
     order row while the transaction was open, a committed order row means that ``COMMIT`` reached
-    the server, so the reset did not cut before it. horsies does not write the caller's order row.
+    the server, so the reset did not cut before it. Perennial does not write the caller's order row.
     """
     if obs.post_fault_error is not None:
         return SendInVerdictReason.POST_FAULT_HARNESS_ERROR

@@ -2,7 +2,7 @@
 //! a task node, the workflow of a child node) must be in the
 //! `step_definitions` of the graph's version. The registration writes that
 //! list as the version's wait edges of kind 1
-//! (`horsies_workflow_version_waits`), so every worker reads the same list.
+//! (`perennial_workflow_version_waits`), so every worker reads the same list.
 //!
 //! A node outside the list is a wait edge that the run limit order never
 //! checked, so the build is refused (`GRAPH_BUILD_REFUSED`, one problem
@@ -14,7 +14,7 @@
 //!
 //! A node whose call declares its own list (`among`) must also be in that list
 //! (`NODE_DEFINITION_NOT_IN_CANDIDATES`). That rule reads no database, so it is a
-//! shape rule: `horsies check` finds a wrong pick of a check input too.
+//! shape rule: `perennial check` finds a wrong pick of a check input too.
 
 #![deny(
     clippy::too_many_lines,
@@ -35,7 +35,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphNodeKind, GraphValidationProblem,
 };
 
-/// `horsies_workflow_version_waits.edge_kind` of a `step_definitions` entry.
+/// `perennial_workflow_version_waits.edge_kind` of a `step_definitions` entry.
 const EDGE_KIND_STEP: i16 = 1;
 
 static NODE_DEFINITIONS_NOT_LISTED: TypedStatement = TypedStatement::new(
@@ -43,11 +43,11 @@ static NODE_DEFINITIONS_NOT_LISTED: TypedStatement = TypedStatement::new(
     "SELECT n.target_kind, n.name \
      FROM unnest($2::smallint[], $3::text[]) AS n(target_kind, name) \
      WHERE NOT EXISTS ( \
-         SELECT 1 FROM horsies.horsies_workflow_version_waits e \
+         SELECT 1 FROM perennial.perennial_workflow_version_waits e \
          WHERE e.workflow_version_id = $1 AND e.edge_kind = $4 AND e.target_kind = n.target_kind \
            AND e.target_id = CASE n.target_kind \
-               WHEN 1 THEN (SELECT t.task_name_id FROM horsies.horsies_task_names t WHERE t.name = n.name) \
-               ELSE (SELECT w.workflow_id FROM horsies.horsies_workflows w WHERE w.name = n.name) END \
+               WHEN 1 THEN (SELECT t.task_name_id FROM perennial.perennial_task_names t WHERE t.name = n.name) \
+               ELSE (SELECT w.workflow_id FROM perennial.perennial_workflows w WHERE w.name = n.name) END \
      ) \
      ORDER BY n.target_kind, n.name",
     &[
@@ -76,7 +76,7 @@ impl NodeDefinition {
         }
     }
 
-    /// `horsies_workflow_version_waits.target_kind` and the name. Pure.
+    /// `perennial_workflow_version_waits.target_kind` and the name. Pure.
     fn edge_target(&self) -> (i16, &str) {
         match self {
             Self::Task(name) => (1, name),
@@ -232,7 +232,7 @@ mod tests {
         let client = crate::test_support::connect(h.db.url()).await;
         let steps: i64 = client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
                 &[&run],
             )
             .await
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(steps, 0, "a refused build writes no step");
         let stored: Vec<u8> = client
             .query_one(
-                "SELECT quarantine_detail FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT quarantine_detail FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await

@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { runTaskBodyAttempt, taskImplementationsOf } from "../../horsies/src/engine/app.ts";
-import type { NativeCoreAttempt, NativeEndPathAnswer, NativeTaskAnswer } from "../../horsies/src/engine/bridge.ts";
-import { type Attempt, Definitions, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "../../horsies/src/index.ts";
+import { runTaskBodyAttempt, taskImplementationsOf } from "../../perennial/src/engine/app.ts";
+import type { NativeCoreAttempt, NativeEndPathAnswer, NativeTaskAnswer } from "../../perennial/src/engine/bridge.ts";
+import { type Attempt, Definitions, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "../../perennial/src/index.ts";
 
 const WORK = defineTask({
   name: "returns_a_value",
@@ -125,7 +125,7 @@ describe("the return of a task body", () => {
     assert.deepEqual(events, []);
     assert.deepEqual(answer, { kind: "UNHANDLED", message: "Error: planned" });
     assert.equal(lines.length, 1, lines.join(""));
-    assert.match(lines[0] ?? "", /^horsies: the body of the task "returns_a_value" \(task run tr_[\w-]+, attempt 1\) threw /u);
+    assert.match(lines[0] ?? "", /^perennial: the body of the task "returns_a_value" \(task run tr_[\w-]+, attempt 1\) threw /u);
     assert.match(lines[0] ?? "", /Error: planned/u);
     assert.match(lines[0] ?? "", /return_of_a_task_body\.test\.ts/u);
     assert.match(lines[0] ?? "", /RangeError: the cause of it/u);

@@ -1,11 +1,11 @@
 // The live output of one attempt holds every chunk in the order of the calls, also when the body starts a write before
-// the write before it ended. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
+// the write before it ended. Needs the addon (PERENNIAL_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Definitions, defineTask, Duration, h, implement, ok, Retention, TestRuntime } from "../../horsies/src/index.ts";
-import { requireDevAddon } from "../../horsies/src/native/dev-addon.ts";
+import { Definitions, defineTask, Duration, h, implement, ok, Retention, TestRuntime } from "../../perennial/src/index.ts";
+import { requireDevAddon } from "../../perennial/src/native/dev-addon.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertOk } from "../support/outcomes.ts";
 

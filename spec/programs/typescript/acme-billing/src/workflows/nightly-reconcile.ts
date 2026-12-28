@@ -1,6 +1,6 @@
 // The nightly reconciliation graph: one node per ledger account, built from the input.
 
-import { AllOf, defineGraph, Duration, implement, outcomesOf, QuorumOf, Retention } from "horsies";
+import { AllOf, defineGraph, Duration, implement, outcomesOf, QuorumOf, Retention } from "perennial-engine";
 
 import { PER_TENANT_RECONCILE, ReconcileInput, ReconcileSummary, WORKFLOWS } from "../shared";
 import { finalizeReconciliation, verifyLedgerRow } from "../tasks/reconcile";

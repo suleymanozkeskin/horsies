@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Task, TaskCall, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ impl Drop for DropRecord {
 
 pub struct IgnoresStop;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for IgnoresStop {
     const NAME: &'static str = "stop_ignores_request";
     type Input = DeafIn;

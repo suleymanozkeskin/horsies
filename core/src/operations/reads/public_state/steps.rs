@@ -37,7 +37,7 @@ pub enum PublicStepOutcome {
         signal_seq: i64,
         payload: Option<DecodedValue>,
     },
-    /// The step failed with a code that horsies wrote.
+    /// The step failed with a code that Perennial wrote.
     SystemFailure {
         code: StepFailureCode,
         message: Option<String>,

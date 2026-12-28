@@ -13,12 +13,12 @@ import {
   SchedulePattern,
   TestRuntime,
   defineTask,
-} from "../../horsies/src/index.ts";
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failedOutcome } from "../../horsies/src/engine/subsurfaces.ts";
-import type { WireRefusal } from "../../horsies/src/engine/results.ts";
+} from "../../perennial/src/index.ts";
+import { OutcomeLedger } from "../../perennial/src/api/outcomes.ts";
+import { failedOutcome } from "../../perennial/src/engine/subsurfaces.ts";
+import type { WireRefusal } from "../../perennial/src/engine/results.ts";
 import { withTempDatabase } from "../support/pg.ts";
-import { isInstant } from "../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../perennial/src/engine/value_kinds.ts";
 
 const QUEUE = Queue("subs_q", { priority: 50 });
 const LIMIT = RunLimit("subs_limit", { initialMaxOpen: 3, whenFull: "REFUSE" });

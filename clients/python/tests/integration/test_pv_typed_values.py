@@ -15,9 +15,9 @@ from typing import Any
 import psycopg
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.flow_support import Num, open_runtime, run_idle
 from tests.outcome_support import system_failure_text
 from tests.ss_support import uuid_of
@@ -40,7 +40,7 @@ class Everything:
     big: int
 
 
-class OddData(horsies.Error, code='PV_ODD_DATA'):
+class OddData(perennial.Error, code='PV_ODD_DATA'):
     data: Any
 
 
@@ -50,37 +50,37 @@ class Plain:
 
 
 @shared_task('pv_echo_everything', retention=WEEK)
-async def _echo_everything(attempt: horsies.AsyncAttempt, value: Everything) -> horsies.TaskResult[Everything]:
+async def _echo_everything(attempt: perennial.AsyncAttempt, value: Everything) -> perennial.TaskResult[Everything]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('pv_echo_int', retention=WEEK)
-async def _echo_int(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def _echo_int(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('pv_echo_bool', retention=WEEK)
-async def _echo_bool(attempt: horsies.AsyncAttempt, value: bool) -> horsies.TaskResult[bool]:
+async def _echo_bool(attempt: perennial.AsyncAttempt, value: bool) -> perennial.TaskResult[bool]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('pv_echo_when', retention=WEEK)
-async def _echo_when(attempt: horsies.AsyncAttempt, value: datetime) -> horsies.TaskResult[datetime]:
+async def _echo_when(attempt: perennial.AsyncAttempt, value: datetime) -> perennial.TaskResult[datetime]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('pv_echo_float', retention=WEEK)
-async def _echo_float(attempt: horsies.AsyncAttempt, value: float) -> horsies.TaskResult[float]:
+async def _echo_float(attempt: perennial.AsyncAttempt, value: float) -> perennial.TaskResult[float]:
     _ = attempt
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @shared_task('pv_fail_with_data', retention=WEEK)
-async def _fail_with_data(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, OddData]:
+async def _fail_with_data(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, OddData]:
     _ = attempt
     looped: list[Any] = []
     looped.append(looped)
@@ -99,10 +99,10 @@ async def _fail_with_data(attempt: horsies.AsyncAttempt, value: Num) -> horsies.
         looped,
         {'secret-marker': object()},
     ]
-    return horsies.Err(OddData(data=cases[value.n]))
+    return perennial.Err(OddData(data=cases[value.n]))
 
 
-DEFINITIONS = horsies.Definitions(
+DEFINITIONS = perennial.Definitions(
     tasks=(_echo_everything, _echo_int, _echo_bool, _echo_when, _echo_float, _fail_with_data)
 )
 WHEN = datetime(2030, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
@@ -118,7 +118,7 @@ EVERYTHING = Everything(
 )
 
 
-async def _open(db_url: str) -> horsies.TestRuntime:
+async def _open(db_url: str) -> perennial.TestRuntime:
     return await open_runtime(DEFINITIONS, db_url)
 
 
@@ -128,11 +128,11 @@ async def test_each_supported_type_is_written_in_its_wire_form_and_reads_back_as
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_echo_everything, EVERYTHING)
-        assert isinstance(sent, horsies.Sent), sent
-        stored = await runtime.app.input(horsies.TaskRunRef.of_id(sent.run.id))
+        assert isinstance(sent, perennial.Sent), sent
+        stored = await runtime.app.input(perennial.TaskRunRef.of_id(sent.run.id))
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(stored, horsies.Found), stored
+    assert isinstance(stored, perennial.Found), stored
     document = json.loads(stored.value.text)
     assert document['whole'] == 1 and type(document['whole']) is int
     assert document['ratio'] == 1.0 and type(document['ratio']) is float
@@ -142,8 +142,8 @@ async def test_each_supported_type_is_written_in_its_wire_form_and_reads_back_as
     assert document['pair'] == [1, 2]
     assert document['big'] == 2**70
     assert datetime.fromisoformat(document['when'].replace('Z', '+00:00')) == WHEN
-    assert ended == horsies.Completed(EVERYTHING)
-    assert isinstance(ended, horsies.Completed) and isinstance(ended.value.pair, tuple)
+    assert ended == perennial.Completed(EVERYTHING)
+    assert isinstance(ended, perennial.Completed) and isinstance(ended.value.pair, tuple)
 
 
 @pytest.mark.integration
@@ -152,26 +152,26 @@ async def test_an_int_that_a_float_type_receives_is_stored_as_the_int_and_read_b
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_echo_float, 1)  # pyright: ignore[reportArgumentType]  # SAFETY: the test sends an `int` to a task whose input is a `float` on purpose: it pins that the int is read as the float of the same value
-        assert isinstance(sent, horsies.Sent), sent
-        stored = await runtime.app.input(horsies.TaskRunRef.of_id(sent.run.id))
+        assert isinstance(sent, perennial.Sent), sent
+        stored = await runtime.app.input(perennial.TaskRunRef.of_id(sent.run.id))
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(stored, horsies.Found) and stored.value.text == '1'
-    assert ended == horsies.Completed(1.0) and isinstance(ended, horsies.Completed) and type(ended.value) is float
+    assert isinstance(stored, perennial.Found) and stored.value.text == '1'
+    assert ended == perennial.Completed(1.0) and isinstance(ended, perennial.Completed) and type(ended.value) is float
 
 
-async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> horsies.sets.TaskWaitOutcome[object, object]:
+async def _run_with_stored_input(db_url: str, call: TaskCall, stored_json: str) -> perennial.sets.TaskWaitOutcome[object, object]:
     runtime = await _open(db_url)
     async with runtime:
-        assert isinstance(await runtime.app.queues.pause('default', reason='hold'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.pause('default', reason='hold'), perennial.Applied)
         sent = await call.send(runtime.app)
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         async with await psycopg.AsyncConnection.connect(db_url, autocommit=True) as conn:
             await conn.execute(
-                'UPDATE horsies.horsies_task_runs SET input = %s WHERE id = %s',
+                'UPDATE perennial.perennial_task_runs SET input = %s WHERE id = %s',
                 (b'\x00' + stored_json.encode(), uuid_of(sent.run)),
             )
-        assert isinstance(await runtime.app.queues.resume('default', reason='go'), horsies.Applied)
+        assert isinstance(await runtime.app.queues.resume('default', reason='go'), perennial.Applied)
         await run_idle(runtime)
         return await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
 
@@ -192,7 +192,7 @@ async def test_a_stored_form_reads_as_its_type_an_int_as_a_float_a_z_text_as_a_d
         }
     )
     ended = await _run_with_stored_input(db_url, task_call(_echo_everything, EVERYTHING), stored)
-    assert ended == horsies.Completed(EVERYTHING)
+    assert ended == perennial.Completed(EVERYTHING)
 
 
 @pytest.mark.integration
@@ -218,7 +218,7 @@ async def test_a_stored_value_that_does_not_fit_its_type_ends_the_task_and_the_r
 async def test_a_stored_value_that_does_not_fit_its_type_ends_as_stored_input_unreadable(db_url: str) -> None:
     ended = await _run_with_stored_input(db_url, task_call(_echo_int, 1), '7.0')
     failure = system_failure_text(ended)
-    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE
+    assert failure.code is perennial.BuiltInCode.STORED_INPUT_UNREADABLE
 
 
 # --- the data of a declared error ---------------------------------------------------------------------------------
@@ -244,7 +244,7 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_fail_with_data, Num(n=number))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert ended == OddData(data=expected)
@@ -255,21 +255,21 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
 @pytest.mark.parametrize(
     ('number', 'code'),
     [
-        pytest.param(7, horsies.BuiltInCode.RETURN_TYPE_MISMATCH, id='opaque-object'),
-        pytest.param(8, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='nan'),
-        pytest.param(9, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='infinity'),
-        pytest.param(10, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='int-with-5000-digits'),
-        pytest.param(11, horsies.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='list-that-holds-itself'),
-        pytest.param(12, horsies.BuiltInCode.RETURN_TYPE_MISMATCH, id='dict-with-an-opaque-value'),
+        pytest.param(7, perennial.BuiltInCode.RETURN_TYPE_MISMATCH, id='opaque-object'),
+        pytest.param(8, perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='nan'),
+        pytest.param(9, perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='infinity'),
+        pytest.param(10, perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='int-with-5000-digits'),
+        pytest.param(11, perennial.BuiltInCode.RETURN_VALUE_NOT_STORABLE, id='list-that-holds-itself'),
+        pytest.param(12, perennial.BuiltInCode.RETURN_TYPE_MISMATCH, id='dict-with-an-opaque-value'),
     ],
 )
 async def test_a_declared_error_whose_data_cannot_be_stored_ends_the_run_with_the_code_of_its_fault(
-    db_url: str, number: int, code: horsies.BuiltInCode
+    db_url: str, number: int, code: perennial.BuiltInCode
 ) -> None:
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_fail_with_data, Num(n=number))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     assert system_failure_text(ended).code is code
@@ -281,7 +281,7 @@ async def test_the_cause_of_a_task_that_failed_on_its_data_does_not_hold_the_val
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_fail_with_data, Num(n=12))
-        assert isinstance(sent, horsies.Sent), sent
+        assert isinstance(sent, perennial.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
     failure = system_failure_text(ended)

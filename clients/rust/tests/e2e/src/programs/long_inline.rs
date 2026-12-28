@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, IsolatedProcesses, NoError, Reason, RunStop, SharedAsyncProcesses,
     StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
@@ -67,7 +67,7 @@ macro_rules! async_program {
 
             pub struct Nap;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Nap {
                 const NAME: &'static str = "mod03_nap";
                 type Input = NapIn;
@@ -95,7 +95,7 @@ macro_rules! async_program {
 
             pub struct LongInline;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LongInline {
                 const NAME: &'static str = "mod03_long_inline";
                 const VERSION: u16 = 1;
@@ -214,10 +214,10 @@ pub fn long_inline_call(
 pub type LongInlineRef = DurableRunRef<LongIn, LongReport, NoError>;
 pub type NapTaskRef = TaskRunRef<NapIn, Napped, NoError>;
 
-pub fn long_inline_ref(id: horsies::WorkflowRunId) -> LongInlineRef {
+pub fn long_inline_ref(id: perennial::WorkflowRunId) -> LongInlineRef {
     isolated::LongInline::ref_of(id)
 }
 
-pub fn nap_ref(id: horsies::TaskRunId) -> NapTaskRef {
+pub fn nap_ref(id: perennial::TaskRunId) -> NapTaskRef {
     isolated::Nap::ref_of(id)
 }

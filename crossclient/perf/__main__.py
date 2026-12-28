@@ -7,7 +7,7 @@ conditions that make its numbers meaningful have been stated. Run it from the
 repository root, in the environment of the Python client:
 
     uv run --project clients/python python -m crossclient.perf --scenario send \\
-        --dsn postgresql://postgres:testpassword@localhost:15446/horsies \\
+        --dsn postgresql://postgres:testpassword@localhost:15446/perennial \\
         --scale smoke --control
 
     uv run --project clients/python python -m crossclient.perf --scenario send \\
@@ -16,8 +16,8 @@ repository root, in the environment of the Python client:
 On the baseline schema every scenario has one implementation, so a gate run
 is a control run (``--control``). The scenarios of this release call public
 operations of the library (``public_calls.py``), or drain sent tasks with a
-worker that ``horsies worker`` starts (``worker_drain.py``), and connect with
-``--dsn``. The drain runs the ``horsies`` script of the environment that runs
+worker that ``perennial worker`` starts (``worker_drain.py``), and connect with
+``--dsn``. The drain runs the ``perennial`` script of the environment that runs
 the harness.
 
 ``--telemetry LEVEL`` measures the overhead of telemetry: the baseline side
@@ -68,7 +68,7 @@ from crossclient.perf.telemetry_levels import (
     WorkerOnlyLevel,
     producer_telemetry,
 )
-from horsies import Err, Ok
+from perennial import Err, Ok
 
 RESULTS_DIR = Path(__file__).parent / 'results'
 RAW_DIR = RESULTS_DIR / 'raw'
@@ -467,7 +467,7 @@ def _control_disagreements(result: RunResult) -> list[str]:
     tracing stores the trace carrier in the row that the call writes anyway,
     so it adds no client statement, no client row and no write transaction.
     Nested statements inside PostgreSQL functions are not held to exact
-    equality on a public call: ``horsies_owe_notice`` checks outbox depth once
+    equality on a public call: ``perennial_owe_notice`` checks outbox depth once
     every 1,024 notices, and workflow start takes a shorter path when the
     caller supplies a trace id.
 

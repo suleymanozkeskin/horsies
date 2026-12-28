@@ -1,9 +1,9 @@
 //! 0.9.0 scheduler tick and service loop.
 //!
-//! Scans due schedules from `horsies_schedule_state` in bounded keyset batches
+//! Scans due schedules from `perennial_schedule_state` in bounded keyset batches
 //! and fires each due schedule via [`crate::broker::schedules::fire_schedule_slot`].
 //! Multiple scheduler processes may run concurrently against the same database:
-//! each schedule locks `horsies_schedule_state FOR UPDATE` and derives
+//! each schedule locks `perennial_schedule_state FOR UPDATE` and derives
 //! deterministic UUIDv7 fire IDs `(schedule_name, fire_time)`, guaranteeing at
 //! most one task run per `(schedule, fire_time)` with zero duplicates.
 //!

@@ -16,7 +16,7 @@ import {
   type DurableFunctionDefinition,
   type Worker,
   type WorkflowImplementation,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import {
   MAX_DRAIN_TIME,

@@ -249,7 +249,7 @@ impl CoreOperation for ReadRegisteredWorkflow {
     }
 }
 
-/// Reads the database time (`horsies_now()`).
+/// Reads the database time (`perennial_now()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadDatabaseTime;
 

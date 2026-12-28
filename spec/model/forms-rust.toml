@@ -1,4 +1,4 @@
-# horsies API v10: the Rust projection's own forms of the model (tools/check_parity.py --language rust reads it).
+# Perennial API v10: the Rust projection's own forms of the model (tools/check_parity.py --language rust reads it).
 # [surface]: model surface -> the Rust types that carry its calls (space-separated). A call on `module` is a free
 #   function of the crate.
 # [[form]]: a call that Rust spells another way than `Owner::name(inputs)`. Keys:

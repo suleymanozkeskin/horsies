@@ -1,4 +1,4 @@
-// What a panic in a background thread of the core does to the process of `horsies worker`: the process ends, and its
+// What a panic in a background thread of the core does to the process of `perennial worker`: the process ends, and its
 // supervisor starts it again. The command sets the rule before it imports the module of the user, so a module that asks
 // for another rule reads the rule in force. The check command leaves the rule to the program.
 
@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { BIN_PATH, TS_ROOT } from "../support/cli_worker.ts";
 
 const COMMAND_BOUND_MS = 30_000;
-const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/bridge.ts")).href;
+const BRIDGE_URL = pathToFileURL(path.join(TS_ROOT, "perennial/src/engine/bridge.ts")).href;
 
 /** A module with no app: it asks for the other rule, and writes the rule that is in force then. */
 const MODULE_SOURCE = [
@@ -24,7 +24,7 @@ const MODULE_SOURCE = [
 ].join("\n");
 
 function ruleInForce(command: "worker" | "check"): string | undefined {
-  const modulePath = path.join(mkdtempSync(path.join(tmpdir(), "horsies-panic-rule-")), "module_with_no_app.ts");
+  const modulePath = path.join(mkdtempSync(path.join(tmpdir(), "perennial-panic-rule-")), "module_with_no_app.ts");
 
   writeFileSync(modulePath, MODULE_SOURCE, "utf8");
 

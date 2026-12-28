@@ -11,7 +11,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -25,7 +25,7 @@ from tests.e2e.scenarios.programs.topologies import HOLD_GATE, Done, Family, Job
 LOCATOR: Final = 'tests.e2e.scenarios.programs.topologies:app_'
 UNSERVED_ISOLATED_ROUTE: Final = 'queue default ISOLATED'
 """The subject that `ops.check_live` gives a waiting route of the isolated class on the default queue."""
-async def send_family(app: horsies.AsyncHorsies, family: Family, tag: str, *, hold: bool) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def send_family(app: perennial.AsyncPerennial, family: Family, tag: str, *, hold: bool) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Send the task of the family, start its durable function and its graph, each with a key of its own."""
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     key = f'{family.mode.value}-{tag}-task'
@@ -37,13 +37,13 @@ async def send_family(app: horsies.AsyncHorsies, family: Family, tag: str, *, ho
     return runs
 
 
-async def check_all_completed(app: horsies.AsyncHorsies, runs: dict[str, Any]) -> list[tuple[Any, object]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
+async def check_all_completed(app: perennial.AsyncPerennial, runs: dict[str, Any]) -> list[tuple[Any, object]]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """Every run ended Completed(Done(key)); gives `(run, outcome)` pairs for the fresh-app read."""
     read: list[tuple[Any, object]] = []
     for key, run in runs.items():
         end = await wait_for_end(app, run, bound=DEATH_BOUND)
         # guarantee: L14
-        assert end == horsies.Completed(Done(key=key)), f'{key}: {end}'
+        assert end == perennial.Completed(Done(key=key)), f'{key}: {end}'
         read.append((run, end))
     return read
 
@@ -64,7 +64,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         worker = scenario.workers.start(f'{LOCATOR}isolated_only', name='isolated-only')
         await live_worker_id(app, worker.pid)
         # guarantee: X2
-        assert await children_modes(app, worker.pid) == {horsies.ExecutionKind.ISOLATED}
+        assert await children_modes(app, worker.pid) == {perennial.ExecutionKind.ISOLATED}
         runs = await send_family(app, family, 'a', hold=False)
         outcomes += await check_all_completed(app, runs)
         expected_effects[body_name(mode)] |= set(runs)
@@ -75,7 +75,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         await live_worker_id(app, worker.pid)
         # guarantee: B10
         assert await children_modes(app, worker.pid) == {
-            horsies.ExecutionKind.SHARED_ASYNC, horsies.ExecutionKind.SHARED_THREAD
+            perennial.ExecutionKind.SHARED_ASYNC, perennial.ExecutionKind.SHARED_THREAD
         }
         runs = await send_family(app, family, 'b', hold=False)
         waiting: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -84,9 +84,9 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 outcomes += await check_all_completed(app, runs)
                 expected_effects[body_name(mode)] |= set(runs)
                 live = await app.ops.check_live()
-                found = {p.code for p in (*live.problems, *live.findings)} if isinstance(live, horsies.LiveCheckReport) else set()
+                found = {p.code for p in (*live.problems, *live.findings)} if isinstance(live, perennial.LiveCheckReport) else set()
                 # guarantee: C4
-                assert horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE not in found, live
+                assert perennial.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE not in found, live
             case Mode.ISOLATED:
                 # A shared job sent after the isolated ones completes: the worker has claimed again since, and it left them.
                 control = prog.families[Mode.SHARED_ASYNC]
@@ -94,21 +94,21 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
                 outcomes += await check_all_completed(app, control_runs)
                 expected_effects[body_name(Mode.SHARED_ASYNC)] |= set(control_runs)
                 for key, run in runs.items():
-                    assert isinstance(await app.wait(run, max_wait=timedelta(0)), horsies.StillOpen), key
+                    assert isinstance(await app.wait(run, max_wait=timedelta(0)), perennial.StillOpen), key
                 started_in_b = [s.key for s in ledger.body_starts(scenario.url, body_name(Mode.ISOLATED)) if '-b-' in s.key]
                 assert started_in_b == [], f'isolated bodies of the waiting family started: {started_in_b}'
                 live = await app.ops.check_live()
-                assert isinstance(live, horsies.LiveCheckReport), live
-                subjects = {p.subject.text for p in (*live.problems, *live.findings) if p.code is horsies.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE}
+                assert isinstance(live, perennial.LiveCheckReport), live
+                subjects = {p.subject.text for p in (*live.problems, *live.findings) if p.code is perennial.CheckProblemCode.WAITING_WORK_ON_UNSERVED_ROUTE}
                 assert UNSERVED_ISOLATED_ROUTE in subjects, live
                 # The control runs show that the worker made claim passes while the isolated task waited.
                 task_run = runs[f'{mode.value}-b-task']
                 state = await app.state(task_run)
                 # guarantee: L14
                 assert (
-                    isinstance(state, horsies.Found)
-                    and isinstance(state.value.state, horsies.TaskRunOpen)
-                    and state.value.state.code is horsies.TaskRunStateCode.WAITING
+                    isinstance(state, perennial.Found)
+                    and isinstance(state.value.state, perennial.TaskRunOpen)
+                    and state.value.state.code is perennial.TaskRunStateCode.WAITING
                     and await inv.attempts(app, task_run) == ()
                 ), state
                 waiting = runs
@@ -118,7 +118,7 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
         worker = scenario.workers.start(f'{LOCATOR}mixed', name='mixed')
         await live_worker_id(app, worker.pid)
         assert await children_modes(app, worker.pid) == {
-            horsies.ExecutionKind.ISOLATED, horsies.ExecutionKind.SHARED_ASYNC, horsies.ExecutionKind.SHARED_THREAD
+            perennial.ExecutionKind.ISOLATED, perennial.ExecutionKind.SHARED_ASYNC, perennial.ExecutionKind.SHARED_THREAD
         }
         outcomes += await check_all_completed(app, waiting)
         expected_effects[body_name(mode)] |= set(waiting)
@@ -134,13 +134,13 @@ async def test_mod_05_each_topology_serves_the_routes_its_children_serve_and_a_m
             await wait_body_starts(scenario.url, body_name(other.mode), f'{other.mode.value}-held-0', 1)
         # Three seats, one of each mode, and five runs: each seat runs one body, nothing is claimed ahead, and the two
         # extra runs of `mode` wait. A claim that counted the sum of the seats would hold more of one mode.
-        assert await run_states(app, horsies.TaskRunStateCode.RUNNING) == sorted(family_names(prog, mode, others))
-        assert await run_states(app, horsies.TaskRunStateCode.CLAIMED) == []
-        assert await run_states(app, horsies.TaskRunStateCode.WAITING) == [family.task.name] * 2
+        assert await run_states(app, perennial.TaskRunStateCode.RUNNING) == sorted(family_names(prog, mode, others))
+        assert await run_states(app, perennial.TaskRunStateCode.CLAIMED) == []
+        assert await run_states(app, perennial.TaskRunStateCode.WAITING) == [family.task.name] * 2
         ledger.open_gate(scenario.url, HOLD_GATE)
         for key, run in held.items():
             end = await wait_for_end(app, run, bound=DEATH_BOUND)
-            assert end == horsies.Completed(Done(key=key)), f'{key}: {end}'
+            assert end == perennial.Completed(Done(key=key)), f'{key}: {end}'
             outcomes.append((run, end))
         for key in held:
             expected_effects[f"top_{key.split('-held-')[0]}"].add(key)

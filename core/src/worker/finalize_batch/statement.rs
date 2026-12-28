@@ -1,8 +1,8 @@
 //! Database writer implementation for [`crate::worker::finalize_batch::FinalizeBatcher`].
 //!
 //! Delegates exclusively to [`crate::broker::terminalization::end_task_run_batch_on`]
-//! (`horsies_end_task_run_batch`), ensuring zero direct writes to `horsies_task_run_ends`
-//! or `horsies_task_run_superseded_attempts` and preserving all lock ordering,
+//! (`perennial_end_task_run_batch`), ensuring zero direct writes to `perennial_task_run_ends`
+//! or `perennial_task_run_superseded_attempts` and preserving all lock ordering,
 //! `ValueCodec` framing, leaf isolation, and replication-wait guarantees.
 
 use std::sync::Arc;
@@ -29,12 +29,12 @@ const SQLSTATE_OUT_OF_MEMORY: &str = "53200";
 /// of them, or of a leaf of it (its name starts with the name of its table),
 /// is about the content of a row of the batch.
 const TABLES_OF_END_CONTENT: [&str; 3] = [
-    "horsies_task_run_ends",
-    "horsies_task_run_superseded_attempts",
-    "horsies_workflow_run_step_outcomes",
+    "perennial_task_run_ends",
+    "perennial_task_run_superseded_attempts",
+    "perennial_workflow_run_step_outcomes",
 ];
 
-/// Concrete [`EndBatchWriter`] backed by a [`CorePool`] and `horsies_end_task_run`.
+/// Concrete [`EndBatchWriter`] backed by a [`CorePool`] and `perennial_end_task_run`.
 #[derive(Clone)]
 pub struct CoreEndBatchWriter {
     pool: Arc<CorePool>,

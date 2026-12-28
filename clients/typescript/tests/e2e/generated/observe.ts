@@ -1,7 +1,7 @@
 // The observation of a driven case: every run by path, every read surface, the ledger, history kinds and attempts,
 // in the JSON forms of the Python model.
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import { GEN_VERSION } from "./bounds.ts";
 import { durableBodies, durableSpecAt } from "./case.ts";
@@ -15,8 +15,8 @@ import { PAGE_BOUND, PAGE_SIZE, indexRuns } from "./runs.ts";
 import type { EngineFailure, RunHandle } from "./runs.ts";
 import { GEN_PUBLISHED } from "./signals.ts";
 import { unmodelled, valueJson, viewOfOutcome } from "./views.ts";
-import { isInstant } from "../../../horsies/src/engine/value_kinds.ts";
-import type { Instant } from "../../../horsies/src/engine/value_kinds.ts";
+import { isInstant } from "../../../perennial/src/engine/value_kinds.ts";
+import type { Instant } from "../../../perennial/src/engine/value_kinds.ts";
 
 export const SCHEMA_VERSION = 1;
 const NO_WAIT = H.Duration.microseconds(0);
@@ -287,7 +287,7 @@ async function readOrDefect<T>(
     const rec = isRecord(error) ? error : {};
     const name = String(rec.name ?? (error instanceof Error ? error.name : ""));
 
-    if (error instanceof H.HorsiesDefect || name === "HorsiesDefect") {
+    if (error instanceof H.PerennialDefect || name === "PerennialDefect") {
       defects.push({
         call,
         subject,
@@ -476,8 +476,8 @@ function attemptJson(attempt: unknown): JsonObject {
       found.end = "failed";
       found.error_code = attemptErrorCode(end.error);
       break;
-    case "ATTEMPT_ENDED_BY_HORSIES":
-      found.end = "ended_by_horsies";
+    case "ATTEMPT_ENDED_BY_ENGINE":
+      found.end = "ended_by_engine";
       found.code = String(end.code);
       break;
     case "ATTEMPT_CANCELLED":

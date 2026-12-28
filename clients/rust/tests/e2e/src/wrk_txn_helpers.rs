@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use horsies::{
-    Client, HeldAnswer, HeldCall, HorsiesError, Reason, ReasonCode, RunRef, TaskRunRef, WaitAnswer,
-    WaitError, sets::TaskRunEndReason,
+use perennial::{
+    Client, HeldAnswer, HeldCall, PerennialError, Reason, ReasonCode, RunRef, TaskRunRef,
+    WaitAnswer, WaitError, sets::TaskRunEndReason,
 };
 use sysinfo::{Pid, ProcessesToUpdate, System};
 
@@ -230,7 +230,7 @@ pub async fn wait_for_task_end<In, T, E>(
 where
     In: serde::de::DeserializeOwned + 'static,
     T: serde::de::DeserializeOwned + 'static,
-    E: HorsiesError + 'static,
+    E: PerennialError + 'static,
 {
     match app.wait(run, bound).await {
         Ok(WaitAnswer::Completed(value)) => Ok(value),

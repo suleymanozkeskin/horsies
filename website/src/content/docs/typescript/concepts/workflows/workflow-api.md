@@ -7,11 +7,11 @@ tags: [typescript, workflow, graph, defineGraph, GraphBuilder, joins, nodes, fan
 
 # Workflow API
 
-A graph is one of the two forms of a workflow. The other form is a [durable function](/horsies/typescript/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
+A graph is one of the two forms of a workflow. The other form is a [durable function](/perennial/typescript/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
 
-A builder function declares the nodes. horsies calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
+A builder function declares the nodes. Perennial calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
 
-The statuses, the joins and the failure rules are shared with the other clients. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+The statuses, the joins and the failure rules are shared with the other clients. See [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/).
 
 ## An Example
 
@@ -24,7 +24,7 @@ The statuses, the joins and the failure rules are shared with the other clients.
 `tasks.ts`:
 
 ```ts title="tasks.ts"
-import { defineError, defineTask, Duration, err, h, implement, ok, Retention, type TaskResult } from "horsies";
+import { defineError, defineTask, Duration, err, h, implement, ok, Retention, type TaskResult } from "perennial-engine";
 
 export const FileCorrupt = defineError("FILE_CORRUPT", h.object({ fileName: h.string() }));
 export type FileCorrupt = h.infer<typeof FileCorrupt>;
@@ -134,7 +134,7 @@ export const deployBody = implement(deploy, async (_attempt, input): Promise<Tas
 `graphs.ts`:
 
 ```ts title="graphs.ts"
-import { AllOf, defineGraph, defineSignal, Duration, h, implement, outcomesOf, QuorumOf, Retention } from "horsies";
+import { AllOf, defineGraph, defineSignal, Duration, h, implement, outcomesOf, QuorumOf, Retention } from "perennial-engine";
 
 import { deploy, processFile, publishRelease, runCheck, summarize } from "./tasks.ts";
 
@@ -220,7 +220,7 @@ export const gateBody = implement(gate, {
 `app.ts`:
 
 ```ts title="app.ts"
-import { Definitions, Duration, Horsies } from "horsies";
+import { Definitions, Duration, Perennial } from "perennial-engine";
 
 import { deployBody, processFileBody, publishReleaseBody, runCheckBody, summarizeBody } from "./tasks.ts";
 import { gateBody, processBatchBody, releaseBody } from "./graphs.ts";
@@ -230,7 +230,7 @@ export const definitions = Definitions({
   workflows: [processBatchBody, releaseBody, gateBody],
 });
 
-const created = Horsies.create(definitions, {
+const created = Perennial.create(definitions, {
   database: { url: process.env["DATABASE_URL"] ?? "" },
   worker: {
     name: "docs-worker",
@@ -246,12 +246,12 @@ export const app = created.value;
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration, Perennial } from "perennial-engine";
 
 import { definitions } from "./app.ts";
 import { gate, processBatch, release, releaseApproved } from "./graphs.ts";
 
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
+const created = Perennial.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
 if (created.kind !== "OK") throw new Error(JSON.stringify(created.error.problems));
 const app = created.value;
 const WAIT = { maxWait: Duration.seconds(30) };
@@ -297,8 +297,8 @@ try {
 ```
 
 ```bash
-horsies check app.ts
-horsies worker app.ts
+perennial check app.ts
+perennial worker app.ts
 bun producer.ts
 ```
 
@@ -350,14 +350,14 @@ failing [lint, unit]: END_JOIN_NOT_MET
 | `execution` | `"SHARED_ASYNC"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `otherTargets` | As for a durable function. `horsies check` reads the source of `build` and names the target of each `g.task` and `g.child` call, on each branch, as it does for the calls of a durable body. A call that picks its target lists the candidates: `g.task("work", picked, input, { among: [small, large] })`. Without that list it is refused with `WAIT_TARGETS_NOT_DECLARED`. `otherTargets` is for a builder object that goes to another function, and for a name that the check does not follow. A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. See [Declare Wait Targets](/horsies/typescript/concepts/workflows/durable-functions/#declare-wait-targets). |
+| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `otherTargets` | As for a durable function. `perennial check` reads the source of `build` and names the target of each `g.task` and `g.child` call, on each branch, as it does for the calls of a durable body. A call that picks its target lists the candidates: `g.task("work", picked, input, { among: [small, large] })`. Without that list it is refused with `WAIT_TARGETS_NOT_DECLARED`. `otherTargets` is for a builder object that goes to another function, and for a name that the check does not follow. A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. See [Declare Wait Targets](/perennial/typescript/concepts/workflows/durable-functions/#declare-wait-targets). |
 
 The body has two parts:
 
-- `checkInputs` has 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item.
+- `checkInputs` has 1 to 100 example inputs. `perennial check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item.
 - `build(g, input)` takes a `GraphBuilder` and the input. It returns `g.end(...)`.
 
-The calls that start a run, and their options, are in [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/#starts).
+The calls that start a run, and their options, are in [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/#starts).
 
 A workflow definition (a graph or a durable function) has `parseLostStart(text)`. It reads a stored lost start (`maybe.toText()` of a `MAYBE_STARTED` outcome), typed for `app.repeat`. `parseLostKeyedStart(text)` reads the text of a `MAYBE_KEYED_STARTED` outcome. The text holds the input: treat it as private data.
 
@@ -368,7 +368,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | Method | Node |
 |--------|------|
 | `g.task(id, task, input, { waitsFor, startBy, queue, priority, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. `queue` takes the place of the task's queue, and `priority` (1 to 100, 1 first) the place of the queue's priority. A queue that no definition names is not registered, and the run is quarantined at the node. |
-| `g.child(id, workflow, input, { waitsFor, deadline, priority, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
+| `g.child(id, workflow, input, { waitsFor, deadline, priority, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/perennial/typescript/concepts/workflows/subworkflows/). |
 | `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
 | `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a time (a `Date` or an `Instant`). A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
@@ -410,7 +410,7 @@ The input of a node can hold the result of an earlier node. The builder writes t
 
 A stand-in is the whole value of one field of the input of a node. A `node.value()` can also be the whole input. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it. For `outcome()` and `outcomesOf()`, the source is a member of the `waitsFor` of the node itself; in an `AnyOf` or a `QuorumOf` the outcome can be `NODE_NOT_ENDED`. For `value()` and `valuesOf()`, the source can also be behind a `g.join` node. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. A `value()` of a node that its `waitsFor` does not require to complete is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`. A `value()` of a sleep or a join node is refused with `NODE_VALUE_OF_NODE_WITHOUT_VALUE`.
 
-horsies holds each input to the declared input type of the task when the node starts.
+Perennial holds each input to the declared input type of the task when the node starts.
 
 ## The End of the Run
 
@@ -424,7 +424,7 @@ horsies holds each input to the declared input type of the task when the node st
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. `horsies check` refuses such a node when `completesWhen` needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `node`. Wait for the node itself, or use an output and a `completesWhen` that do not need it. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, each running attempt finishes and keeps its result, and horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. `perennial check` refuses such a node when `completesWhen` needs `node` to complete, directly or through the nodes after it (`ENDED_NODE_REQUIRED_BY_END_JOIN`): it never runs after a failure of `node`. Wait for the node itself, or use an output and a `completesWhen` that do not need it. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, each running attempt finishes and keeps its result, and Perennial cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
 
 ## Reading a Run
 
@@ -432,7 +432,7 @@ A node that ends with a declared error, a failure, a cancel or a deadline does n
 
 ## Next Steps
 
-- [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/)
-- [Signals](/horsies/typescript/concepts/workflows/signals/)
-- [Durable Functions](/horsies/typescript/concepts/workflows/durable-functions/)
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)
+- [Subworkflows](/perennial/typescript/concepts/workflows/subworkflows/)
+- [Signals](/perennial/typescript/concepts/workflows/signals/)
+- [Durable Functions](/perennial/typescript/concepts/workflows/durable-functions/)
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/)

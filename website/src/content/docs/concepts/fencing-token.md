@@ -15,17 +15,17 @@ Each attempt of a task run has two facts that task code passes to other systems:
 
 ## Why and When
 
-An attempt can still write after horsies started a later attempt of its task run:
+An attempt can still write after Perennial started a later attempt of its task run:
 
-- The reaper ends a running attempt of a dead worker with `ATTEMPT_LOST_WITH_WORKER`. The retry policy can then start a later attempt. A machine that stood still longer than the [settle span](/horsies/workers/heartbeats-recovery/) after that can still run the earlier attempt.
+- The reaper ends a running attempt of a dead worker with `ATTEMPT_LOST_WITH_WORKER`. The retry policy can then start a later attempt. A machine that stood still longer than the [settle span](/perennial/workers/heartbeats-recovery/) after that can still run the earlier attempt.
 - A child process of a frozen worker ends itself when its lease passes, with exit code 83. Until then it can run code.
 - A request that the first attempt sent to another system can arrive after the later attempt started.
 
-See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
+See [Heartbeats and Recovery](/perennial/workers/heartbeats-recovery/).
 
-horsies refuses each late write of the first attempt to its own tables. That holds for the output, the published values and the end of the attempt, and for each call through `attempt.app` that writes: a send, a start, a signal, a command. Such a call commits only while the attempt holds its claim. A later call writes nothing and gives the reason `AttemptLostClaim` (`ATTEMPT_LOST_CLAIM`). A stop request alone does not end the claim: a body that a cancel asked to stop can make its calls until its attempt ends.
+Perennial refuses each late write of the first attempt to its own tables. That holds for the output, the published values and the end of the attempt, and for each call through `attempt.app` that writes: a send, a start, a signal, a command. Such a call commits only while the attempt holds its claim. A later call writes nothing and gives the reason `AttemptLostClaim` (`ATTEMPT_LOST_CLAIM`). A stop request alone does not end the claim: a body that a cancel asked to stop can make its calls until its attempt ends.
 
-horsies cannot refuse the writes of that attempt to your database, your payment provider or your cache. Use the fencing token for the stale write. Use the operation key for the repeated write.
+Perennial cannot refuse the writes of that attempt to your database, your payment provider or your cache. Use the fencing token for the stale write. Use the operation key for the repeated write.
 
 ## The Contract
 
@@ -132,17 +132,17 @@ async def take_fence(database_url: str, operation_key: str, token: int) -> bool:
 import os
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Err, Execution, Ok, Retry, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Err, Execution, Ok, Retry, TaskResult
 
 from fence import take_fence
 
 
-class ChargeAgain(horsies.Error, code="CHARGE_AGAIN"):
+class ChargeAgain(perennial.Error, code="CHARGE_AGAIN"):
     attempt_number: int
 
 
-@horsies.task(
+@perennial.task(
     "charge",
     execution=Execution.SHARED,
     timeout=timedelta(seconds=15),
@@ -164,7 +164,7 @@ DEFINITIONS = Definitions(tasks=(charge,))
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -178,8 +178,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -187,7 +187,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -201,8 +201,8 @@ import os
 from datetime import timedelta
 
 import psycopg
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -221,11 +221,11 @@ from tasks import DEFINITIONS, ChargeAgain, charge
 
 async def main() -> None:
     database_url = os.environ["DATABASE_URL"]
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=database_url)):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=database_url)):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(charge, "order-1"):
@@ -262,7 +262,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Run `horsies worker app:app`, then `python producer.py`. The output is:
+Run `perennial worker app:app`, then `python producer.py`. The output is:
 
 ```text
 order-1: attempt 2 charged with token 2
@@ -304,7 +304,7 @@ Core tests of the rule (names in `core/src/core/task/fencing.rs`). They exist an
 
 No Python test covers the token across a rerun. The Python test `test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_as_its_root_origin` (in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`) runs a rerun of a rerun. It does not read the token. The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
 
-See [Guarantees](/horsies/concepts/guarantees/) for the status of each proof.
+See [Guarantees](/perennial/concepts/guarantees/) for the status of each proof.
 
 ## Things to Avoid
 

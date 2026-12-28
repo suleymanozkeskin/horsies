@@ -23,7 +23,7 @@ async fn fixture() -> TaskSendFixture {
     let fx = TaskSendFixture::new().await;
     for (id, code) in [(3001_i32, "TASK_CANCELLED"), (3002_i32, "CANCELLED_BY_RUN")] {
         sql::query(
-            "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+            "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
              VALUES ($1, $2) ON CONFLICT (code) DO NOTHING",
         )
         .bind(id)
@@ -80,12 +80,12 @@ async fn run(fx: &TaskSendFixture, cancel: &TaskRunCancel) -> CancelTaskRunOutco
 /// claim generation, and returns the generation.
 async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64 {
     sql::query_scalar(
-        "UPDATE horsies.horsies_attempt_queue \
+        "UPDATE perennial.perennial_attempt_queue \
          SET state = $3, worker_id = $2, \
-             claim_generation = nextval('horsies.horsies_claim_generation'), \
-             claimed_at = horsies.horsies_now(), \
-             begun_at = CASE WHEN $3 = 3 THEN horsies.horsies_now() ELSE NULL END, \
-             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+             claim_generation = nextval('perennial.perennial_claim_generation'), \
+             claimed_at = perennial.perennial_now(), \
+             begun_at = CASE WHEN $3 = 3 THEN perennial.perennial_now() ELSE NULL END, \
+             lease_until = perennial.perennial_now() + interval '60 seconds', claims = 1 \
          WHERE task_run_id = $1 RETURNING claim_generation",
     )
     .bind(task_run_id)
@@ -99,7 +99,7 @@ async fn claim_entry(fx: &TaskSendFixture, task_run_id: Uuid, state: i16) -> i64
 /// The operator command row of a command id: its kind, answer and issuer.
 async fn command_row(fx: &TaskSendFixture, command_id: Uuid) -> Option<(i16, i16, Option<Uuid>)> {
     sql::query_as::<(i16, i16, Option<Uuid>)>(
-        "SELECT kind, answer, issued_by_run_id FROM horsies.horsies_operator_commands WHERE command_id = $1",
+        "SELECT kind, answer, issued_by_run_id FROM perennial.perennial_operator_commands WHERE command_id = $1",
     )
     .bind(command_id)
     .fetch_optional(&fx.pool)
@@ -143,8 +143,8 @@ async fn a_cancel_by_a_run_of_a_claimed_task_run_ends_it_with_the_run_cause() {
         }
     ));
     let code: String = sql::query_scalar(
-        "SELECT c.code FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+        "SELECT c.code FROM perennial.perennial_task_run_ends e \
+         JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
     )
     .bind(claimed)
@@ -171,7 +171,7 @@ async fn a_cancel_of_a_running_task_run_requests_its_stop_owes_the_notice_and_it
         AttemptEndedBy::TaskRunCancel.to_db_code()
     );
     let notices: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1 AND payload = $2",
+        "SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1 AND payload = $2",
     )
     .bind(CANCEL_CHANNEL)
     .bind(&payload)
@@ -220,12 +220,13 @@ async fn the_scope_decides_a_running_cancel_and_a_stop_request_writes_its_comman
         CancelTaskRunOutcome::RefusedTaskRunning
     );
     assert_eq!(command_row(&fx, refused.command_id).await, None);
-    let state: i16 =
-        sql::query_scalar("SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-            .bind(running)
-            .fetch_one(&fx.pool)
-            .await
-            .unwrap();
+    let state: i16 = sql::query_scalar(
+        "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(running)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
     assert_eq!(state, 3, "the body still runs");
 
     let stop = cancel(&fx, running, OPERATOR, STOP);
@@ -308,8 +309,8 @@ async fn a_task_runs_cancel_of_itself_is_refused_and_a_cancel_older_than_the_swe
     ));
 
     sql::query(
-        "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
-         VALUES (horsies.horsies_now() + interval '1 day', 2) \
+        "INSERT INTO perennial.perennial_sweep_marks (deleted_below, record_kind) \
+         VALUES (perennial.perennial_now() + interval '1 day', 2) \
          ON CONFLICT (record_kind) DO UPDATE SET deleted_below = EXCLUDED.deleted_below",
     )
     .execute(&fx.pool)
@@ -348,7 +349,7 @@ async fn attempts_of(
 /// once, and returns the entry as attempt 2, waiting.
 async fn fail_the_first_attempt_with_a_retry(fx: &TaskSendFixture, task_run_id: Uuid) {
     sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+        "INSERT INTO perennial.perennial_error_codes (error_code_id, code) \
          VALUES (3003, 'RETRY_ME') ON CONFLICT (code) DO NOTHING",
     )
     .execute(&fx.pool)
@@ -481,7 +482,7 @@ async fn a_cancel_of_a_running_retry_requests_its_stop_and_keeps_the_failed_atte
 
 /// The cancel notices owed for `task_run_id`.
 async fn cancel_notices_owed(fx: &TaskSendFixture) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_notice_outbox WHERE channel = $1")
+    sql::query_scalar("SELECT count(*) FROM perennial.perennial_notice_outbox WHERE channel = $1")
         .bind(CANCEL_CHANNEL)
         .fetch_one(&fx.pool)
         .await
@@ -542,7 +543,7 @@ async fn a_refused_or_repeated_cancel_owes_no_notice() {
 
 async fn assert_cancelled_without_begin(fx: &TaskSendFixture, task_id: Uuid, round: usize) {
     let live: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
     )
     .bind(task_id)
     .fetch_one(&fx.pool)
@@ -550,7 +551,7 @@ async fn assert_cancelled_without_begin(fx: &TaskSendFixture, task_id: Uuid, rou
     .expect("count live entries");
     assert_eq!(live, 0, "round {round}: no live entry remains after cancel");
     let end_outcome: i16 = sql::query_scalar(
-        "SELECT outcome FROM horsies.horsies_task_run_ends \
+        "SELECT outcome FROM perennial.perennial_task_run_ends \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(task_id)
@@ -560,7 +561,7 @@ async fn assert_cancelled_without_begin(fx: &TaskSendFixture, task_id: Uuid, rou
     .expect("end row exists");
     assert_eq!(end_outcome, RunEndKind::Cancelled.to_db_code());
     let superseded: i64 = sql::query_scalar(
-        "SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts \
+        "SELECT count(*) FROM perennial.perennial_task_run_superseded_attempts \
          WHERE task_run_id = $1 AND retention_class_id = $2",
     )
     .bind(task_id)
@@ -581,7 +582,7 @@ async fn a_concurrent_claim_and_cancel_leave_one_consistent_outcome() {
     let fx = fixture().await;
     let default_qid = fx.ids.queues["default"];
     let route_id: i32 = sql::query_scalar(
-        "SELECT route_id FROM horsies.horsies_claim_routes \
+        "SELECT route_id FROM perennial.perennial_claim_routes \
          WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1",
     )
     .bind(default_qid)
@@ -652,37 +653,37 @@ async fn a_broken_entry_or_end_refuses_the_cancel_with_the_task_run() {
     let _generation = claim_entry(&fx, stopping, 3).await;
     let _requested = run(&fx, &cancel(&fx, stopping, OPERATOR, STOP)).await;
     let of_ends = [
-        "horsies_task_run_ends_outcome_known",
-        "horsies_task_run_ends_stop_ends_cancelled",
+        "perennial_task_run_ends_outcome_known",
+        "perennial_task_run_ends_stop_ends_cancelled",
     ];
-    lift_checks(&client, "horsies_task_run_ends", &of_ends).await;
+    lift_checks(&client, "perennial_task_run_ends", &of_ends).await;
     let of_entries = [
-        "horsies_attempt_queue_state_known",
-        "horsies_attempt_queue_attempt_shape",
-        "horsies_attempt_queue_stop_by_state",
+        "perennial_attempt_queue_state_known",
+        "perennial_attempt_queue_attempt_shape",
+        "perennial_attempt_queue_stop_by_state",
     ];
-    lift_checks(&client, "horsies_attempt_queue", &of_entries).await;
+    lift_checks(&client, "perennial_attempt_queue", &of_entries).await;
 
     let entry = |task_run: Uuid| format!("the queue entry of task run {task_run}");
     for (task_run, change, refusal) in [
         (
             ended,
-            "UPDATE horsies.horsies_task_run_ends SET outcome = 9 WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_task_run_ends SET outcome = 9 WHERE task_run_id = $1",
             format!("the end of task run {ended} has the outcome 9, outside its CHECK"),
         ),
         (
             queued,
-            "UPDATE horsies.horsies_attempt_queue SET state = 99 WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET state = 99 WHERE task_run_id = $1",
             format!("{} has the state 99, outside its CHECK", entry(queued)),
         ),
         (
             queued,
-            "UPDATE horsies.horsies_attempt_queue SET origin = 99 WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET origin = 99 WHERE task_run_id = $1",
             format!("{} has the origin 99, outside its CHECK", entry(queued)),
         ),
         (
             stopping,
-            "UPDATE horsies.horsies_attempt_queue SET stop_cause = NULL WHERE task_run_id = $1",
+            "UPDATE perennial.perennial_attempt_queue SET stop_cause = NULL WHERE task_run_id = $1",
             format!(
                 "{} has no stop cause or stop time, and its stop is requested",
                 entry(stopping)
@@ -694,11 +695,11 @@ async fn a_broken_entry_or_end_refuses_the_cancel_with_the_task_run() {
     }
 }
 
-/// Drops the `horsies_task_run_ends` leaf partition of `task_run_id` and
+/// Drops the `perennial_task_run_ends` leaf partition of `task_run_id` and
 /// returns its `(range_id, leaf_name)`.
 async fn drop_ends_leaf_of(fx: &TaskSendFixture, task_run_id: Uuid) -> (i32, String) {
     let (range_id, lower_id): (i32, Uuid) = sql::query_as(
-        "SELECT range_id, lower_id FROM horsies.horsies_partition_ranges \
+        "SELECT range_id, lower_id FROM perennial.perennial_partition_ranges \
          WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
     )
     .bind(fx.period_14d_class)
@@ -708,9 +709,9 @@ async fn drop_ends_leaf_of(fx: &TaskSendFixture, task_run_id: Uuid) -> (i32, Str
     .expect("range row exists");
     let lower_date =
         crate::core::history::periods::uuid_utc_date(lower_id).expect("range lower date");
-    let leaf = period_leaf_name("horsies_task_run_ends", fx.period_14d_class, lower_date)
+    let leaf = period_leaf_name("perennial_task_run_ends", fx.period_14d_class, lower_date)
         .expect("end leaf name");
-    sql::raw_sql(&format!("DROP TABLE horsies.{}", leaf.as_str()))
+    sql::raw_sql(&format!("DROP TABLE perennial.{}", leaf.as_str()))
         .execute(&fx.pool)
         .await
         .expect("drop end leaf");
@@ -733,8 +734,8 @@ async fn a_missing_end_leaf_is_distinguished_by_whether_maintenance_covers_its_w
 
     // Closed-purged range even on today's date: maintenance leaves it as it is -> EndLeafNotCovered.
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
-         SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+        "UPDATE perennial.perennial_partition_ranges \
+         SET state = 2, closed_at = perennial.perennial_now(), purged_at = perennial.perennial_now() \
          WHERE range_id = $1",
     )
     .bind(range_id)
@@ -750,7 +751,7 @@ async fn a_missing_end_leaf_is_distinguished_by_whether_maintenance_covers_its_w
 
     // Reopen the range, then advance database clock past its window -> EndLeafNotCovered.
     sql::query(
-        "UPDATE horsies.horsies_partition_ranges \
+        "UPDATE perennial.perennial_partition_ranges \
          SET state = 1, closed_at = NULL, purged_at = NULL \
          WHERE range_id = $1",
     )

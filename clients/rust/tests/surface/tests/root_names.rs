@@ -1,4 +1,4 @@
-//! No name is in the root of the crate and in `horsies::sets`.
+//! No name is in the root of the crate and in `perennial::sets`.
 //!
 //! The names come from the sources, parsed with `syn`: the public items of each module that `lib.rs` exports with a star,
 //! the names of its other `pub use` lines, its own public items and modules, and the first name of each entry in the
@@ -20,7 +20,7 @@ const DECLARING_MACROS: [&str; 4] = [
 
 fn source(file: &str) -> syn::File {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../horsies/src")
+        .join("../../perennial/src")
         .join(file);
     let text = fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));

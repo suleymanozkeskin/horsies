@@ -303,10 +303,10 @@ pub(crate) fn compare_version_hooks(
 /// tell two edges apart as the ids do.
 pub(crate) const READ_VERSION_WAIT_EDGES_SQL: &str =
     "SELECT w.workflow_version_id, w.edge_kind, w.target_kind, coalesce(t.name, f.name) AS target \
-     FROM horsies.horsies_workflow_version_waits w \
-     LEFT JOIN horsies.horsies_task_names t \
+     FROM perennial.perennial_workflow_version_waits w \
+     LEFT JOIN perennial.perennial_task_names t \
        ON w.target_kind = 1 AND t.task_name_id = w.target_id \
-     LEFT JOIN horsies.horsies_workflows f \
+     LEFT JOIN perennial.perennial_workflows f \
        ON w.target_kind = 2 AND f.workflow_id = w.target_id \
      WHERE w.workflow_version_id = ANY ($1::integer[])";
 

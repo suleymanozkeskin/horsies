@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { microsOf } from "./time.ts";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -580,7 +580,7 @@ describe("VER-02 a body that returns over recorded steps quarantines with JOURNA
   }
 });
 
-async function checkDeadlineEnd(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
+async function checkDeadlineEnd(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<void> {
   const waited = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
 
   assert.equal(waited.kind, "NOT_COMPLETED", JSON.stringify(waited));
@@ -594,7 +594,7 @@ async function checkDeadlineEnd(app: H.Horsies, run: invariants.AnyWorkflowRunRe
 }
 
 async function checkAttemptsOfEveryStep(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   first: ReturnType<typeof program>,
   runs: ReadonlyMap<string, H.DurableRunRef<Claim, Paid, never>>,
@@ -632,7 +632,7 @@ async function checkAttemptsOfEveryStep(
 }
 
 async function cancelQuarantined(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   reason: string,
 ): Promise<void> {
@@ -1078,7 +1078,7 @@ describe("VER-02 a step input that a newer build cannot decode ends the step and
           // guarantee: B07
           assert.ok(
             attempt?.kind === "ENDED"
-              && attempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+              && attempt.end.kind === "ATTEMPT_ENDED_BY_ENGINE"
               && attempt.end.code === "STORED_INPUT_UNREADABLE",
             `end for an unreadable step input: ${JSON.stringify(attempts)}`,
           );

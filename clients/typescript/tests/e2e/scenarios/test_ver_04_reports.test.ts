@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -27,11 +27,11 @@ const M1 = "2026-11";
 const M2 = "2026-12";
 const M3 = "2027-01";
 
-async function nodesOf(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<(string | undefined)[]> {
+async function nodesOf(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<(string | undefined)[]> {
   return (await invariants.steps(app, run)).map((step) => step.node);
 }
 
-async function builtNodes(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<(string | undefined)[] | undefined> {
+async function builtNodes(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<(string | undefined)[] | undefined> {
   const nodes = await nodesOf(app, run);
 
   return nodes.length > 0 ? nodes : undefined;

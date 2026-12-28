@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-import horsies
+import perennial
 from faults.tier1.harness import invariants as inv_mod
 from faults.tier1.harness.db import PostgresProbeResult
 from faults.tier1.harness.docker_ctl import ChildProcState
@@ -285,7 +285,7 @@ def test_reporter_serializes_not_exercised_and_fault_proof(tmp_path: Path) -> No
 def test_execution_mode_matches_marker_all_modes() -> None:
     isolated_marker: dict[str, object] = {
         'has_running_loop': False,
-        'thread_name': 'horsies-isolated-0',
+        'thread_name': 'perennial-isolated-0',
         'is_main_thread': False,
     }
     shared_async_marker: dict[str, object] = {
@@ -295,7 +295,7 @@ def test_execution_mode_matches_marker_all_modes() -> None:
     }
     shared_thread_marker: dict[str, object] = {
         'has_running_loop': False,
-        'thread_name': 'horsies-seat-0',
+        'thread_name': 'perennial-seat-0',
         'is_main_thread': False,
     }
 
@@ -786,10 +786,10 @@ def test_parse_unstarted_released_metrics() -> None:
 
     sample = '\n'.join(
         [
-            '# HELP horsies_finalize_unstarted_released_total Released unstarted attempts.',
-            '# TYPE horsies_finalize_unstarted_released_total counter',
-            'horsies_finalize_unstarted_released_total{from="claimed"} 3',
-            'horsies_finalize_unstarted_released_total{from="running"} 2',
+            '# HELP perennial_finalize_unstarted_released_total Released unstarted attempts.',
+            '# TYPE perennial_finalize_unstarted_released_total counter',
+            'perennial_finalize_unstarted_released_total{from="claimed"} 3',
+            'perennial_finalize_unstarted_released_total{from="running"} 2',
         ],
     )
     assert parse_unstarted_released(sample) == {'claimed': 3, 'running': 2}
@@ -1325,30 +1325,30 @@ def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeo
     # Valid single-host URLs for both profiles (including IPv6 and ?host= form).
     fast_resolved = resolve_effective_session_url(
         FAST_TIMING,
-        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
-        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session',
+        db_url='postgresql://perennial:perennial@toxiproxy:15432/perennial_faults',
+        session_db_url='postgresql://perennial:perennial@toxiproxy:15434/perennial_faults?application_name=fault_worker_session',
     )
     validate_session_url_for_profile(fast_resolved, FAST_TIMING)
     validate_session_url_for_profile(
-        'postgresql://horsies:horsies@[::1]:15434/horsies_faults?connect_timeout=1',
+        'postgresql://perennial:perennial@[::1]:15434/perennial_faults?connect_timeout=1',
         FAST_TIMING,
     )
     validate_session_url_for_profile(
-        'postgresql:///horsies_faults?host=toxiproxy&connect_timeout=1',
+        'postgresql:///perennial_faults?host=toxiproxy&connect_timeout=1',
         FAST_TIMING,
     )
 
     default_resolved = resolve_effective_session_url(
         DEFAULT_BOUNDS_TIMING,
-        db_url='postgresql://horsies:horsies@toxiproxy:15432/horsies_faults',
-        session_db_url='postgresql://horsies:horsies@toxiproxy:15434/horsies_faults',
+        db_url='postgresql://perennial:perennial@toxiproxy:15432/perennial_faults',
+        session_db_url='postgresql://perennial:perennial@toxiproxy:15434/perennial_faults',
     )
     validate_session_url_for_profile(default_resolved, DEFAULT_BOUNDS_TIMING)
 
     # Multi-host authority or query -> rejected.
     with pytest.raises(ValueError, match='2 hosts'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@h1:5432,h2:5432/db?connect_timeout=1',
+            'postgresql://perennial:perennial@h1:5432,h2:5432/db?connect_timeout=1',
             FAST_TIMING,
         )
     with pytest.raises(ValueError, match='2 hosts'):
@@ -1367,33 +1367,33 @@ def test_validate_session_url_for_profile_enforces_single_host_and_connect_timeo
     # Mismatched, missing, duplicate, or unexpected connect_timeout -> rejected.
     with pytest.raises(ValueError, match='expected connect_timeout=1'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=5',
+            'postgresql://perennial:perennial@toxiproxy:15434/db?connect_timeout=5',
             FAST_TIMING,
         )
     with pytest.raises(ValueError, match='omits connect_timeout'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@toxiproxy:15434/db',
+            'postgresql://perennial:perennial@toxiproxy:15434/db',
             FAST_TIMING,
         )
     with pytest.raises(ValueError, match='expected connect_timeout to be absent'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=10',
+            'postgresql://perennial:perennial@toxiproxy:15434/db?connect_timeout=10',
             DEFAULT_BOUNDS_TIMING,
         )
     with pytest.raises(ValueError, match='repeats the query parameter "connect_timeout"'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=1&connect_timeout=1',
+            'postgresql://perennial:perennial@toxiproxy:15434/db?connect_timeout=1&connect_timeout=1',
             FAST_TIMING,
         )
     with pytest.raises(ValueError, match='expected connect_timeout=1'):
         validate_session_url_for_profile(
-            'postgresql://horsies:horsies@toxiproxy:15434/db?connect_timeout=abc',
+            'postgresql://perennial:perennial@toxiproxy:15434/db?connect_timeout=abc',
             FAST_TIMING,
         )
 
 
 def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None:
-    import horsies
+    import perennial
 
     from faults.tier1.app import instance
     from faults.tier1.app.config import build_app_config
@@ -1403,8 +1403,8 @@ def test_fault_app_config_and_instance_pass_static_check_both_profiles() -> None
         assert 'fault-worker' in cfg.worker_profiles
         assert 'fault-reaper' in cfg.worker_profiles
 
-    check_report = horsies.check(instance.definitions)
-    assert isinstance(check_report, horsies.Ok), f'fault app definitions refused: {check_report}'
+    check_report = perennial.check(instance.definitions)
+    assert isinstance(check_report, perennial.Ok), f'fault app definitions refused: {check_report}'
 
 
 def test_decide_l09_verdict_all_outcomes() -> None:
@@ -1598,7 +1598,7 @@ def test_a_retryable_fault_task_retries_on_each_process_loss_code() -> None:
     from faults.tier1.app import instance
 
     retry = instance.fault_l17_locked._retry
-    assert set(horsies.PROCESS_LOSS_CODES) <= set(retry._on)
+    assert set(perennial.PROCESS_LOSS_CODES) <= set(retry._on)
 
     # The Rust and the TypeScript fault apps name the same list.
     root = Path(__file__).resolve().parents[1] / 'clients'
@@ -1611,13 +1611,13 @@ def test_a_timed_out_attempt_is_not_a_worker_failure() -> None:
 
     from faults.tier1.harness.public_api import _attempt_outcome
 
-    def ended_by_horsies(code: horsies.BuiltInCode) -> object:
-        end = object.__new__(horsies.AttemptEndedByHorsies)
+    def ended_by_engine(code: perennial.BuiltInCode) -> object:
+        end = object.__new__(perennial.AttemptEndedByEngine)
         object.__setattr__(end, 'code', code)
         return SimpleNamespace(end=end)
 
-    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.TASK_TIMEOUT)) == 'TIMED_OUT'
-    assert _attempt_outcome(ended_by_horsies(horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER)) == 'WORKER_FAILURE'
+    assert _attempt_outcome(ended_by_engine(perennial.BuiltInCode.TASK_TIMEOUT)) == 'TIMED_OUT'
+    assert _attempt_outcome(ended_by_engine(perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER)) == 'WORKER_FAILURE'
 
 
 def test_decide_l38_verdict_all_outcomes() -> None:
@@ -2167,18 +2167,18 @@ def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
     )
 
     sample = (
-        '# HELP horsies_worker_claim_passes_total Passes of the claim loop, by result.\n'
-        '# TYPE horsies_worker_claim_passes_total counter\n'
-        'horsies_worker_claim_passes_total{result="claimed"} 3\n'
-        'horsies_worker_claim_passes_total{result="empty"} 12\n'
-        'horsies_worker_claim_passes_total{result="failed"} 1\n'
-        'horsies_recovery_pass_failures_total{step="workflow_recovery"} 27\n'
-        'horsies_recovery_pass_failures_total{step="owner_gone"} 4\n'
+        '# HELP perennial_worker_claim_passes_total Passes of the claim loop, by result.\n'
+        '# TYPE perennial_worker_claim_passes_total counter\n'
+        'perennial_worker_claim_passes_total{result="claimed"} 3\n'
+        'perennial_worker_claim_passes_total{result="empty"} 12\n'
+        'perennial_worker_claim_passes_total{result="failed"} 1\n'
+        'perennial_recovery_pass_failures_total{step="workflow_recovery"} 27\n'
+        'perennial_recovery_pass_failures_total{step="owner_gone"} 4\n'
     )
     assert parse_claim_passes(sample) == {'claimed': 3, 'empty': 12, 'failed': 1}
     assert parse_recovery_pass_failures(sample, step='workflow_recovery') == 27
     assert parse_recovery_pass_failures(sample, step='pending_expiry') == 0
-    assert parse_prometheus_counter_sum(sample, 'horsies_worker_claim_passes_total') == 16.0
+    assert parse_prometheus_counter_sum(sample, 'perennial_worker_claim_passes_total') == 16.0
 
     recovery_rs = (
         REPO_ROOT / 'core' / 'src' / 'core' / 'config' / 'recovery.rs'
@@ -2824,10 +2824,10 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
         'wait_for_worker_hostname_in_states',
         'fetch_history_rows',
         'fetch_task_ids_by_name',
-        'horsies_idempotency_keys',
+        'perennial_idempotency_keys',
         'idempotency_key_digest',
-        'horsies_schedule_slot_task_id',
-        'horsies_schedule_state',
+        'perennial_schedule_slot_task_id',
+        'perennial_schedule_state',
     )
     targets = [
         *sorted(TESTS_DIR.glob('*.py')),
@@ -2837,30 +2837,30 @@ def test_black_box_static_guard_forbids_log_strings_and_custom_decoders() -> Non
     for path in targets:
         text = path.read_text(encoding='utf-8')
         for token in forbidden_everywhere:
-            if token == 'horsies_schedule_state' and path.name == 'invariants.py':
+            if token == 'perennial_schedule_state' and path.name == 'invariants.py':
                 # Shared invariant checks read schedule fire state directly; no writes.
                 assert not re.search(
-                    r'\b(?:UPDATE|INTO|DELETE\s+FROM)\s+(?:horsies\.)?horsies_schedule_state\b',
+                    r'\b(?:UPDATE|INTO|DELETE\s+FROM)\s+(?:perennial\.)?perennial_schedule_state\b',
                     text,
                     re.IGNORECASE,
                 ), f'{path.name} must not write {token!r}'
                 continue
-            if token == 'horsies_schedule_state' and path.name == 'db.py':
+            if token == 'perennial_schedule_state' and path.name == 'db.py':
                 # Allowed only inside the TRUNCATE list; never a row query.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
                 assert token not in non_truncate, f'{path.name} must not query {token!r}'
                 assert not re.search(
-                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+horsies_schedule_state\b',
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+perennial_schedule_state\b',
                     text,
                     re.IGNORECASE,
                 ), f'{path.name} must never query rows of {token!r}'
                 continue
-            if token == 'horsies_idempotency_keys' and path.name == 'db.py':
+            if token == 'perennial_idempotency_keys' and path.name == 'db.py':
                 # Allowed only in the TRUNCATE list; zero row reads/writes.
                 non_truncate = text.split('def fetch_live_finalizing_at_set', 1)[-1]
                 assert token not in non_truncate, f'{path.name} must not query {token!r}'
                 assert not re.search(
-                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:horsies\.)?horsies_idempotency_keys\b',
+                    r'\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:perennial\.)?perennial_idempotency_keys\b',
                     text,
                     re.IGNORECASE,
                 ), f'{path.name} must never query rows of {token!r}'
@@ -4252,10 +4252,10 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
     from faults.tier1.harness.metrics import FLEET_QUERY_NAMES, parse_fleet_metrics
 
     healthy_lines = [
-        '# HELP horsies_exporter_collect_failed 1 when the last read failed.',
-        '# TYPE horsies_exporter_collect_failed gauge',
-        *[f'horsies_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
-        'horsies_schema_version 1016',
+        '# HELP perennial_exporter_collect_failed 1 when the last read failed.',
+        '# TYPE perennial_exporter_collect_failed gauge',
+        *[f'perennial_exporter_collect_failed{{query="{q}"}} 0' for q in FLEET_QUERY_NAMES],
+        'perennial_schema_version 1016',
     ]
     healthy = parse_fleet_metrics('\n'.join(healthy_lines))
     assert healthy.healthy_queries_count == len(FLEET_QUERY_NAMES)
@@ -4265,8 +4265,8 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
     assert healthy.schema_version_value == 1016
 
     failed_lines = [
-        *[f'horsies_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
-        *[f'horsies_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_exporter_collect_failed{{query="{q}"}} 1' for q in FLEET_QUERY_NAMES],
+        *[f'perennial_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
     ]
     failed = parse_fleet_metrics('\n'.join(failed_lines))
     assert failed.failed_queries_count == len(FLEET_QUERY_NAMES)
@@ -4583,20 +4583,20 @@ def test_parse_held_ends_gauge() -> None:
     assert parse_held_ends('') == 0
     assert (
         parse_held_ends(
-            '# HELP horsies_end_path_held_ends Attempt ends held\n'
-            '# TYPE horsies_end_path_held_ends gauge\n'
-            'horsies_end_path_held_ends 0\n',
+            '# HELP perennial_end_path_held_ends Attempt ends held\n'
+            '# TYPE perennial_end_path_held_ends gauge\n'
+            'perennial_end_path_held_ends 0\n',
         )
         == 0
     )
     assert (
         parse_held_ends(
-            'horsies_end_path_held_ends 1\n'
-            'horsies_worker_claim_passes_total{result="claimed"} 5\n',
+            'perennial_end_path_held_ends 1\n'
+            'perennial_worker_claim_passes_total{result="claimed"} 5\n',
         )
         == 1
     )
-    assert parse_held_ends('horsies_end_path_held_ends 64.0 1700000000000\n') == 64
+    assert parse_held_ends('perennial_end_path_held_ends 64.0 1700000000000\n') == 64
 
 
 def test_classify_and_probe_postgres_liveness(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4721,16 +4721,16 @@ def test_classify_and_probe_postgres_liveness(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_read_task_detail_raises_closed_monitoring_read_error() -> None:
-    import horsies
+    import perennial
     from faults.tier1.harness import public_api
 
-    subject = horsies.ReasonSubject(call=horsies.CallName.SERVE, target=None)
+    subject = perennial.ReasonSubject(call=perennial.CallName.SERVE, target=None)
 
     class _DbFailApp:
         async def state(self, _ref: object) -> Any:
-            return horsies.NotRead(
-                reason=horsies.TransientError(
-                    code=horsies.TransientCode.DATABASE_UNREACHABLE,
+            return perennial.NotRead(
+                reason=perennial.TransientError(
+                    code=perennial.TransientCode.DATABASE_UNREACHABLE,
                     subject=subject,
                     detail='db unreachable',
                 ),
@@ -4738,9 +4738,9 @@ def test_read_task_detail_raises_closed_monitoring_read_error() -> None:
 
     class _ContractFailApp:
         async def state(self, _ref: object) -> Any:
-            return horsies.NotRead(
-                reason=horsies.DeployError(
-                    code=horsies.DeployCode.DATABASE_DATA_CORRUPTED,
+            return perennial.NotRead(
+                reason=perennial.DeployError(
+                    code=perennial.DeployCode.DATABASE_DATA_CORRUPTED,
                     subject=subject,
                     detail='corrupt history row',
                 ),
@@ -5140,9 +5140,9 @@ def test_attempt_recorded_by_kind_helper() -> None:
 
     # parse_task_run_duration_count: sums matching task label only.
     metrics_text = (
-        'horsies_task_run_duration_seconds_count{task="fault_l21_regain_finalize",queue="default",'
+        'perennial_task_run_duration_seconds_count{task="fault_l21_regain_finalize",queue="default",'
         'execution="ISOLATED",outcome="COMPLETED"} 2\n'
-        'horsies_task_run_duration_seconds_count{task="other_task",queue="default",'
+        'perennial_task_run_duration_seconds_count{task="other_task",queue="default",'
         'execution="ISOLATED",outcome="COMPLETED"} 5\n'
     )
     assert parse_task_run_duration_count(metrics_text, task_name='fault_l21_regain_finalize') == 2
@@ -5203,7 +5203,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
 
     owner_gone_rs = (core_src / 'worker' / 'recovery' / 'owner_gone.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_REAP_WORKERS_PER_READ: i64 = 16;' in owner_gone_rs
-    assert 'SET dead_at = greatest(horsies.horsies_now(), alive_at)' in owner_gone_rs
+    assert 'SET dead_at = greatest(perennial.perennial_now(), alive_at)' in owner_gone_rs
     recovery_rs = (core_src / 'worker' / 'recovery.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs
 
@@ -5485,7 +5485,7 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
     import asyncio
     from types import SimpleNamespace
 
-    import horsies
+    import perennial
 
     from faults.tier1.harness import public_api as pub_mod
 
@@ -5501,16 +5501,16 @@ def test_count_live_tasks_passes_task_status_enums() -> None:
         ) -> Any:
             seen.append((filt, page_size, after))
             if len(seen) == 1:
-                return horsies.Found(SimpleNamespace(items=(object(), object()), next_page='cursor'))
-            return horsies.Found(SimpleNamespace(items=(object(),), next_page=None))
+                return perennial.Found(SimpleNamespace(items=(object(), object()), next_page='cursor'))
+            return perennial.Found(SimpleNamespace(items=(object(),), next_page=None))
 
     class _App:
         ops = _Ops()
 
     total = asyncio.run(pub_mod.count_live_tasks(_App()))  # type: ignore[arg-type]
     assert total == 3
-    assert isinstance(seen[0][0], horsies.RunFilter)
-    assert seen[0][0]._wire_filter == horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING}))._wire_filter  # type: ignore[attr-defined]  # SAFETY: the test compares the wire form, which the filter shows in no public member
+    assert isinstance(seen[0][0], perennial.RunFilter)
+    assert seen[0][0]._wire_filter == perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING}))._wire_filter  # type: ignore[attr-defined]  # SAFETY: the test compares the wire form, which the filter shows in no public member
     assert seen[0][1] == pub_mod.TASK_LIST_PAGE_LIMIT
     assert seen[0][2] is None
     assert seen[1][2] == 'cursor'
@@ -6030,7 +6030,7 @@ async def test_l6_wait_children_replaced_returns_on_timeout_and_tracks_final_scr
         def get_metrics_text(self) -> str:
             self.calls += 1
             if self.calls == 1:
-                return 'horsies_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 0\n'
+                return 'perennial_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 0\n'
             raise TimeoutError('metrics scrape timeout')
 
     fake_env = SimpleNamespace(docker=_FakeDocker())
@@ -6055,10 +6055,10 @@ def test_parse_children_replaced_and_catalog_pin() -> None:
     from faults.tier1.harness.metrics import parse_children_replaced
 
     sample = (
-        '# TYPE horsies_worker_children_replaced_total counter\n'
-        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 1\n'
-        'horsies_worker_children_replaced_total{execution="ISOLATED",reason="channel_lost"} 2\n'
-        'horsies_worker_children_replaced_total{execution="SHARED_ASYNC",reason="child_died"} 4\n'
+        '# TYPE perennial_worker_children_replaced_total counter\n'
+        'perennial_worker_children_replaced_total{execution="ISOLATED",reason="child_died"} 1\n'
+        'perennial_worker_children_replaced_total{execution="ISOLATED",reason="channel_lost"} 2\n'
+        'perennial_worker_children_replaced_total{execution="SHARED_ASYNC",reason="child_died"} 4\n'
     )
     assert parse_children_replaced('', execution='ISOLATED') == 0
     assert parse_children_replaced(sample, execution='ISOLATED') == 3
@@ -6067,7 +6067,7 @@ def test_parse_children_replaced_and_catalog_pin() -> None:
 
     catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
     assert catalog_path.is_file()
-    assert 'horsies_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
+    assert 'perennial_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
 
 
 def _sample_l6_base() -> tuple[Any, Any]:
@@ -6373,7 +6373,7 @@ def test_l6_manifest_entries_and_compose_cap_configured() -> None:
 
 
 def test_l6_extract_error_code_str_reads_task_error_code() -> None:
-    from horsies import BuiltInCode
+    from perennial import BuiltInCode
 
     from faults.tier1.harness.compat_api import TaskError
     from faults.tier1.tests.test_l06_child_oom import _extract_error_code_str
@@ -6393,11 +6393,11 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
 
     assert parse_finalize_span_ended_total('') == 0
     sample = (
-        '# TYPE horsies_end_path_span_ended_total counter\n'
-        'horsies_end_path_span_ended_total 3\n'
-        'horsies_end_path_held_ends 1\n'
-        'horsies_recovery_rows_total{action="running_failed"} 2\n'
-        'horsies_recovery_rows_total{action="running_retried"} 5\n'
+        '# TYPE perennial_end_path_span_ended_total counter\n'
+        'perennial_end_path_span_ended_total 3\n'
+        'perennial_end_path_held_ends 1\n'
+        'perennial_recovery_rows_total{action="running_failed"} 2\n'
+        'perennial_recovery_rows_total{action="running_retried"} 5\n'
     )
     assert parse_finalize_span_ended_total(sample) == 3
     assert parse_recovery_tasks(sample, action='running_failed') == 2
@@ -6407,8 +6407,8 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
     assert catalog_path.is_file()
     catalog_text = catalog_path.read_text(encoding='utf-8')
-    assert 'horsies_end_path_span_ended_total' in catalog_text
-    assert 'horsies_recovery_rows_total' in catalog_text
+    assert 'perennial_end_path_span_ended_total' in catalog_text
+    assert 'perennial_recovery_rows_total' in catalog_text
 
 
 def _sample_l1_lock_ok() -> Any:
@@ -6426,7 +6426,7 @@ def _sample_l1_lock_ok() -> Any:
         lock_still_held_before_unlock=True,
         end_write_blocked_on_lock_seen=True,
         end_write_blocked_after_lock_start=True,
-        end_write_blocked_statement='horsies_complete_tasks_fused',
+        end_write_blocked_statement='perennial_complete_tasks_fused',
         mode_proven=True,
         marker_id_matches_sent=True,
         returning_marker_matches_sent=True,
@@ -6674,7 +6674,7 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
         query_start_epoch=1000.0,
         xact_start_epoch=1000.0,
         pg_clock_epoch=1001.0,
-        query='SELECT * FROM horsies_claim($1, $2)',
+        query='SELECT * FROM perennial_claim($1, $2)',
     )
     marker_waiter = TableLockWaiter(
         pid=11,
@@ -6683,7 +6683,7 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
         query_start_epoch=1002.0,
         xact_start_epoch=1002.0,
         pg_clock_epoch=1003.0,
-        query='SELECT outcome FROM horsies_mark_finalizing($1, $2, $3)',
+        query='SELECT outcome FROM perennial_mark_finalizing($1, $2, $3)',
     )
     end_waiter = TableLockWaiter(
         pid=12,
@@ -6692,12 +6692,12 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
         query_start_epoch=1012.5,
         xact_start_epoch=1012.5,
         pg_clock_epoch=1013.0,
-        query='SELECT * FROM horsies_complete_tasks_fused($1, $2, $3, $4, TRUE, $5, $6)',
+        query='SELECT * FROM perennial_complete_tasks_fused($1, $2, $3, $4, TRUE, $5, $6)',
     )
     assert _classify_l1_lock_waiters([claim_waiter]) == (None, None, False)
     assert _classify_l1_lock_waiters([claim_waiter, marker_waiter]) == (None, None, True)
     assert _classify_l1_lock_waiters([claim_waiter, marker_waiter, end_waiter]) == (
-        'horsies_complete_tasks_fused',
+        'perennial_complete_tasks_fused',
         1012.5,
         True,
     )
@@ -6706,8 +6706,8 @@ def test_l1_lock_bounds_poll_hold_and_sql_statement_pins() -> None:
 
     # Pin the current L1-lock target tables against the baseline schema.
     schema_sql = (REPO_ROOT / 'core' / 'baseline' / '0001_schema.sql').read_text(encoding='utf-8')
-    assert 'CREATE TABLE horsies_attempt_queue (' in schema_sql
-    assert 'CREATE TABLE horsies_task_run_ends (' in schema_sql
+    assert 'CREATE TABLE perennial_attempt_queue (' in schema_sql
+    assert 'CREATE TABLE perennial_task_run_ends (' in schema_sql
 
 
 def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
@@ -7005,7 +7005,7 @@ def test_parse_proc_stat_sample_and_poll_preserves_first_gone(monkeypatch: pytes
     zsig = parse_proc_stat_sample(0, _stat_line('python', 'Z', 9))
     assert zsig == ProcStatSample(state=ChildProcState.GONE, raw_code='Z', exit_code=None, term_signal=9)
 
-    assert parse_proc_stat_sample(0, _stat_line('horsies', 'T', 0)) == ProcStatSample(
+    assert parse_proc_stat_sample(0, _stat_line('perennial', 'T', 0)) == ProcStatSample(
         state=ChildProcState.STOPPED_OR_ZOMBIE, raw_code='T',
     )
     assert parse_proc_stat_sample(0, _stat_line('python', 'S', 0)) == ProcStatSample(
@@ -7428,7 +7428,7 @@ def test_record_client_with_invariants_skips_the_python_database(
 
 
 def test_l1_lock_extract_error_code_str_reads_task_error_code() -> None:
-    from horsies import BuiltInCode
+    from perennial import BuiltInCode
 
     from faults.tier1.harness.compat_api import TaskError
     from faults.tier1.tests.test_l01_db_outage_at_finalize import _extract_error_code_str
@@ -8832,7 +8832,7 @@ class _WaitThatIsOpenThenCompleted:
     """An app whose first wait ends just before the run does: it answers open, and the second wait has the value."""
 
     def __init__(self, open_answer: object) -> None:
-        self._answers: list[object] = [open_answer, horsies.Completed('the value')]
+        self._answers: list[object] = [open_answer, perennial.Completed('the value')]
 
     async def wait(self, _ref: object, *, max_wait: object) -> object:
         return self._answers.pop(0)
@@ -8848,9 +8848,9 @@ def test_a_workflow_wait_that_ends_just_before_the_run_gives_the_value_of_the_ru
         return detail
 
     monkeypatch.setattr(public_api, 'read_workflow_detail', _ended)
-    app = _WaitThatIsOpenThenCompleted(horsies.StillOpen(horsies.WorkflowRunStateCode.ACTIVE))
+    app = _WaitThatIsOpenThenCompleted(perennial.StillOpen(perennial.WorkflowRunStateCode.ACTIVE))
     read, given = asyncio.run(public_api.wait_workflow_handle_detail(app, object(), timeout_s=5.0))  # type: ignore[arg-type]
-    assert read == horsies.Completed('the value')
+    assert read == perennial.Completed('the value')
     assert given is detail
 
 
@@ -8866,7 +8866,7 @@ def test_a_task_wait_that_ends_just_before_the_run_gives_the_value_of_the_run(mo
 
     monkeypatch.setattr(public_api, 'read_task_detail', _ended)
     monkeypatch.setattr(public_api, 'require_task_detail', _ended)
-    app = _WaitThatIsOpenThenCompleted(horsies.StillOpen(horsies.TaskRunStateCode.RUNNING))
+    app = _WaitThatIsOpenThenCompleted(perennial.StillOpen(perennial.TaskRunStateCode.RUNNING))
     read, given = asyncio.run(public_api.wait_task_handle_detail(app, object(), timeout_s=5.0))  # type: ignore[arg-type]
-    assert read == horsies.Completed('the value')
+    assert read == perennial.Completed('the value')
     assert given is detail

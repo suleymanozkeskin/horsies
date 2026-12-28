@@ -208,7 +208,7 @@ pub(super) async fn hook_task_runs(
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query(
-            "SELECT origin, step_seq, hook_index, deadline_scope, input FROM horsies.horsies_task_runs \
+            "SELECT origin, step_seq, hook_index, deadline_scope, input FROM perennial.perennial_task_runs \
              WHERE workflow_run_id = $1 AND origin IN (5, 6) ORDER BY step_seq, hook_index",
             &[&owner],
         )
@@ -228,7 +228,7 @@ pub(super) async fn hook_workflow_runs(
     client
         .query(
             "SELECT r.depth, r.root_workflow_run_id, r.hook_of_step_seq, r.hook_index \
-             FROM horsies.horsies_workflow_runs r JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = r.id \
+             FROM perennial.perennial_workflow_runs r JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = r.id \
              WHERE r.hook_of_workflow_run_id = $1 AND r.origin = 6 ORDER BY r.hook_index",
             &[&owner],
         )
@@ -251,25 +251,25 @@ pub(super) async fn hook_runs_with_the_trace_of_their_owner(
     let row = client
         .query_one(
             "SELECT \
-                 (SELECT count(*) FROM horsies.horsies_task_runs t \
+                 (SELECT count(*) FROM perennial.perennial_task_runs t \
                   WHERE t.workflow_run_id = r.id AND t.origin IN (5, 6)), \
-                 (SELECT count(*) FROM horsies.horsies_task_runs t \
+                 (SELECT count(*) FROM perennial.perennial_task_runs t \
                   WHERE t.workflow_run_id = r.id AND t.origin IN (5, 6) \
                     AND t.trace_id = r.run_trace_id \
-                    AND t.trace_carrier = horsies.horsies_span_carrier(r.run_trace_id, \
+                    AND t.trace_carrier = perennial.perennial_span_carrier(r.run_trace_id, \
                         CASE WHEN t.step_seq IS NOT NULL \
-                             THEN horsies.horsies_step_span_id(r.id, t.step_seq) \
+                             THEN perennial.perennial_step_span_id(r.id, t.step_seq) \
                              ELSE r.run_span_id END)), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_runs c \
+                 (SELECT count(*) FROM perennial.perennial_workflow_runs c \
                   WHERE c.hook_of_workflow_run_id = r.id AND c.origin = 6), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_runs c \
+                 (SELECT count(*) FROM perennial.perennial_workflow_runs c \
                   WHERE c.hook_of_workflow_run_id = r.id AND c.origin = 6 \
                     AND c.trace_id = r.run_trace_id AND c.run_trace_id = r.run_trace_id \
-                    AND c.trace_carrier = horsies.horsies_span_carrier(r.run_trace_id, \
+                    AND c.trace_carrier = perennial.perennial_span_carrier(r.run_trace_id, \
                         CASE WHEN c.hook_of_step_seq IS NOT NULL \
-                             THEN horsies.horsies_step_span_id(r.id, c.hook_of_step_seq) \
+                             THEN perennial.perennial_step_span_id(r.id, c.hook_of_step_seq) \
                              ELSE r.run_span_id END)) \
-             FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+             FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
             &[&owner],
         )
         .await
@@ -286,7 +286,7 @@ pub(super) async fn not_started_events(
     client
         .query(
             "SELECT step_seq, code, (get_byte(data, 0) * 256 + get_byte(data, 1))::smallint \
-             FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 10 ORDER BY seq",
+             FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 10 ORDER BY seq",
             &[&owner],
         )
         .await
@@ -665,7 +665,7 @@ async fn a_full_refuse_limit_starts_no_hook_run_and_writes_the_event_while_a_ful
     let client = crate::test_support::connect(h.db.url()).await;
     let states: Vec<i16> = client
         .query(
-            "SELECT q.state FROM horsies.horsies_attempt_queue q JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+            "SELECT q.state FROM perennial.perennial_attempt_queue q JOIN perennial.perennial_task_runs t ON t.id = q.task_run_id \
              WHERE t.workflow_run_id = $1 AND t.origin = 6 ORDER BY t.hook_index",
             &[&run],
         )
@@ -694,7 +694,7 @@ async fn redeploy_the_hook_task_as_a_database_step_task(h: &GraphTestHarness) {
     let client = crate::test_support::connect(h.db.url()).await;
     let kind: i16 = client
         .query_one(
-            "SELECT kind FROM horsies.horsies_task_names WHERE name = 't.hook'",
+            "SELECT kind FROM perennial.perennial_task_names WHERE name = 't.hook'",
             &[],
         )
         .await
@@ -791,7 +791,7 @@ async fn a_hook_of_a_graph_step_that_starts_nothing_with_no_events_leaf_answers_
     h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
         .await;
     let begun = h.begin_next_wake_up_of("wf.plain").await;
-    drop_leaf(h.db.client(), run, "horsies_workflow_run_events").await;
+    drop_leaf(h.db.client(), run, "perennial_workflow_run_events").await;
 
     let outcome = Box::pin(execute_graph_wake_up(
         &h.pool,
@@ -830,7 +830,7 @@ async fn a_hook_of_a_durable_step_that_starts_nothing_with_no_events_leaf_answer
     h.finish_running_attempt(&running, TaskHandlerOutcome::Completed(b"5".to_vec()), None)
         .await;
     let begun = h.begin_next_wake_up_of("dur.main").await;
-    drop_leaf(h.db.client(), run, "horsies_workflow_run_events").await;
+    drop_leaf(h.db.client(), run, "perennial_workflow_run_events").await;
 
     let options = DurableRunOptions::for_test_url(h.db.url());
     let outcome = Box::pin(run_durable_wake_up(
@@ -911,7 +911,7 @@ async fn set_covering_range(h: &GraphTestHarness, id: Uuid, state: i16) {
     let client = crate::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET state = $3::smallint, closed_at = now(), \
+            "UPDATE perennial.perennial_partition_ranges SET state = $3::smallint, closed_at = now(), \
                     dropped_at = CASE WHEN $3::smallint = 4 THEN now() END \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &id, &state],
@@ -1098,7 +1098,7 @@ async fn an_absent_id_in_a_dropped_range_answers_dropped_by_retention_on_the_sig
 /// The database time.
 async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chrono::Utc> {
     client
-        .query_one("SELECT horsies.horsies_now()", &[])
+        .query_one("SELECT perennial.perennial_now()", &[])
         .await
         .expect("the database time")
         .get(0)
@@ -1118,7 +1118,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_
     let client = crate::test_support::connect(h.db.url()).await;
     let closed = client
         .execute(
-            "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = now() \
+            "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.task_class_id, &now_id],
         )
@@ -1159,7 +1159,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_
     );
     let entry_due_at: chrono::DateTime<chrono::Utc> = client
         .query_one(
-            "SELECT due_at FROM horsies.horsies_wake_up_queue \
+            "SELECT due_at FROM perennial.perennial_wake_up_queue \
              WHERE workflow_run_id = $1 AND state = 1",
             &[&run],
         )
@@ -1174,12 +1174,12 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_
 /// Asserts that the record of `run` has no step, and that the run sent no task.
 async fn assert_no_step_and_no_sent_task(client: &tokio_postgres::Client, run: Uuid) {
     for table_and_column in [
-        "horsies_workflow_run_steps WHERE workflow_run_id",
-        "horsies_task_runs WHERE sent_by_workflow_run_id",
+        "perennial_workflow_run_steps WHERE workflow_run_id",
+        "perennial_task_runs WHERE sent_by_workflow_run_id",
     ] {
         let rows: i64 = client
             .query_one(
-                &format!("SELECT count(*) FROM horsies.{table_and_column} = $1"),
+                &format!("SELECT count(*) FROM perennial.{table_and_column} = $1"),
                 &[&run],
             )
             .await
@@ -1345,7 +1345,7 @@ fn child_start_body() -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFutu
     }
 }
 
-/// One `horsies_hook_targets` row: (id, key (kind, task name id, version id,
+/// One `perennial_hook_targets` row: (id, key (kind, task name id, version id,
 /// deadline kind, deadline in µs)).
 pub(super) type TargetRow = (
     i32,
@@ -1358,7 +1358,7 @@ pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
         .query(
             "SELECT hook_target_id, kind, task_name_id, workflow_version_id, deadline_kind, \
                     (EXTRACT(EPOCH FROM deadline_length) * 1000000)::int8 \
-             FROM horsies.horsies_hook_targets ORDER BY hook_target_id",
+             FROM perennial.perennial_hook_targets ORDER BY hook_target_id",
             &[],
         )
         .await
@@ -1376,7 +1376,10 @@ pub(super) async fn hook_target_rows(h: &GraphTestHarness) -> Vec<TargetRow> {
 async fn hook_target_sequence_value(h: &GraphTestHarness) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
-        .query_one("SELECT last_value FROM horsies.horsies_hook_target_id", &[])
+        .query_one(
+            "SELECT last_value FROM perennial.perennial_hook_target_id",
+            &[],
+        )
         .await
         .expect("sequence")
         .get(0)
@@ -1387,7 +1390,7 @@ pub(super) async fn run_state_and_reason(h: &GraphTestHarness, run: Uuid) -> (i1
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT state, quarantine_reason FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state, quarantine_reason FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -1400,7 +1403,7 @@ pub(super) async fn step_count(h: &GraphTestHarness, run: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -1413,7 +1416,7 @@ async fn run_deadline_seconds(h: &GraphTestHarness, run: Uuid) -> Option<f64> {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM horsies.horsies_workflow_runs \
+            "SELECT EXTRACT(EPOCH FROM deadline - due_at)::float8 FROM perennial.perennial_workflow_runs \
              WHERE id = $1",
             &[&run],
         )
@@ -1640,12 +1643,12 @@ async fn a_root_start_with_no_deadline_takes_the_version_run_deadline_and_a_name
     h.teardown().await;
 }
 
-/// The run that `column` of `horsies_workflow_runs` names as `owner`.
+/// The run that `column` of `perennial_workflow_runs` names as `owner`.
 async fn run_named_by(h: &GraphTestHarness, column: &str, owner: Uuid) -> Uuid {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            &format!("SELECT id FROM horsies.horsies_workflow_runs WHERE {column} = $1"),
+            &format!("SELECT id FROM perennial.perennial_workflow_runs WHERE {column} = $1"),
             &[&owner],
         )
         .await

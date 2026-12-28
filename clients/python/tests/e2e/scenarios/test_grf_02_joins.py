@@ -7,9 +7,9 @@ from typing import Final, cast
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -42,18 +42,18 @@ EXPECTED_BOOM: Final = {f'{QUORUM}:p1', f'{QUORUM}:p2', f'{ANY}:a1', f'{ANY}:a2'
 
 
 def is_skipped(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
-    return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.NodeSkipped)
+    return isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.NodeSkipped)
 
 
 def is_end_join_not_met(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
-    return isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet)
+    return isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.EndJoinNotMet)
 
 
 def assert_end_join_names(outcome: object, expected: tuple[str, ...]) -> None:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     # guarantee: G1
     assert is_end_join_not_met(outcome), outcome
     # guarantee: G2
-    assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.EndJoinNotMet), outcome
+    assert isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.EndJoinNotMet), outcome
     # guarantee: G11
     assert outcome.reason.not_completed == expected, outcome.reason
     # guarantee: C11
@@ -62,36 +62,36 @@ def assert_end_join_names(outcome: object, expected: tuple[str, ...]) -> None:  
 
 def is_unhandled_exception(outcome: object) -> bool:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     return (
-        isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.BuiltInFailure)
-        and outcome.reason.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION
+        isinstance(outcome, perennial.NotCompleted) and isinstance(outcome.reason, perennial.BuiltInFailure)
+        and outcome.reason.code is perennial.BuiltInCode.UNHANDLED_EXCEPTION
     )
 
 
 async def node(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
-) -> horsies.StepState[object, object, object]:
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
+) -> perennial.StepState[object, object, object]:
     # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     found = cast(
-        'horsies.sets.GraphStepReadOutcome[horsies.StepState[object, object, object]] | horsies.sets.DurableStepReadOutcome[horsies.StepState[object, object, object]]',
+        'perennial.sets.GraphStepReadOutcome[perennial.StepState[object, object, object]] | perennial.sets.DurableStepReadOutcome[perennial.StepState[object, object, object]]',
         await app.step(run, node_id, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
     # guarantee: C13
-    assert isinstance(found, horsies.Found), f'node {node_id}: {found}'
+    assert isinstance(found, perennial.Found), f'node {node_id}: {found}'
     return found.value
 
 
-async def start_graph(app: horsies.AsyncHorsies, graph: horsies.Graph[GraphIn, object], label: str) -> horsies.AnyGraphRunRef:
+async def start_graph(app: perennial.AsyncPerennial, graph: perennial.Graph[GraphIn, object], label: str) -> perennial.AnyGraphRunRef:
     started = await when_range_open(lambda: app.start(graph, GraphIn(label=label)))
     # guarantee: G13p
-    assert isinstance(started, horsies.Started), started
+    assert isinstance(started, perennial.Started), started
     return started.run
 
 
 async def check_node_skipped(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, node_id: str, definition: inv.AnyDefinition
 ) -> None:
     read = await node(app, run, node_id, definition)
-    assert is_skipped(read.outcome) and isinstance(read.facts, horsies.StepSkipped), (node_id, read)
+    assert is_skipped(read.outcome) and isinstance(read.facts, perennial.StepSkipped), (node_id, read)
 
 
 @pytest.mark.e2e
@@ -111,13 +111,13 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         late_end = await wait_for_end(app, late_run, bound=STEP_BOUND)
         assert_end_join_names(late_end, ('late',))
         blocker = await node(app, late_run, 'blocker', prog.blocker_node)
-        assert blocker.outcome == horsies.Completed(NodeOut(node='blocker')), blocker
+        assert blocker.outcome == perennial.Completed(NodeOut(node='blocker')), blocker
         late = await node(app, late_run, 'late', prog.late_node)
-        assert isinstance(late.outcome, horsies.NotCompleted), late
-        assert isinstance(late.outcome.reason, horsies.DeadlinePassed), late.outcome
-        assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
-        assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
-        assert isinstance(late.facts.run, horsies.StepHasRun), late.facts
+        assert isinstance(late.outcome, perennial.NotCompleted), late
+        assert isinstance(late.outcome.reason, perennial.DeadlinePassed), late.outcome
+        assert late.outcome.reason.code is perennial.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
+        assert isinstance(late.facts, perennial.StepEnded) and late.facts.end is perennial.RunEndKind.DEADLINE_PASSED, late.facts
+        assert isinstance(late.facts.run, perennial.StepHasRun), late.facts
         one_seat.terminate()
 
         many = scenario.workers.start(locator, name='w-many')
@@ -129,7 +129,7 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
 
         async def after_skipped() -> bool | None:
             found = await app.step(quorum_run, 'after', prog.ok_node)
-            return True if isinstance(found, horsies.Found) and isinstance(found.value.facts, horsies.StepSkipped) else None
+            return True if isinstance(found, perennial.Found) and isinstance(found.value.facts, perennial.StepSkipped) else None
 
         await wait_until(after_skipped, bound=STEP_BOUND, what='the quorum node skipped before its third parent ended')
         assert any(s.key == f'{QUORUM}:p3' for s in ledger.body_starts(scenario.url, 'slow')), 'p3 is not at its gate'
@@ -142,7 +142,7 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
             assert is_unhandled_exception((await node(app, quorum_run, node_id, prog.boom_node)).outcome), node_id
         # The graph fails before its third parent ends, and lets it finish: p3 keeps its result.
         finished = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
-        assert finished == horsies.Completed(NodeOut(node='p3')), finished
+        assert finished == perennial.Completed(NodeOut(node='p3')), finished
 
         # Any-of whose members all fail: the node is skipped and the graph fails.
         any_run = await start_graph(app, prog.any_graph, ANY)
@@ -157,8 +157,8 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         end_quorum_run = await start_graph(app, prog.end_quorum_graph, END_QUORUM)
         end_any = await wait_for_end(app, end_any_run, bound=STEP_BOUND)
         end_quorum = await wait_for_end(app, end_quorum_run, bound=STEP_BOUND)
-        assert end_any == horsies.Completed(NodeOut(node='out')), end_any
-        assert end_quorum == horsies.Completed(NodeOut(node='out')), end_quorum
+        assert end_any == perennial.Completed(NodeOut(node='out')), end_any
+        assert end_quorum == perennial.Completed(NodeOut(node='out')), end_quorum
         assert is_unhandled_exception((await node(app, end_any_run, 'a', prog.boom_node)).outcome)
         assert is_unhandled_exception((await node(app, end_quorum_run, 'a', prog.boom_node)).outcome)
 
@@ -169,33 +169,33 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         assert (await node(app, retry_run, 'flaky', prog.flaky_node)).outcome == Late(node='flaky')
         await check_node_skipped(app, retry_run, 'after', prog.ok_node)
         flaky_state = await node(app, retry_run, 'flaky', prog.flaky_node)
-        assert isinstance(flaky_state.facts, horsies.StepEnded), flaky_state
+        assert isinstance(flaky_state.facts, perennial.StepEnded), flaky_state
         flaky_attempts = await inv.attempts(app, prog.flaky_node.ref(inv.task_run_id_of_step(flaky_state.facts)))
         assert len(flaky_attempts) == 1, flaky_attempts
 
         # A fan-in of fifty parents into one join step.
         fan_run = await start_graph(app, prog.fan_graph, FAN)
         fan_end = await wait_for_end(app, fan_run, bound=STEP_BOUND * 2)
-        assert fan_end == horsies.Completed(NodeOut(node='final')), f'{fan_end}: {await describe_run(app, fan_run)}'
+        assert fan_end == perennial.Completed(NodeOut(node='final')), f'{fan_end}: {await describe_run(app, fan_run)}'
         fan_steps = await inv.steps(app, fan_run)
-        assert sum(1 for s in fan_steps if s.kind is horsies.StepKind.JOIN) == 1, [s.kind for s in fan_steps if s.kind is not horsies.StepKind.TASK]
-        assert sum(1 for s in fan_steps if s.kind is horsies.StepKind.TASK) == FAN_WIDTH + 1
+        assert sum(1 for s in fan_steps if s.kind is perennial.StepKind.JOIN) == 1, [s.kind for s in fan_steps if s.kind is not perennial.StepKind.TASK]
+        assert sum(1 for s in fan_steps if s.kind is perennial.StepKind.TASK) == FAN_WIDTH + 1
 
         # outcome_everywhere for every run, and a fresh app.
         for run, end_kind, outcome in (
-            (late_run, horsies.RunEndKind.FAILED, late_end), (quorum_run, horsies.RunEndKind.FAILED, quorum_end),
-            (any_run, horsies.RunEndKind.FAILED, any_end), (retry_run, horsies.RunEndKind.FAILED, retry_end),
+            (late_run, perennial.RunEndKind.FAILED, late_end), (quorum_run, perennial.RunEndKind.FAILED, quorum_end),
+            (any_run, perennial.RunEndKind.FAILED, any_end), (retry_run, perennial.RunEndKind.FAILED, retry_end),
         ):
             await inv.check_end_reads(app, run, end_kind, is_end_join_not_met, subject=str(run.id))
         for run, outcome in ((end_any_run, end_any), (end_quorum_run, end_quorum), (fan_run, fan_end)):
-            await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, outcome)
+            await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, outcome)
         await check_fresh_app_reads(
             prog.definitions, scenario.url,
             [(end_any_run, end_any), (end_quorum_run, end_quorum), (fan_run, fan_end)],
         )
         async with open_app(prog.definitions, scenario.url) as fresh:
             for run in (late_run, quorum_run, any_run, retry_run):
-                await inv.check_end_reads(fresh, run, horsies.RunEndKind.FAILED, is_end_join_not_met, subject=str(run.id))
+                await inv.check_end_reads(fresh, run, perennial.RunEndKind.FAILED, is_end_join_not_met, subject=str(run.id))
 
         # effects_once and bodies_bounded.
         inv.check_effects_once(
@@ -222,18 +222,18 @@ async def test_grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_
         run = await start_graph(app, prog.late_graph, LATE)
         await wait_for_end(app, run, bound=STEP_BOUND)
         late = await node(app, run, 'late', prog.late_node)
-        assert isinstance(late.outcome, horsies.NotCompleted), late
-        assert isinstance(late.outcome.reason, horsies.DeadlinePassed), late.outcome
-        assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
-        assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
+        assert isinstance(late.outcome, perennial.NotCompleted), late
+        assert isinstance(late.outcome.reason, perennial.DeadlinePassed), late.outcome
+        assert late.outcome.reason.code is perennial.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
+        assert isinstance(late.facts, perennial.StepEnded) and late.facts.end is perennial.RunEndKind.DEADLINE_PASSED, late.facts
 
 
-async def _line_of_turns(app: horsies.AsyncHorsies) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
+async def _line_of_turns(app: perennial.AsyncPerennial) -> list[perennial.TaskRunId | perennial.WorkflowRunId]:
     """The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order."""
-    line: list[horsies.TaskRunId | horsies.WorkflowRunId] = []
-    for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
+    line: list[perennial.TaskRunId | perennial.WorkflowRunId] = []
+    for role in (perennial.LimitPlace.HOLDS_PLACE, perennial.LimitPlace.WAITS_FOR_PLACE):
         found = await app.limits.list_runs(siblings.TURNS_LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)
-        assert isinstance(found, horsies.Found), found
+        assert isinstance(found, perennial.Found), found
         line.extend(row.run_id for row in found.value.items)
     return line
 
@@ -250,7 +250,7 @@ async def test_grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_di
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.siblings, siblings.SiblingsIn(label='s1')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         # No sibling is ready while the body of `gate` runs; its end makes them ready together.
@@ -265,7 +265,7 @@ async def test_grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_di
         assert line == list(siblings.LIMITED), f'the line of the run limit: {line}'
         numbers = {step.number: step.node for step in await inv.steps(app, run)}
         recorded = list(dict.fromkeys(
-            numbers[event.step] for event in inv.events_of(await inv.history(app, run), horsies.StepRecordedEvent)
+            numbers[event.step] for event in inv.events_of(await inv.history(app, run), perennial.StepRecordedEvent)
         ))
         # guarantee: G1
         assert recorded == [name for name in siblings.DECLARED if not name.startswith('task_')], (
@@ -274,10 +274,10 @@ async def test_grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_di
 
         ledger.open_gate(scenario.url, siblings.TURNS_GATE)
         signaled = await app.signal(run, siblings.Go(note='go'))
-        assert isinstance(signaled, horsies.Signaled), signaled
+        assert isinstance(signaled, perennial.Signaled), signaled
         end = await wait_for_end(app, run, bound=STEP_BOUND)
-        assert end == horsies.Completed(siblings.Turn(node='flow_last')), end
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(siblings.Turn(node='flow_last')), end
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'turn': set(siblings.LIMITED)})
         inv.check_body_starts(
             scenario.url, {('gate', 's1'): 1, **{('turn', name): 1 for name in siblings.LIMITED}}

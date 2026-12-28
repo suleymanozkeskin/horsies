@@ -8,7 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, Client, DurableRunRef, EncodedError, EncodedErrorData, EncodedValue,
     EndHooksReadAnswer, GraphRunRef, HistoryRow, PageRequest, PublishedReadAnswer, Reason,
     RunFilter, RunId, RunSummary, StepFacts, TaskRunFacts, TaskRunId, TaskRunRef, TaskRunState,
@@ -53,11 +53,11 @@ impl std::fmt::Display for ObserveFailure {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Catch a Rust client defect (a panic with HorsiesDefect) as a defect record.
+// Catch a Rust client defect (a panic with PerennialDefect) as a defect record.
 // ---------------------------------------------------------------------------------------------------------------------
 
 fn defect_text(payload: Box<dyn Any + Send>) -> String {
-    match payload.downcast::<horsies::HorsiesDefect>() {
+    match payload.downcast::<perennial::PerennialDefect>() {
         Ok(defect) => defect.to_string(),
         Err(other) => match other.downcast::<String>() {
             Ok(text) => *text,
@@ -242,7 +242,7 @@ async fn index_pass(
     for filter in [
         RunFilter::from(RunFilter::open_workflow_runs()),
         RunFilter::quarantined_workflow_runs().into(),
-        RunFilter::ended_workflow_runs(horsies::ChildRuns::Included).into(),
+        RunFilter::ended_workflow_runs(perennial::ChildRuns::Included).into(),
     ] {
         match list_pages(app, filter).await {
             Ok(items) => {
@@ -514,11 +514,11 @@ pub async fn open_run_count(app: &Client) -> Result<usize, ObserveFailure> {
     }
     for filter in [
         RunFilter::open_task_runs().states(&[
-            horsies::TaskRunOpenCode::Claimed,
-            horsies::TaskRunOpenCode::Running,
-            horsies::TaskRunOpenCode::Cancelling,
+            perennial::TaskRunOpenCode::Claimed,
+            perennial::TaskRunOpenCode::Running,
+            perennial::TaskRunOpenCode::Cancelling,
         ]),
-        RunFilter::open_task_runs().states(&[horsies::TaskRunOpenCode::Waiting]),
+        RunFilter::open_task_runs().states(&[perennial::TaskRunOpenCode::Waiting]),
     ] {
         let found = app
             .ops()
@@ -823,8 +823,8 @@ fn attempt_json(attempt: &AttemptFacts) -> Value {
                 let code = error_code_of_encoded(error);
                 json!({"n": number, "end": "failed", "error_code": code})
             }
-            AttemptEnd::EndedByHorsies { code, .. } => {
-                json!({"n": number, "end": "ended_by_horsies", "code": code.text()})
+            AttemptEnd::EndedByEngine { code, .. } => {
+                json!({"n": number, "end": "ended_by_engine", "code": code.text()})
             }
             AttemptEnd::Cancelled { cause, .. } => {
                 json!({"n": number, "end": "cancelled", "cause": cause.text()})

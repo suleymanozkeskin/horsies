@@ -5,12 +5,12 @@ mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{RunningSteps, StateChangeCause};
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
-use horsies_e2e::invariants::{self, body_key, effect_set};
-use horsies_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial::{RunningSteps, StateChangeCause};
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers};
+use perennial_e2e::invariants::{self, body_key, effect_set};
+use perennial_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 use support::*;
 

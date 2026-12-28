@@ -2,7 +2,7 @@
 // that names a node twice, an output node or a node value of a node that gives no value (each was a panic of the core,
 // `CORE_PANIC`), a quorum, a deadline and a child version that the blueprint cannot hold, a graph that starts itself, and
 // a retry policy outside 2 to 32,767 attempts (the client coerced the count).
-// Needs the addon: set HORSIES_NATIVE_ADDON_PATH.
+// Needs the addon: set PERENNIAL_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -24,8 +24,8 @@ import {
   Retention,
   Retry,
   valuesOf,
-} from "../../horsies/src/index.ts";
-import type { GraphBuilder, GraphEnd, JoinMembers, WorkNode } from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
+import type { GraphBuilder, GraphEnd, JoinMembers, WorkNode } from "../../perennial/src/index.ts";
 
 const queue = Queue("default", { priority: 1 });
 

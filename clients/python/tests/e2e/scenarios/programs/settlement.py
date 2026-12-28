@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_e import effect_core, sync_task
 from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, mixed_worker, worker_app
@@ -70,31 +70,31 @@ class Recorded:
     batch_id: str
 
 
-class AccountFrozen(horsies.Error, code='ACCOUNT_FROZEN'):
+class AccountFrozen(perennial.Error, code='ACCOUNT_FROZEN'):
     name: str
     reason: str
 
 
-@horsies.signal('cmp04_hold', buffer_limit=1)
+@perennial.signal('cmp04_hold', buffer_limit=1)
 @dataclass(frozen=True)
-class Hold(horsies.Signal[Never]):
+class Hold(perennial.Signal[Never]):
     reason: str
 
 
 def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The end text of one child: the end kind and its exact code (a declared error shows its own code and reason)."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
         case AccountFrozen(reason=reason):
             return f'DECLARED ACCOUNT_FROZEN {reason}'
-        case horsies.NotCompleted(horsies.BuiltInFailure() as reason):
+        case perennial.NotCompleted(perennial.BuiltInFailure() as reason):
             return f'FAILED {reason.code.value}'
-        case horsies.NotCompleted(horsies.FailedOutcomeReturned() as returned):
+        case perennial.NotCompleted(perennial.FailedOutcomeReturned() as returned):
             return f'FAILED {returned.code.value}'
-        case horsies.NotCompleted(horsies.Cancelled() as reason):
+        case perennial.NotCompleted(perennial.Cancelled() as reason):
             return f'CANCELLED {reason.code.value}'
-        case horsies.NotCompleted(horsies.DeadlinePassed() as reason):
+        case perennial.NotCompleted(perennial.DeadlinePassed() as reason):
             return f'DEADLINE_PASSED {reason.code.value}'
         case _:
             return f'OTHER {outcome!r}'
@@ -103,17 +103,17 @@ def describe(outcome: object) -> str:  # SAFETY: `outcome` is a value of any typ
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    settle_accounts: horsies.DurableFunction[Accounts, Settlement, Never]
-    settle_account: horsies.DurableFunction[AccountIn, Settled, AccountFrozen]
-    ledger_check: horsies.Graph[Label, Done]
+    definitions: perennial.Definitions
+    settle_accounts: perennial.DurableFunction[Accounts, Settlement, Never]
+    settle_account: perennial.DurableFunction[AccountIn, Settled, AccountFrozen]
+    ledger_check: perennial.Graph[Label, Done]
     settle_step: Any
     flaky_step: Any
     ledger_step: Any
     record_settlement: Any
 
 
-def _flaky_core(facts: ledger.AttemptFacts, value: Label) -> horsies.TaskResult[Done]:
+def _flaky_core(facts: ledger.AttemptFacts, value: Label) -> perennial.TaskResult[Done]:
     ledger.record_start('flaky', value.label, facts)
     raise RuntimeError(f'flaky {value.label}: raises on every attempt, on purpose')
 
@@ -121,8 +121,8 @@ def _flaky_core(facts: ledger.AttemptFacts, value: Label) -> horsies.TaskResult[
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    loss_retry = horsies.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
-    exception_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(horsies.BuiltInCode.UNHANDLED_EXCEPTION,))
+    loss_retry = perennial.Retry.fixed(max_attempts=3, delay=RETRY_DELAY, on=LOSS_CODES)
+    exception_retry = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(perennial.BuiltInCode.UNHANDLED_EXCEPTION,))
     settle_step = gated_task('cmp04_settle', 'settle', mode, retry=loss_retry)
     ledger_step = gated_task('cmp04_ledger', 'ledger', mode, retry=loss_retry)
     flaky_step = sync_task(
@@ -134,45 +134,45 @@ def program(mode: Mode) -> Program:
         input_type=Settlement, ok_type=Recorded,
     )
 
-    @horsies.graph(
+    @perennial.graph(
         'cmp04_ledger_check', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
     )
-    def ledger_check(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+    def ledger_check(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[Done]:
         check = g.task('check', ledger_step, value)
-        return g.end(output=check, completes_when=horsies.AllOf(check))
+        return g.end(output=check, completes_when=perennial.AllOf(check))
 
     if mode.blocking:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'cmp04_settle_account', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
         )
-        def settle_account(ctx: horsies.WorkflowContext, value: AccountIn) -> horsies.WorkflowResult[Settled, AccountFrozen]:
+        def settle_account(ctx: perennial.WorkflowContext, value: AccountIn) -> perennial.WorkflowResult[Settled, AccountFrozen]:
             label = Label(label=value.name)
             match value.kind:
                 case 'complete':
                     match ctx.run_step(settle_step, label):
-                        case horsies.Completed():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.NotCompleted() as failure:
                             return failure
                 case 'frozen':
-                    return horsies.Err(AccountFrozen(name=value.name, reason=FROZEN_REASON))
+                    return perennial.Err(AccountFrozen(name=value.name, reason=FROZEN_REASON))
                 case 'exhaust':
                     match ctx.run_step(flaky_step, label):
-                        case horsies.Completed():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.NotCompleted() as failure:
                             return failure
                 case _:
                     match ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
-                        case horsies.SignalReceived():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.TimeReached():
-                            return horsies.Ok(Settled(name=f'{value.name} expired'))
+                        case perennial.SignalReceived():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.TimeReached():
+                            return perennial.Ok(Settled(name=f'{value.name} expired'))
 
-        @horsies.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        def settle_accounts(ctx: horsies.WorkflowContext, value: Accounts) -> horsies.WorkflowResult[Settlement]:
-            cancel = horsies.ChildAtParentEnd.CANCEL
+        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        def settle_accounts(ctx: perennial.WorkflowContext, value: Accounts) -> perennial.WorkflowResult[Settlement]:
+            cancel = perennial.ChildAtParentEnd.CANCEL
             a1 = ctx.start_child(settle_account, AccountIn(name='a1', kind='complete'), when_parent_ends=cancel)
             a2 = ctx.start_child(settle_account, AccountIn(name='a2', kind='frozen'), when_parent_ends=cancel)
             a3 = ctx.start_child(settle_account, AccountIn(name='a3', kind='exhaust'), when_parent_ends=cancel)
@@ -189,45 +189,45 @@ def program(mode: Mode) -> Program:
                 ends=tuple((name, describe(o)) for name, o in zip((*ACCOUNTS, *LEDGERS), ended, strict=True)),
             )
             match ctx.run_step(record_settlement, settlement):
-                case horsies.Completed():
-                    return horsies.Ok(settlement)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(settlement)
+                case perennial.NotCompleted() as failure:
                     return failure
 
     else:
 
-        @horsies.durable_function(
+        @perennial.durable_function(
             'cmp04_settle_account', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Hold,)
         )
         async def settle_account(
-            ctx: horsies.AsyncWorkflowContext, value: AccountIn
-        ) -> horsies.WorkflowResult[Settled, AccountFrozen]:
+            ctx: perennial.AsyncWorkflowContext, value: AccountIn
+        ) -> perennial.WorkflowResult[Settled, AccountFrozen]:
             label = Label(label=value.name)
             match value.kind:
                 case 'complete':
                     match await ctx.run_step(settle_step, label):
-                        case horsies.Completed():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.NotCompleted() as failure:
                             return failure
                 case 'frozen':
-                    return horsies.Err(AccountFrozen(name=value.name, reason=FROZEN_REASON))
+                    return perennial.Err(AccountFrozen(name=value.name, reason=FROZEN_REASON))
                 case 'exhaust':
                     match await ctx.run_step(flaky_step, label):
-                        case horsies.Completed():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.NotCompleted() as failure:
+                        case perennial.Completed():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.NotCompleted() as failure:
                             return failure
                 case _:
                     match await ctx.wait(Hold.arrival(), until=HOLD_WINDOW):
-                        case horsies.SignalReceived():
-                            return horsies.Ok(Settled(name=value.name))
-                        case horsies.TimeReached():
-                            return horsies.Ok(Settled(name=f'{value.name} expired'))
+                        case perennial.SignalReceived():
+                            return perennial.Ok(Settled(name=value.name))
+                        case perennial.TimeReached():
+                            return perennial.Ok(Settled(name=f'{value.name} expired'))
 
-        @horsies.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-        async def settle_accounts(ctx: horsies.AsyncWorkflowContext, value: Accounts) -> horsies.WorkflowResult[Settlement]:
-            cancel = horsies.ChildAtParentEnd.CANCEL
+        @perennial.durable_function('cmp04_settle_accounts', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+        async def settle_accounts(ctx: perennial.AsyncWorkflowContext, value: Accounts) -> perennial.WorkflowResult[Settlement]:
+            cancel = perennial.ChildAtParentEnd.CANCEL
             a1 = await ctx.start_child(settle_account, AccountIn(name='a1', kind='complete'), when_parent_ends=cancel)
             a2 = await ctx.start_child(settle_account, AccountIn(name='a2', kind='frozen'), when_parent_ends=cancel)
             a3 = await ctx.start_child(settle_account, AccountIn(name='a3', kind='exhaust'), when_parent_ends=cancel)
@@ -244,12 +244,12 @@ def program(mode: Mode) -> Program:
                 ends=tuple((name, describe(o)) for name, o in zip((*ACCOUNTS, *LEDGERS), ended, strict=True)),
             )
             match await ctx.run_step(record_settlement, settlement):
-                case horsies.Completed():
-                    return horsies.Ok(settlement)
-                case horsies.NotCompleted() as failure:
+                case perennial.Completed():
+                    return perennial.Ok(settlement)
+                case perennial.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(settle_step, flaky_step, ledger_step, record_settlement),
         workflows=(settle_accounts, settle_account, ledger_check),
     )
@@ -260,12 +260,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'cmp04-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

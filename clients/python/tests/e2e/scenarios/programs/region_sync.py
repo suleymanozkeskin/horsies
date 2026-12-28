@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_i import wait_gate_through_outages
 from tests.e2e.scenarios.programs.common import (
@@ -81,75 +81,75 @@ class RegionDone:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    region_sync: horsies.Graph[RegionIn, RegionDone]
-    leaf_graph: horsies.Graph[SyncIn, Synced]
-    leaf_durable: horsies.DurableFunction[SyncIn, Synced, Never]
-    region_durable: horsies.DurableFunction[RegionIn, RegionDone, Never]
-    sync: horsies.Task[SyncIn, Synced, Any]
+    definitions: perennial.Definitions
+    region_sync: perennial.Graph[RegionIn, RegionDone]
+    leaf_graph: perennial.Graph[SyncIn, Synced]
+    leaf_durable: perennial.DurableFunction[SyncIn, Synced, Never]
+    region_durable: perennial.DurableFunction[RegionIn, RegionDone, Never]
+    sync: perennial.Task[SyncIn, Synced, Any]
 
 
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
     assert not mode.blocking, 'FLT-03 runs on async bodies (isolated and shared_async)'
-    retry = horsies.Retry.fixed(max_attempts=SYNC_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
+    retry = perennial.Retry.fixed(max_attempts=SYNC_ATTEMPTS, delay=RETRY_DELAY, on=LOSS_CODES)
 
-    @horsies.task('flt03_sync', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
-    async def sync(attempt: horsies.AsyncAttempt, value: SyncIn) -> horsies.TaskResult[Synced]:
+    @perennial.task('flt03_sync', execution=execution, timeout=GATED_BODY_TIMEOUT, retry=retry)
+    async def sync(attempt: perennial.AsyncAttempt, value: SyncIn) -> perennial.TaskResult[Synced]:
         await ledger.record_start_async('sync', value.key, facts_of(attempt))
         closed = await wait_gate_through_outages(SYNC_GATE)
         if closed is not None:
             raise RuntimeError(f'sync {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('sync', value.key, facts_of(attempt))
-        return horsies.Ok(Synced(key=value.key))
+        return perennial.Ok(Synced(key=value.key))
 
     check_sync = (SyncIn(key='check'),)
 
-    @horsies.graph('flt03_leaf_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_sync)
-    def leaf_graph(g: horsies.GraphBuilder, value: SyncIn) -> horsies.GraphEnd[Synced]:
+    @perennial.graph('flt03_leaf_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=check_sync)
+    def leaf_graph(g: perennial.GraphBuilder, value: SyncIn) -> perennial.GraphEnd[Synced]:
         node = g.task('sync', sync, value)
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.durable_function('flt03_leaf_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def leaf_durable(ctx: horsies.AsyncWorkflowContext, value: SyncIn) -> horsies.WorkflowResult[Synced]:
+    @perennial.durable_function('flt03_leaf_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def leaf_durable(ctx: perennial.AsyncWorkflowContext, value: SyncIn) -> perennial.WorkflowResult[Synced]:
         match await ctx.run_step(sync, value):
-            case horsies.Completed(done):
-                return horsies.Ok(done)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(done):
+                return perennial.Ok(done)
+            case perennial.NotCompleted() as failure:
                 return failure
 
-    @horsies.durable_function('flt03_region_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def region_durable(ctx: horsies.AsyncWorkflowContext, value: RegionIn) -> horsies.WorkflowResult[RegionDone]:
-        cancel = horsies.ChildAtParentEnd.CANCEL
+    @perennial.durable_function('flt03_region_durable', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def region_durable(ctx: perennial.AsyncWorkflowContext, value: RegionIn) -> perennial.WorkflowResult[RegionDone]:
+        cancel = perennial.ChildAtParentEnd.CANCEL
         step = await ctx.start_step(sync, SyncIn(key=REGION_A_KEY))
         durable_child = await ctx.start_child(leaf_durable, SyncIn(key=DURABLE_LEAF_KEY), when_parent_ends=cancel)
         graph_child = await ctx.start_child(leaf_graph, SyncIn(key=GRAPH_IN_DURABLE_KEY), when_parent_ends=cancel)
         match await ctx.wait_all(step, durable_child, graph_child):
-            case (horsies.Completed(first), horsies.Completed(second), horsies.Completed(third)):
+            case (perennial.Completed(first), perennial.Completed(second), perennial.Completed(third)):
                 match await ctx.run_step(sync, SyncIn(key=REGION_B_KEY)):
-                    case horsies.Completed(last):
-                        return horsies.Ok(
+                    case perennial.Completed(last):
+                        return perennial.Ok(
                             RegionDone(region_id=value.region_id, keys=(first.key, second.key, third.key, last.key))
                         )
-                    case horsies.NotCompleted() as failure:
+                    case perennial.NotCompleted() as failure:
                         return failure
-            case (horsies.NotCompleted() as failure, _, _) | (_, horsies.NotCompleted() as failure, _) | (
-                _, _, horsies.NotCompleted() as failure
+            case (perennial.NotCompleted() as failure, _, _) | (_, perennial.NotCompleted() as failure, _) | (
+                _, _, perennial.NotCompleted() as failure
             ):
                 return failure
 
-    @horsies.graph(
+    @perennial.graph(
         'flt03_region_sync', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(RegionIn(region_id='check'),),
     )
-    def region_sync(g: horsies.GraphBuilder, value: RegionIn) -> horsies.GraphEnd[RegionDone]:
+    def region_sync(g: perennial.GraphBuilder, value: RegionIn) -> perennial.GraphEnd[RegionDone]:
         root = g.task('root_sync', sync, SyncIn(key=ROOT_KEY))
         graph_child = g.child('g_child', leaf_graph, SyncIn(key=GRAPH_LEAF_KEY))
         durable_child = g.child('d_child', region_durable, value)
-        return g.end(output=durable_child, completes_when=horsies.AllOf(root, graph_child, durable_child))
+        return g.end(output=durable_child, completes_when=perennial.AllOf(root, graph_child, durable_child))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(sync,), workflows=(region_sync, leaf_graph, leaf_durable, region_durable)
     )
     return Program(
@@ -158,12 +158,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'flt03-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':
             return _app(mode)

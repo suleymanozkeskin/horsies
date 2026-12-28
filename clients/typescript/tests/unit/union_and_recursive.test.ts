@@ -3,15 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { collectRecordUnions } from "../../horsies/src/check/record_unions.ts";
-import type { RecordUnionWire } from "../../horsies/src/check/record_unions.ts";
-import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { defineTask } from "../../horsies/src/engine/definitions.ts";
-import { WalkWork, atOnce } from "../../horsies/src/engine/pieces.ts";
-import { ERROR_DATA_LEVELS_AROUND, decodeSchemaBytes, encodeInPieces, encodeSchemaBytes, h, schemaTypeText } from "../../horsies/src/engine/schema.ts";
-import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
-import type { Schema } from "../../horsies/src/engine/types.ts";
-import { Duration } from "../../horsies/src/engine/units.ts";
+import { collectRecordUnions } from "../../perennial/src/check/record_unions.ts";
+import type { RecordUnionWire } from "../../perennial/src/check/record_unions.ts";
+import { PerennialDefect } from "../../perennial/src/defect.ts";
+import { defineTask } from "../../perennial/src/engine/definitions.ts";
+import { WalkWork, atOnce } from "../../perennial/src/engine/pieces.ts";
+import { ERROR_DATA_LEVELS_AROUND, decodeSchemaBytes, encodeInPieces, encodeSchemaBytes, h, schemaTypeText } from "../../perennial/src/engine/schema.ts";
+import type { SchemaResult } from "../../perennial/src/engine/schema.ts";
+import type { Schema } from "../../perennial/src/engine/types.ts";
+import { Duration } from "../../perennial/src/engine/units.ts";
 
 interface Section {
   readonly title: string;
@@ -133,15 +133,15 @@ describe("a value with two faults is refused for the first one in the order of i
     assert.match(twice("\ud800", Number.NaN), /^\$\[entry 0\]: expected text/u);
     assert.equal(twice(tooLong, Number.NaN), "$[entry 0]: expected integer of at most 4300 digits");
     assert.match(refusedWrite(h.json(), { a: Number.NaN, __h_x: 1 }), /finite number$/u);
-    assert.match(refusedWrite(h.json(), { __h_x: 1, a: Number.NaN }), /horsies reserves/u);
+    assert.match(refusedWrite(h.json(), { __h_x: 1, a: Number.NaN }), /Perennial reserves/u);
     assert.match(refusedWrite(h.json(), { a: nested(200), b: Number.NaN }), /at most 200 JSON levels$/u);
     assert.match(refusedWrite(h.json(), { a: Number.NaN, b: nested(200) }), /finite number$/u);
   });
 
   it("in a map", () => {
     const map = h.map(h.float());
-    assert.match(refusedWrite(map, new Map([["a", Number.NaN], ["__horsies_x", 1]])), /finite number$/u);
-    assert.match(refusedWrite(map, new Map([["__horsies_x", 1], ["a", Number.NaN]])), /horsies reserves/u);
+    assert.match(refusedWrite(map, new Map([["a", Number.NaN], ["__perennial_x", 1]])), /finite number$/u);
+    assert.match(refusedWrite(map, new Map([["__perennial_x", 1], ["a", Number.NaN]])), /Perennial reserves/u);
   });
 
   it("refuses a member that a record does not name before its fields, in a write and in a read", () => {
@@ -151,7 +151,7 @@ describe("a value with two faults is refused for the first one in the order of i
   });
 
   it("refuses a field with a reserved name", () => {
-    assert.match(refusedWrite(h.object({ __h_field: h.int() }), { __h_field: 1 }), /horsies reserves/u);
+    assert.match(refusedWrite(h.object({ __h_field: h.int() }), { __h_field: 1 }), /Perennial reserves/u);
   });
 });
 
@@ -210,9 +210,9 @@ describe("h.union", () => {
   it("refuses fewer than two members and a member that is no record, at the call", () => {
     // SAFETY: the test calls the builder as a program without a type check can.
     const union = h.union as (members: readonly unknown[]) => unknown;
-    assert.throws(() => union([Card]), HorsiesDefect);
-    assert.throws(() => union([Card, h.string()]), HorsiesDefect);
-    assert.throws(() => union([Card, Payment]), HorsiesDefect);
+    assert.throws(() => union([Card]), PerennialDefect);
+    assert.throws(() => union([Card, h.string()]), PerennialDefect);
+    assert.throws(() => union([Card, Payment]), PerennialDefect);
   });
 });
 
@@ -255,17 +255,17 @@ describe("h.recursive", () => {
   });
 
   it("refuses at the call a body that is the schema itself", () => {
-    assert.throws(() => h.recursive<unknown>("Self", (self) => self), HorsiesDefect);
-    assert.throws(() => h.recursive<unknown>("Self", (self) => h.optional(self)), HorsiesDefect);
-    assert.throws(() => h.recursive<unknown>("A", (a) => h.recursive<unknown>("B", () => h.optional(a))), HorsiesDefect);
+    assert.throws(() => h.recursive<unknown>("Self", (self) => self), PerennialDefect);
+    assert.throws(() => h.recursive<unknown>("Self", (self) => h.optional(self)), PerennialDefect);
+    assert.throws(() => h.recursive<unknown>("A", (a) => h.recursive<unknown>("B", () => h.optional(a))), PerennialDefect);
   });
 
   it("refuses at the call a union member whose body is no record", () => {
-    assert.throws(() => h.recursive<object>("List", (list) => h.array(h.union([list, Card]))), HorsiesDefect);
+    assert.throws(() => h.recursive<object>("List", (list) => h.array(h.union([list, Card]))), PerennialDefect);
   });
 
   it("refuses a value that is written inside the builder function", () => {
-    assert.throws(() => h.recursive<unknown>("Early", (early) => h.object({ text: h.string(), seen: h.enumOf([written(early, {})]) })), HorsiesDefect);
+    assert.throws(() => h.recursive<unknown>("Early", (early) => h.object({ text: h.string(), seen: h.enumOf([written(early, {})]) })), PerennialDefect);
   });
 
   it("ends the walk of the type text", () => {

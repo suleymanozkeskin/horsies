@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { inTurns, WalkWork } from "../../horsies/src/engine/pieces.ts";
-import { parseJsonTextInPieces, writeJsonTextInPieces } from "../../horsies/src/engine/json_text.ts";
-import { decodeInPieces, encodeInPieces, readInPieces } from "../../horsies/src/engine/schema.ts";
-import { h } from "../../horsies/src/index.ts";
+import { inTurns, WalkWork } from "../../perennial/src/engine/pieces.ts";
+import { parseJsonTextInPieces, writeJsonTextInPieces } from "../../perennial/src/engine/json_text.ts";
+import { decodeInPieces, encodeInPieces, readInPieces } from "../../perennial/src/engine/schema.ts";
+import { h } from "../../perennial/src/index.ts";
 
 const ROW_MS = 1;
 

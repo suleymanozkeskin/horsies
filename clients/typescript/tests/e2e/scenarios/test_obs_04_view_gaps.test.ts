@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { Client } from "pg";
 
-import * as H from "../../../horsies/src/index.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+import * as H from "../../../perennial/src/index.ts";
+import { workflowRunIdToUuid } from "../../../perennial/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
@@ -28,7 +28,7 @@ const CLAIM_LOCATOR = "claim_flow:shared_async";
 
 type JsonObject = Record<string, unknown>;
 
-type WebUi = ReturnType<H.Horsies["ops"]["webUi"]>;
+type WebUi = ReturnType<H.Perennial["ops"]["webUi"]>;
 
 function jsonObject(value: unknown, subject: string): JsonObject {
   assert.ok(
@@ -71,7 +71,7 @@ async function workerIdOf(url: string, pid: number): Promise<number> {
   await client.connect();
 
   try {
-    const found = await client.query("SELECT worker_id FROM horsies.horsies_workers WHERE pid = $1", [pid]);
+    const found = await client.query("SELECT worker_id FROM perennial.perennial_workers WHERE pid = $1", [pid]);
 
     assert.equal(found.rows.length, 1, `worker of pid ${String(pid)}: ${JSON.stringify(found.rows)}`);
 
@@ -227,7 +227,7 @@ test("obs_04_durable_view_names_the_wake_up_state", async () => {
       try {
         // The database compares the two times, so the check keeps the microseconds that a `Date` drops.
         const row = await client.query<{ readonly same: boolean }>(
-          "SELECT due_at = $2::timestamptz AS same FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND step_seq = 1",
+          "SELECT due_at = $2::timestamptz AS same FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = $1 AND step_seq = 1",
           [workflowRunIdToUuid(sleeper.id), dueText],
         );
 

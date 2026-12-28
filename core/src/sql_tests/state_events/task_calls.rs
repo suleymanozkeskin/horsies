@@ -131,7 +131,7 @@ impl TaskWorld {
         self.database
             .client()
             .query_one(
-                "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+                "SELECT route_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
                 &[&run],
             )
             .await
@@ -177,7 +177,7 @@ impl TaskWorld {
 
     async fn time_passes(&self, length: Duration) -> TaskAnswer {
         self.execute(&format!(
-            "SELECT horsies.horsies_test_clock_advance(interval '{} seconds')",
+            "SELECT perennial.perennial_test_clock_advance(interval '{} seconds')",
             length.as_secs()
         ))
         .await;

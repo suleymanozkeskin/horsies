@@ -315,92 +315,6 @@ wheels = [
 ]
 
 [[package]]
-name = "horsies"
-version = "0.9.0"
-source = { editable = "." }
-dependencies = [
-    { name = "greenlet" },
-    { name = "psutil" },
-    { name = "psycopg" },
-    { name = "psycopg-pool" },
-    { name = "pydantic" },
-    { name = "sqlalchemy" },
-]
-
-[package.optional-dependencies]
-otel = [
-    { name = "opentelemetry-api" },
-]
-pg-binary = [
-    { name = "psycopg", extra = ["binary"] },
-]
-pg-c = [
-    { name = "psycopg", extra = ["c"] },
-]
-web = [
-    { name = "fastapi" },
-    { name = "uvicorn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "asyncpg" },
-    { name = "beautifulsoup4" },
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "jinja2" },
-    { name = "opentelemetry-api" },
-    { name = "opentelemetry-sdk" },
-    { name = "psycopg", extra = ["binary"] },
-    { name = "pyright" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "python-dotenv" },
-    { name = "pyyaml" },
-    { name = "ty" },
-    { name = "types-pyyaml" },
-    { name = "uvloop", marker = "sys_platform != 'win32'" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115.0" },
-    { name = "greenlet", specifier = ">=3.3.0" },
-    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.30" },
-    { name = "psutil", specifier = ">=7.2.1" },
-    { name = "psycopg", specifier = ">=3.3.7" },
-    { name = "psycopg", extras = ["binary"], marker = "extra == 'pg-binary'", specifier = ">=3.3.7" },
-    { name = "psycopg", extras = ["c"], marker = "extra == 'pg-c'", specifier = ">=3.3.7" },
-    { name = "psycopg-pool", specifier = ">=3.2.0" },
-    { name = "pydantic", specifier = ">=2.12.5" },
-    { name = "sqlalchemy", specifier = ">=2.0.46" },
-    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.30.0" },
-]
-provides-extras = ["web", "pg-binary", "pg-c", "otel"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "asyncpg", specifier = ">=0.30.0" },
-    { name = "beautifulsoup4", specifier = ">=4.12.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
-    { name = "httpx", specifier = ">=0.28.1" },
-    { name = "jinja2", specifier = ">=3.1.0" },
-    { name = "opentelemetry-api", specifier = ">=1.30" },
-    { name = "opentelemetry-sdk", specifier = ">=1.30" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.7" },
-    { name = "pyright", specifier = ">=1.1.409" },
-    { name = "pytest", specifier = ">=8.3.4" },
-    { name = "pytest-asyncio", specifier = ">=0.25.0" },
-    { name = "pytest-cov", specifier = ">=7.0.0" },
-    { name = "python-dotenv", specifier = ">=1.2.1" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
-    { name = "ty", specifier = ">=0.0.34" },
-    { name = "types-pyyaml", specifier = ">=6.0.12" },
-    { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.21.0" },
-]
-
-[[package]]
 name = "httpcore"
 version = "1.0.9"
 source = { registry = "https://pypi.org/simple" }
@@ -611,6 +525,92 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz", hash = "sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79", size = 313412, upload-time = "2026-08-04T18:15:28.737Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl", hash = "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c", size = 129956, upload-time = "2026-08-04T18:15:27.159Z" },
+]
+
+[[package]]
+name = "perennial-engine"
+version = "0.9.0"
+source = { editable = "." }
+dependencies = [
+    { name = "greenlet" },
+    { name = "psutil" },
+    { name = "psycopg" },
+    { name = "psycopg-pool" },
+    { name = "pydantic" },
+    { name = "sqlalchemy" },
+]
+
+[package.optional-dependencies]
+otel = [
+    { name = "opentelemetry-api" },
+]
+pg-binary = [
+    { name = "psycopg", extra = ["binary"] },
+]
+pg-c = [
+    { name = "psycopg", extra = ["c"] },
+]
+web = [
+    { name = "fastapi" },
+    { name = "uvicorn" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "asyncpg" },
+    { name = "beautifulsoup4" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "jinja2" },
+    { name = "opentelemetry-api" },
+    { name = "opentelemetry-sdk" },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "pyright" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "python-dotenv" },
+    { name = "pyyaml" },
+    { name = "ty" },
+    { name = "types-pyyaml" },
+    { name = "uvloop", marker = "sys_platform != 'win32'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115.0" },
+    { name = "greenlet", specifier = ">=3.3.0" },
+    { name = "opentelemetry-api", marker = "extra == 'otel'", specifier = ">=1.30" },
+    { name = "psutil", specifier = ">=7.2.1" },
+    { name = "psycopg", specifier = ">=3.3.7" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'pg-binary'", specifier = ">=3.3.7" },
+    { name = "psycopg", extras = ["c"], marker = "extra == 'pg-c'", specifier = ">=3.3.7" },
+    { name = "psycopg-pool", specifier = ">=3.2.0" },
+    { name = "pydantic", specifier = ">=2.12.5" },
+    { name = "sqlalchemy", specifier = ">=2.0.46" },
+    { name = "uvicorn", marker = "extra == 'web'", specifier = ">=0.30.0" },
+]
+provides-extras = ["web", "pg-binary", "pg-c", "otel"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "asyncpg", specifier = ">=0.30.0" },
+    { name = "beautifulsoup4", specifier = ">=4.12.0" },
+    { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "jinja2", specifier = ">=3.1.0" },
+    { name = "opentelemetry-api", specifier = ">=1.30" },
+    { name = "opentelemetry-sdk", specifier = ">=1.30" },
+    { name = "psycopg", extras = ["binary"], specifier = ">=3.3.7" },
+    { name = "pyright", specifier = ">=1.1.409" },
+    { name = "pytest", specifier = ">=8.3.4" },
+    { name = "pytest-asyncio", specifier = ">=0.25.0" },
+    { name = "pytest-cov", specifier = ">=7.0.0" },
+    { name = "python-dotenv", specifier = ">=1.2.1" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "ty", specifier = ">=0.0.34" },
+    { name = "types-pyyaml", specifier = ">=6.0.12" },
+    { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.21.0" },
 ]
 
 [[package]]

@@ -5,30 +5,30 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptEnded, AttemptFacts, CancelCause, Client, RunEndKind, SignalOutcome,
     StepError, StepFacts, StepKind, TaskRunState, WaitAnswer, WaitError,
     sets::{NodeEndCancel, NodeEndReason, TaskRunEndCancel, TaskRunEndReason},
 };
-use horsies_e2e::flt_helpers::{RECOVERED_WORK_BOUND, check_fresh_read, start_run};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{
+use perennial_e2e::flt_helpers::{RECOVERED_WORK_BOUND, check_fresh_read, start_run};
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{
     AttemptsOfBody, check_attempts_match_ledger, child_run, wait_body_keys, wait_effect_keys,
     wait_for_end,
 };
-use horsies_e2e::invariants::{
+use perennial_e2e::invariants::{
     self, LostWakeUpExpectation, StepAddress, body_key, completed_text, effect_set, task_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::raced_waits::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::raced_waits::{
     self as program, DECIDED, Decided, EndsBy, FOLLOW, Others, RaceIn, RaceRef, Raced, SAW_STOP,
     SHORT_WINDOW, SLOW, StepRef, WIND_DOWN,
 };
-use horsies_e2e::programs::reviews::{Done, gate_name};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::pass_database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::programs::reviews::{Done, gate_name};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::pass_database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const LABEL: &str = "R1";
@@ -127,7 +127,7 @@ async fn check_body_waits_for_the_stopped_step(app: &Client, run: &RaceRef, url:
     assert!(went_on.is_empty(), "the body went on: {went_on:?}");
 }
 
-async fn step_run(app: &Client, run: &RaceRef, number: u32) -> horsies::TaskRunId {
+async fn step_run(app: &Client, run: &RaceRef, number: u32) -> perennial::TaskRunId {
     let what = format!("the run of step {number}");
     task_id(
         child_run(app, run, StepAddress::Number(number), &what).await,

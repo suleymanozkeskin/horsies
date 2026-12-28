@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { AllOf, check, Definitions, defineDatabaseStepTask, defineDurableFunction, defineGraph, defineTask, Duration, h, Horsies, implement, ok } from "../../horsies/src/index.ts";
+import { AllOf, check, Definitions, defineDatabaseStepTask, defineDurableFunction, defineGraph, defineTask, Duration, h, Perennial, implement, ok } from "../../perennial/src/index.ts";
 
 const greet = defineTask({
   name: "greet",
@@ -23,7 +23,7 @@ test("check of definitions with no body passes", () => {
 });
 
 test("an app with no worker takes a definition with no body", () => {
-  const created = Horsies.create(Definitions({ tasks: [greet] }), { database: DATABASE });
+  const created = Perennial.create(Definitions({ tasks: [greet] }), { database: DATABASE });
 
   assert.equal(created.kind, "OK", JSON.stringify(created));
 });
@@ -31,13 +31,13 @@ test("an app with no worker takes a definition with no body", () => {
 test("an app with a worker refuses a definition with no body, and takes its implementation", () => {
   const worker = { name: "w", isolated: { count: 1 } };
 
-  const refused = Horsies.create(Definitions({ tasks: [greet] }), { database: DATABASE, worker });
+  const refused = Perennial.create(Definitions({ tasks: [greet] }), { database: DATABASE, worker });
 
   assert.equal(refused.kind, "ERR");
   assert.match(JSON.stringify(refused), /IMPLEMENTATION_NOT_LISTED/);
 
   const body = implement(greet, async (_attempt, input) => ok(input));
-  const created = Horsies.create(Definitions({ tasks: [body] }), { database: DATABASE, worker });
+  const created = Perennial.create(Definitions({ tasks: [body] }), { database: DATABASE, worker });
 
   assert.equal(created.kind, "OK", JSON.stringify(created));
 });
@@ -57,14 +57,14 @@ const BARE_KINDS = {
 for (const [kind, definitions] of Object.entries(BARE_KINDS)) {
   test(`${kind} with no body passes the check and an app with no worker`, () => {
     const checked = check(definitions);
-    const created = Horsies.create(definitions, { database: DATABASE });
+    const created = Perennial.create(definitions, { database: DATABASE });
 
     assert.equal(checked.kind, "OK", JSON.stringify(checked));
     assert.equal(created.kind, "OK", JSON.stringify(created));
   });
 
   test(`an app with a worker refuses ${kind} with no body`, () => {
-    const refused = Horsies.create(definitions, { database: DATABASE, worker: { name: "w", isolated: { count: 1 } } });
+    const refused = Perennial.create(definitions, { database: DATABASE, worker: { name: "w", isolated: { count: 1 } } });
 
     assert.equal(refused.kind, "ERR");
     assert.match(JSON.stringify(refused), /IMPLEMENTATION_NOT_LISTED/);

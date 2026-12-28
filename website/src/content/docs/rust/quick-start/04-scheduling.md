@@ -17,7 +17,7 @@ has `.scheduler(Scheduler::new())` runs the scheduler that fires them.
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, ScheduleSet, Scheduler,
     Task, TaskSpec, Timestamp, Weekday,
 };
@@ -30,7 +30,7 @@ pub struct ReportInput {
 
 pub struct BuildReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BuildReport {
     const NAME: &'static str = "build_report";
     type Input = ReportInput;
@@ -48,7 +48,7 @@ impl Task for BuildReport {
 
 pub struct CleanCache;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CleanCache {
     const NAME: &'static str = "clean_cache";
     type Input = ();
@@ -98,7 +98,7 @@ pub fn scheduler() -> Scheduler {
 
 - `Schedule::new(name, call, pattern, timezone, catch_up)` takes the schedule name, a task, durable-function or graph call, a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and the number of missed fires to catch up (1 to 2,147,483,647).
 - `SchedulePattern` has `interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday], hour, minute)`, `monthly(day, hour, minute)` and `cron("5-field expression")`.
-- A schedule fires in its zone. After downtime the newest `catch_up` missed fires run once each, oldest first; older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused: see [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up).
+- A schedule fires in its zone. After downtime the newest `catch_up` missed fires run once each, oldest first; older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused: see [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up).
 - The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`). Set `.priority(n)`, `.start_within(duration)` and `.retention(..)` on the `Schedule`.
 
 ## Run the Scheduler
@@ -106,9 +106,9 @@ pub fn scheduler() -> Scheduler {
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Scheduler};
+use perennial::{Client, Config, Database, Scheduler};
 
-pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
+pub fn build_scheduler_client(database_url: &str) -> Result<Client, perennial::InvalidConfig> {
     let config = Config::new(Database::new(database_url))
         .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)));
     Client::create(definitions(), config)
@@ -119,8 +119,8 @@ Several schedulers never fire one slot twice. A worker whose config has no `.sch
 command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. That is no fault when another
 worker fires them. A client with no worker fires nothing; it can still manage schedules through `app.schedules()`. Data schedules are created with `app.schedules().create(schedule,
 reason)`. The `Schedules` type has `state`, `change`, `remove`, `pause`, `resume`, `fire` and `fires`. See
-[Schedule Config](/horsies/rust/scheduling/schedule-config/).
+[Schedule Config](/perennial/rust/scheduling/schedule-config/).
 
 ## The Next Step
 
-Continue with [Workflow Patterns](/horsies/rust/quick-start/05-workflow-patterns/).
+Continue with [Workflow Patterns](/perennial/rust/quick-start/05-workflow-patterns/).

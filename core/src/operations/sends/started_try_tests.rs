@@ -97,13 +97,15 @@ async fn a_try_whose_statement_waits_goes_on_after_the_bound_of_its_call() {
     let on = Connected::for_test_url(fixture.pool.url(), 4).await;
     let holder = crate::test_support::connect(fixture.pool.url()).await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_attempt_queue IN ACCESS EXCLUSIVE MODE")
+        .batch_execute(
+            "BEGIN; LOCK TABLE perennial.perennial_attempt_queue IN ACCESS EXCLUSIVE MODE",
+        )
         .await
         .expect("take the lock");
     let watcher = crate::test_support::connect(fixture.pool.url()).await;
 
     let give_it_back = async {
-        wait_for_a_lock_wait_on(&watcher, "horsies_attempt_queue").await;
+        wait_for_a_lock_wait_on(&watcher, "perennial_attempt_queue").await;
         tokio::time::sleep(WAIT_OF_THE_TRY).await;
         holder
             .batch_execute("ROLLBACK")

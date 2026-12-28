@@ -10,7 +10,7 @@ tags: [web ui, deployment, authentication, security]
 
 ## Where It Runs
 
-The web UI runs inside any process that has an app (Python `AsyncHorsies`, TypeScript `Horsies`, Rust `Client`). The app needs no `Worker`. A site that serves the UI creates its own app with the `Definitions` of the workers and the `Database` of the cluster. The site has its own connections to the database. It does not share the connections of a worker.
+The web UI runs inside any process that has an app (Python `AsyncPerennial`, TypeScript `Perennial`, Rust `Client`). The app needs no `Worker`. A site that serves the UI creates its own app with the `Definitions` of the workers and the `Database` of the cluster. The site has its own connections to the database. It does not share the connections of a worker.
 
 Run the UI in a process of its own when a worker host must not serve HTTP. The UI reads the database only. A command writes through the same calls that `app.queues`, `app.schedules`, `app.ops` and the run commands make.
 
@@ -29,13 +29,13 @@ The UI app does no authentication. The page and its assets are public to the UI 
 
 Guard the mount before you deploy it:
 
-1. Put an authentication layer in front of the mount: an ASGI middleware (see [Web UI Mount](/horsies/monitoring/web-ui-mount/)), a reverse proxy with its own login, or both.
+1. Put an authentication layer in front of the mount: an ASGI middleware (see [Web UI Mount](/perennial/monitoring/web-ui-mount/)), a reverse proxy with its own login, or both.
 2. Serve it over TLS. The guard of the example reads a bearer token, and a token over plain HTTP is readable.
 3. Start with `allow_commands=False` (TypeScript `allowCommands: false`, Rust `web_ui(false)`). Turn commands on only for the people who may run them. A site can mount two UI apps: a read-only one for many viewers and one with commands for few.
 
 ## The Intent Header
 
-A command route needs the header `X-Horsies-Intent: action` on a `POST`. A request without it gets 403 `INTENT_HEADER_MISSING`. The page sends it. Any other client of the command routes sends it too. The header does not replace authentication.
+A command route needs the header `X-Perennial-Intent: action` on a `POST`. A request without it gets 403 `INTENT_HEADER_MISSING`. The page sends it. Any other client of the command routes sends it too. The header does not replace authentication.
 
 ## Limits
 
@@ -52,7 +52,7 @@ The fleet read behind `GET /metrics` runs at most once per read interval. A scra
 
 ## Schema Gate
 
-A data route first checks the schema of the database. A database with no schema, with a schema of another build, or with a schema that has no version gets a 409 with a closed code that names the cause. The page shows one screen for each cause. See [Web UI Overview](/horsies/monitoring/web-ui-overview/#refusals-at-the-start).
+A data route first checks the schema of the database. A database with no schema, with a schema of another build, or with a schema that has no version gets a 409 with a closed code that names the cause. The page shows one screen for each cause. See [Web UI Overview](/perennial/monitoring/web-ui-overview/#refusals-at-the-start).
 
 ## Versions
 

@@ -231,7 +231,7 @@ async fn read_static_inputs_in(
     }
     let sql = format!(
         "SELECT step_seq, static_input \
-         FROM horsies.{} \
+         FROM perennial.{} \
          WHERE workflow_run_id = $1 AND retention_class_id = $2 \
            AND step_seq = ANY($3::int4[])",
         ctx.leaves.steps

@@ -8,9 +8,9 @@ tags: [graph, workflow, GraphBuilder, joins, nodes, fan-out]
 
 # Graphs
 
-A graph is one of the two forms of a workflow. The other form is a [durable function](/horsies/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
+A graph is one of the two forms of a workflow. The other form is a [durable function](/perennial/concepts/workflows/durable-functions/). A graph is a set of nodes. Each node runs a task, runs a child workflow, waits for a signal or waits for a time. A node says what it waits for. The graph ends by one rule.
 
-A builder function declares the nodes. horsies calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
+A builder function declares the nodes. Perennial calls the builder with the input of the run, so the number of nodes can depend on the input: a fan-out over a list is a loop in the builder. The builder only declares. It runs no task and reads no outside state.
 
 ## An Example
 
@@ -20,8 +20,8 @@ A builder function declares the nodes. horsies calls the builder with the input 
 from dataclasses import dataclass
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AllOf,
     AnyOf,
     AsyncAttempt,
@@ -40,7 +40,7 @@ from horsies import (
     outcomes_of,
     values_of,
 )
-from horsies.sets import NodeOutcome
+from perennial.sets import NodeOutcome
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ class MeasureInput:
     name: str
 
 
-class Corrupt(horsies.Error, code="CORRUPT"):
+class Corrupt(perennial.Error, code="CORRUPT"):
     name: str
 
 
@@ -80,14 +80,14 @@ class StrictInput:
     sizes: tuple[int, ...]
 
 
-@horsies.task("measure", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("measure", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def measure(attempt: AsyncAttempt, input: MeasureInput) -> TaskResult[int, Corrupt]:
     if input.name.startswith("bad"):
         return Err(Corrupt(name=input.name))
     return Ok(len(input.name) * 10)
 
 
-@horsies.task("summarize", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("summarize", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def summarize(attempt: AsyncAttempt, input: SummarizeInput) -> TaskResult[Summary]:
     good = corrupt = unfinished = total = 0
     for outcome in input.outcomes:
@@ -102,17 +102,17 @@ async def summarize(attempt: AsyncAttempt, input: SummarizeInput) -> TaskResult[
     return Ok(Summary(good=good, corrupt=corrupt, unfinished=unfinished, total_bytes=total))
 
 
-@horsies.task("archive", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("archive", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def archive(attempt: AsyncAttempt, input: ArchiveInput) -> TaskResult[str]:
     return Ok(f"archived {input.summary.good} files")
 
 
-@horsies.task("strict_total", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("strict_total", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def strict_total(attempt: AsyncAttempt, input: StrictInput) -> TaskResult[int]:
     return Ok(sum(input.sizes))
 
 
-@horsies.graph(
+@perennial.graph(
     "batch_report",
     version=1,
     execution=Execution.SHARED,
@@ -149,11 +149,11 @@ class CheckInput:
     passes: bool
 
 
-class CheckFailed(horsies.Error, code="CHECK_FAILED"):
+class CheckFailed(perennial.Error, code="CHECK_FAILED"):
     name: str
 
 
-@horsies.signal("go", buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal("go", buffer_limit=2, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(Signal):
     by: str
@@ -170,24 +170,24 @@ class AnnounceInput:
     release: str
 
 
-@horsies.task("check", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("check", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def check(attempt: AsyncAttempt, input: CheckInput) -> TaskResult[str, CheckFailed]:
     if not input.passes:
         return Err(CheckFailed(name=input.name))
     return Ok(input.name)
 
 
-@horsies.task("release", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("release", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def release(attempt: AsyncAttempt, input: ReleaseInput) -> TaskResult[str]:
     return Ok(f"released {input.release} by {input.go.by}")
 
 
-@horsies.task("announce", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("announce", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def announce(attempt: AsyncAttempt, input: AnnounceInput) -> TaskResult[str]:
     return Ok(f"checks started for {input.release}")
 
 
-@horsies.graph(
+@perennial.graph(
     "release_gate",
     version=1,
     execution=Execution.SHARED,
@@ -219,13 +219,13 @@ DEFINITIONS = Definitions(
 )
 ```
 
-`app.py` is the app of the worker, as in [First Graph](/horsies/quick-start/first-graph/):
+`app.py` is the app of the worker, as in [First Graph](/perennial/quick-start/first-graph/):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker, WorkflowPolicy
 
 from graph import DEFINITIONS
 
@@ -236,8 +236,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -245,7 +245,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -258,8 +258,8 @@ import asyncio
 import os
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Err,
@@ -278,11 +278,11 @@ WAIT = timedelta(seconds=30)
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         # Fan out over run-time data. One file is corrupt: its node ends with a declared error.
@@ -334,8 +334,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -395,14 +395,14 @@ failing ('unit', 'lint'): END_JOIN_NOT_MET
 
 ## The Declaration
 
-`@horsies.graph(name, *, version, execution, deadline, check_inputs, ...)` takes five required arguments.
+`@perennial.graph(name, *, version, execution, deadline, check_inputs, ...)` takes five required arguments.
 
 | Argument | Meaning |
 |----------|---------|
 | `name`, `version` | The stored name and the version (1 to 32,767). |
 | `execution` | `Execution.SHARED` or `Execution.ISOLATED`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `timedelta`, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DeadlinePassed`. |
-| `check_inputs` | 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
+| `check_inputs` | 1 to 100 example inputs. `perennial check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
 | `queue`, `retention`, `published`, `end_hooks`, `run_limit`, `other_targets` | As for a durable function. For the targets of the nodes of a graph, see [Node Targets](#node-targets). |
 
@@ -417,9 +417,9 @@ A run of a graph starts only the tasks and workflows that its version lists. The
 - the targets of the nodes that the check inputs build;
 - the definitions in `other_targets`.
 
-`horsies check` reads the source of the builder for this list. A call whose target a variable or an expression gives lists its candidates, by name: `g.task("work", TASKS[kind], input, among=(small, large))`. Without that list the call is refused with `WAIT_TARGETS_NOT_DECLARED`, also beside an `other_targets`. `other_targets` is for a builder object that goes to code that the check does not follow.
+`perennial check` reads the source of the builder for this list. A call whose target a variable or an expression gives lists its candidates, by name: `g.task("work", TASKS[kind], input, among=(small, large))`. Without that list the call is refused with `WAIT_TARGETS_NOT_DECLARED`, also beside an `other_targets`. `other_targets` is for a builder object that goes to code that the check does not follow.
 
-A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. `horsies check` finds a wrong pick when one of the check inputs makes it. The rule is the rule of a durable function: see [Durable Functions](/horsies/concepts/workflows/durable-functions/#declare-wait-targets).
+A run whose builder makes a node outside the list of the version, or outside the `among` of its call (`NODE_DEFINITION_NOT_IN_CANDIDATES`), is quarantined with `GRAPH_BUILD_REFUSED`. `perennial check` finds a wrong pick when one of the check inputs makes it. The rule is the rule of a durable function: see [Durable Functions](/perennial/concepts/workflows/durable-functions/#declare-wait-targets).
 
 ## Nodes
 
@@ -428,7 +428,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | Method | Node |
 |--------|------|
 | `g.task(id, task, input, waits_for=, start_by=, queue=, priority=, publish_as=, end_hooks=)` | Runs a task. With no `waits_for` the node is ready at once. `queue` takes the place of the task's queue, and `priority` (1 to 100, 1 first) the place of the queue's priority. A queue that no definition names is not registered, and the run is quarantined at the node. |
-| `g.child(id, workflow, input, waits_for=, deadline=, priority=, end_hooks=)` | Runs a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
+| `g.child(id, workflow, input, waits_for=, deadline=, priority=, end_hooks=)` | Runs a durable function or a graph as a child run. See [Child Workflows](/perennial/concepts/workflows/subworkflows/). |
 | `g.signal_wait(id, SignalClass, until=, match_key=, waits_for=)` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
@@ -459,7 +459,7 @@ The input of a node can hold the result of an earlier node. The builder writes t
 
 A node that reads the value or the outcome of another node must wait for it. To read an outcome, the source must be a member of the `waits_for` of the node itself. To read a value, the source can also be behind a `g.join` node, and the joins must need it to complete. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
 
-`horsies check` and `AsyncHorsies.create` hold each static node input to the declared input type of its task or child workflow. A value that does not fit is the problem `NODE_INPUT_TYPE_MISMATCH`. A stand-in is held to the same type when the node starts.
+`perennial check` and `AsyncPerennial.create` hold each static node input to the declared input type of its task or child workflow. A value that does not fit is the problem `NODE_INPUT_TYPE_MISMATCH`. A stand-in is held to the same type when the node starts.
 
 ## The End of the Run
 
@@ -467,7 +467,7 @@ A node that reads the value or the outcome of another node must wait for it. To 
 
 - The run ends when every node has ended. If `completes_when` holds then, it ends `COMPLETED` with the output of `output`. A join that holds early does not end the run: with `AnyOf(fast, slow)` the run waits for `slow` too.
 - `completes_when` must need `output` to complete. Otherwise the graph is refused with `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`.
-- When `completes_when` can no longer hold, the run enters its ending and then ends `NotCompleted(EndJoinNotMet)`. No new node starts. Each running attempt finishes and keeps its result. horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
+- When `completes_when` can no longer hold, the run enters its ending and then ends `NotCompleted(EndJoinNotMet)`. No new node starts. Each running attempt finishes and keeps its result. Perennial cancels each waiting step and each open child workflow, and skips every node that has not started. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
 - Every sink node (a node that no other node waits for) must be in `completes_when`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates, as the example does for `strict_total` and `announce`.
 
 A graph has no declared errors: its wait outcome is `Completed(value)`, or a `NotCompleted` with a failure, a cancel, a deadline or `EndJoinNotMet`.
@@ -476,7 +476,7 @@ A graph has no declared errors: its wait outcome is `Completed(value)`, or a `No
 
 A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completes_when` can still hold.
 
-So a node that must run after a failure of `x` needs a `completes_when` that holds without `x`. `horsies check` refuses a node that waits for `x.ended()` when `completes_when` needs `x` to complete, directly or through the nodes after `x`: `ENDED_NODE_REQUIRED_BY_END_JOIN`. After a failure of `x` that node never runs. Wait for `x` itself, or use an output and a `completes_when` that do not need `x`:
+So a node that must run after a failure of `x` needs a `completes_when` that holds without `x`. `perennial check` refuses a node that waits for `x.ended()` when `completes_when` needs `x` to complete, directly or through the nodes after `x`: `ENDED_NODE_REQUIRED_BY_END_JOIN`. After a failure of `x` that node never runs. Wait for `x` itself, or use an output and a `completes_when` that do not need `x`:
 
 <!-- check: skip elided -- two ends of one graph -->
 ```python
@@ -499,6 +499,6 @@ The end rule decides the result of the run.
 
 ## Next Steps
 
-- [Child Workflows](/horsies/concepts/workflows/subworkflows/)
-- [Signals](/horsies/concepts/workflows/signals/)
-- [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/)
+- [Child Workflows](/perennial/concepts/workflows/subworkflows/)
+- [Signals](/perennial/concepts/workflows/signals/)
+- [Workflow Semantics](/perennial/concepts/workflows/workflow-semantics/)

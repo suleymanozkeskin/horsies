@@ -2,7 +2,7 @@
 //! by server: a connection limit (`max_connections`) belongs to a server, not
 //! to a database.
 //!
-//! - The server of the horsies database holds the worker's own connections
+//! - The server of the Perennial database holds the worker's own connections
 //!   ([`WorkerConnectionNeed`]) and the relay connections of every app
 //!   database on that server.
 //! - Every other server holds the relay connections of the app databases on
@@ -72,8 +72,8 @@ impl fmt::Display for ServerAddress {
 /// What the worker itself opens to a server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerOnServer {
-    /// The server of the horsies database: the worker's own connections.
-    HorsiesDatabase(WorkerConnectionNeed),
+    /// The server of the Perennial database: the worker's own connections.
+    PerennialDatabase(WorkerConnectionNeed),
     /// A server of app databases only: the worker opens only their relay
     /// connections to it.
     AppDatabasesOnly,
@@ -92,7 +92,7 @@ pub struct ServerConnectionCount {
 impl ServerConnectionCount {
     pub fn total(&self) -> u64 {
         let own = match &self.worker {
-            WorkerOnServer::HorsiesDatabase(need) => need.total(),
+            WorkerOnServer::PerennialDatabase(need) => need.total(),
             WorkerOnServer::AppDatabasesOnly => 0,
         };
         own + self
@@ -106,7 +106,7 @@ impl ServerConnectionCount {
     /// database's relay. Pure.
     pub fn formula(&self) -> String {
         let own = match &self.worker {
-            WorkerOnServer::HorsiesDatabase(need) => Some(format!(
+            WorkerOnServer::PerennialDatabase(need) => Some(format!(
                 "the worker's own {} ({})",
                 need.total(),
                 need.formula()
@@ -127,23 +127,23 @@ impl ServerConnectionCount {
 }
 
 /// Groups the connections of one worker by server: the server of the
-/// horsies database first (`horsies`, with the worker's own connections),
+/// Perennial database first (`perennial`, with the worker's own connections),
 /// then every other server that a relay connects to, in address order. Each
 /// relay in `relays` (in name order) joins the group of its server. Pure.
 pub fn connections_by_server(
-    horsies: (ServerAddress, WorkerConnectionNeed),
+    perennial: (ServerAddress, WorkerConnectionNeed),
     relays: Vec<(ServerAddress, AppDatabaseRelayConnections)>,
 ) -> Vec<ServerConnectionCount> {
-    let (horsies_server, worker_own) = horsies;
-    let mut horsies_count = ServerConnectionCount {
-        server: horsies_server,
-        worker: WorkerOnServer::HorsiesDatabase(worker_own),
+    let (perennial_server, worker_own) = perennial;
+    let mut perennial_count = ServerConnectionCount {
+        server: perennial_server,
+        worker: WorkerOnServer::PerennialDatabase(worker_own),
         relays: Vec::new(),
     };
     let mut others: BTreeMap<ServerAddress, Vec<AppDatabaseRelayConnections>> = BTreeMap::new();
     for (server, relay) in relays {
-        match server == horsies_count.server {
-            true => horsies_count.relays.push(relay),
+        match server == perennial_count.server {
+            true => perennial_count.relays.push(relay),
             false => others.entry(server).or_default().push(relay),
         }
     }
@@ -154,7 +154,9 @@ pub fn connections_by_server(
             worker: WorkerOnServer::AppDatabasesOnly,
             relays,
         });
-    std::iter::once(horsies_count).chain(other_counts).collect()
+    std::iter::once(perennial_count)
+        .chain(other_counts)
+        .collect()
 }
 
 /// The connections of one worker on one server against the server's usable
@@ -274,9 +276,9 @@ mod tests {
 
     #[test]
     fn urls_with_the_same_hosts_and_ports_reach_one_server_whatever_their_database() {
-        let horsies = server("postgresql://horsies@db.internal:5432/horsies");
+        let perennial = server("postgresql://perennial@db.internal:5432/perennial");
         assert_eq!(
-            horsies,
+            perennial,
             server("postgresql://app:secret@db.internal:5432/orders?application_name=relay")
         );
         assert_eq!(
@@ -284,21 +286,21 @@ mod tests {
             server("postgresql://u@b:5433,a:5432/y")
         );
         assert_ne!(
-            horsies,
-            server("postgresql://horsies@db.internal:5433/horsies")
+            perennial,
+            server("postgresql://perennial@db.internal:5433/perennial")
         );
         assert_ne!(
-            horsies,
-            server("postgresql://horsies@other.internal:5432/horsies")
+            perennial,
+            server("postgresql://perennial@other.internal:5432/perennial")
         );
-        assert_eq!(horsies.to_string(), "db.internal:5432");
+        assert_eq!(perennial.to_string(), "db.internal:5432");
     }
 
     #[test]
-    fn an_app_database_on_the_horsies_server_is_counted_with_the_workers_own_connections() {
-        let horsies = server("postgresql://horsies@db:5432/horsies");
+    fn an_app_database_on_the_perennial_server_is_counted_with_the_workers_own_connections() {
+        let perennial = server("postgresql://perennial@db:5432/perennial");
         let counts = connections_by_server(
-            (horsies.clone(), worker_own()),
+            (perennial.clone(), worker_own()),
             vec![
                 (
                     server("postgresql://app@db2:5432/billing"),
@@ -318,30 +320,30 @@ mod tests {
             totals,
             [("db:5432".to_owned(), 7), ("db2:5432".to_owned(), 1)]
         );
-        let [on_horsies, _] = counts.as_slice() else {
+        let [on_perennial, _] = counts.as_slice() else {
             panic!("two servers expected");
         };
         assert_eq!(
-            on_horsies.worker,
-            WorkerOnServer::HorsiesDatabase(worker_own())
+            on_perennial.worker,
+            WorkerOnServer::PerennialDatabase(worker_own())
         );
         assert_eq!(
-            on_horsies.formula(),
+            on_perennial.formula(),
             "the worker's own 5 (parent pool max_size 3 + listener 1 + worker beat 1 = 5) + \
              app database orders 2 (relay pool 1 + relay LISTEN 1 = 2) = 7"
         );
         let usable_six = server_connection_limit(6, 0, 0).expect("limit");
         assert!(matches!(
-            compare_server_connections(on_horsies.clone(), usable_six),
+            compare_server_connections(on_perennial.clone(), usable_six),
             ServerConnectionFit::ExceedsServer { .. }
         ));
     }
 
     #[test]
     fn app_databases_on_one_server_are_counted_together() {
-        let horsies = server("postgresql://horsies@db:5432/horsies");
+        let perennial = server("postgresql://perennial@db:5432/perennial");
         let counts = connections_by_server(
-            (horsies, worker_own()),
+            (perennial, worker_own()),
             vec![
                 (
                     server("postgresql://app@db2:5432/billing"),
@@ -350,11 +352,11 @@ mod tests {
                 (server("postgresql://app@db2:5432/orders"), polled("orders")),
             ],
         );
-        let [on_horsies, on_db2] = counts.as_slice() else {
+        let [on_perennial, on_db2] = counts.as_slice() else {
             panic!("two servers expected");
         };
-        assert!(on_horsies.relays.is_empty());
-        assert_eq!(on_horsies.total(), 5);
+        assert!(on_perennial.relays.is_empty());
+        assert_eq!(on_perennial.total(), 5);
         assert_eq!(on_db2.worker, WorkerOnServer::AppDatabasesOnly);
         assert_eq!(on_db2.total(), 3);
         let usable_two = server_connection_limit(2, 0, 0).expect("limit");

@@ -10,7 +10,7 @@ import { Client } from "pg";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import {
   attemptClaim,
@@ -71,7 +71,7 @@ function processStopped(pid: number): boolean {
   return listing.status === 0 && listing.stdout.trim().startsWith("T");
 }
 
-async function readWorkerState(app: H.Horsies, workerId: H.WorkerId): Promise<H.WorkerStateCode | undefined> {
+async function readWorkerState(app: H.Perennial, workerId: H.WorkerId): Promise<H.WorkerStateCode | undefined> {
   const health = await app.ops.health();
 
   if (health.kind !== "FOUND") {
@@ -88,7 +88,7 @@ async function readWorkerState(app: H.Horsies, workerId: H.WorkerId): Promise<H.
 }
 
 async function waitWorkerStateById(
-  app: H.Horsies,
+  app: H.Perennial,
   workerId: H.WorkerId,
   target: H.WorkerStateCode,
   options: { readonly bound: H.Duration; readonly what: string },
@@ -130,7 +130,7 @@ function sameCounts(left: readonly string[], right: readonly string[]): boolean 
 }
 
 async function checkStepAttempts(
-  app: H.Horsies,
+  app: H.Perennial,
   stepRuns: ReadonlyMap<string, H.TaskRunRef<ImportIn, Imported, never>>,
   options: { readonly w1: H.WorkerId; readonly w2: H.WorkerId },
 ): Promise<void> {
@@ -161,9 +161,9 @@ async function checkStepAttempts(
     // guarantee: E1
     assert.ok(invariants.isSameId(first.worker, options.w1), `${key}: ${JSON.stringify(first)}`);
     // guarantee: L1
-    assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${key}: ${JSON.stringify(first.end)}`);
+    assert.equal(first.end.kind, "ATTEMPT_ENDED_BY_ENGINE", `${key}: ${JSON.stringify(first.end)}`);
 
-    if (first.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+    if (first.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
       // guarantee: L6
       assert.equal(first.end.code, "ATTEMPT_LOST_WITH_WORKER", `${key}: ${JSON.stringify(first.end)}`);
       assert.equal(first.end.endedBy, "RECOVERY", `${key}: ${JSON.stringify(first.end)}`);
@@ -175,7 +175,7 @@ async function checkStepAttempts(
 }
 
 async function taskSnapshot(
-  app: H.Horsies,
+  app: H.Perennial,
   stepRuns: ReadonlyMap<string, H.TaskRunRef<ImportIn, Imported, never>>,
 ): Promise<Record<string, unknown>> {
   const snapshot: Record<string, unknown> = {};
@@ -189,7 +189,7 @@ async function taskSnapshot(
 
 /** The task runs of the six import steps of `root`, by the key of their item, once each step made its run. */
 async function importStepRuns(
-  app: H.Horsies,
+  app: H.Perennial,
   prog: ReturnType<typeof program>,
   root: invariants.AnyWorkflowRunRef,
 ): Promise<Map<string, H.TaskRunRef<ImportIn, Imported, never>>> {
@@ -265,7 +265,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     );
 
     // The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there and
-    // it is begun, so only the claim fence of horsies can refuse the write.
+    // it is begun, so only the claim fence of Perennial can refuse the write.
     const attemptsAtGate = await taskSnapshot(app, stepRuns);
     const historyAtGate = invariants.plainFacts(await invariants.history(app, root));
     const answers: WriteAnswer[] = [];
@@ -605,9 +605,9 @@ describe("FLT-04 frozen inline and database steps", () => {
         const firstEnd = attempts[0];
 
         assert.ok(firstEnd !== undefined && firstEnd.kind === "ENDED", JSON.stringify(attempts));
-        assert.equal(firstEnd.end.kind, "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(firstEnd));
+        assert.equal(firstEnd.end.kind, "ATTEMPT_ENDED_BY_ENGINE", JSON.stringify(firstEnd));
 
-        if (firstEnd.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+        if (firstEnd.end.kind === "ATTEMPT_ENDED_BY_ENGINE") {
           assert.equal(firstEnd.end.code, "ATTEMPT_LOST_WITH_WORKER", JSON.stringify(firstEnd));
           assert.equal(firstEnd.end.endedBy, "RECOVERY", JSON.stringify(firstEnd));
         }

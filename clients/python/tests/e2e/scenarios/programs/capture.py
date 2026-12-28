@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import GATED_BODY_TIMEOUT, Mode, facts_of, mixed_worker, worker_app
 
@@ -58,18 +58,18 @@ CAPPED_JITTER_ATTEMPTS: Final = 6
 """With `RETRY_BASE` 1 s the delays without a maximum would be 1, 2, 4 and 8 s: the last two are above it."""
 HOLD_GATE: Final = 'tsk01_hold'
 STREAM_GATE: Final = 'tsk01_stream'
-CAPPED: Final = horsies.Queue('tsk01_capped', priority=50, cap=horsies.Cap.at_most(1))
+CAPPED: Final = perennial.Queue('tsk01_capped', priority=50, cap=perennial.Cap.at_most(1))
 ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
 
-PROGRESS: Final = horsies.PublishedValue('tsk01_progress', str)
+PROGRESS: Final = perennial.PublishedValue('tsk01_progress', str)
 
 
-class GatewayBusy(horsies.Error, code='TSK01_GATEWAY_BUSY'):
+class GatewayBusy(perennial.Error, code='TSK01_GATEWAY_BUSY'):
     attempt: int
 
 
-class CardDeclined(horsies.Error, code='TSK01_CARD_DECLINED'):
+class CardDeclined(perennial.Error, code='TSK01_CARD_DECLINED'):
     attempt: int
 
 
@@ -125,21 +125,21 @@ def ending(value: CaptureIn, attempt: int) -> CaptureError | None:
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    capture: horsies.Task[CaptureIn, Captured, Any]
-    capture_wide: horsies.Task[CaptureIn, Captured, Any]
-    hold: horsies.Task[HoldIn, Held, Any]
-    slow_hold: horsies.Task[HoldIn, Held, Any]
-    late_capture: horsies.Task[HoldIn, Held, Any]
-    capture_jitter: horsies.Task[CaptureIn, Captured, Any]
-    capture_capped: horsies.Task[CaptureIn, Captured, Any]
-    stream: horsies.Task[HoldIn, Held, Any]
-    capture_capped_jitter: horsies.Task[CaptureIn, Captured, Any]
+    definitions: perennial.Definitions
+    capture: perennial.Task[CaptureIn, Captured, Any]
+    capture_wide: perennial.Task[CaptureIn, Captured, Any]
+    hold: perennial.Task[HoldIn, Held, Any]
+    slow_hold: perennial.Task[HoldIn, Held, Any]
+    late_capture: perennial.Task[HoldIn, Held, Any]
+    capture_jitter: perennial.Task[CaptureIn, Captured, Any]
+    capture_capped: perennial.Task[CaptureIn, Captured, Any]
+    stream: perennial.Task[HoldIn, Held, Any]
+    capture_capped_jitter: perennial.Task[CaptureIn, Captured, Any]
 
 
-def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.Execution) -> horsies.Task[CaptureIn, Captured, CaptureError]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
-    def capture(attempt: horsies.Attempt, value: CaptureIn) -> horsies.TaskResult[Captured, CaptureError]:
+def _make_capture_blocking(name: str, policy: perennial.Retry, execution: perennial.Execution) -> perennial.Task[CaptureIn, Captured, CaptureError]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
+    def capture(attempt: perennial.Attempt, value: CaptureIn) -> perennial.TaskResult[Captured, CaptureError]:
         facts = facts_of(attempt)
         first, second = attempt.fencing_token, attempt.fencing_token
         if first != second:
@@ -148,7 +148,7 @@ def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.
         for step in (1, 2):
             attempt.output.write(chunk_text(attempt.number, step))
         match attempt.read_published(PROGRESS):
-            case horsies.Published(earlier):
+            case perennial.Published(earlier):
                 earlier_text = str(earlier)
             case _:
                 earlier_text = 'none'
@@ -157,16 +157,16 @@ def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.
             time.sleep(OUTLIVES_FOR.total_seconds())
         failure = ending(value, attempt.number)
         if failure is not None:
-            return horsies.Err(failure)
+            return perennial.Err(failure)
         ledger.apply_effect('capture', value.ref, facts)
-        return horsies.Ok(Captured(ref=value.ref, attempt=attempt.number))
+        return perennial.Ok(Captured(ref=value.ref, attempt=attempt.number))
 
     return capture
 
 
-def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Execution) -> horsies.Task[CaptureIn, Captured, CaptureError]:
-    @horsies.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
-    async def capture(attempt: horsies.AsyncAttempt, value: CaptureIn) -> horsies.TaskResult[Captured, CaptureError]:
+def _make_capture_async(name: str, policy: perennial.Retry, execution: perennial.Execution) -> perennial.Task[CaptureIn, Captured, CaptureError]:
+    @perennial.task(name, execution=execution, timeout=BODY_TIMEOUT_LONG, retry=policy, published=(PROGRESS,))
+    async def capture(attempt: perennial.AsyncAttempt, value: CaptureIn) -> perennial.TaskResult[Captured, CaptureError]:
         facts = facts_of(attempt)
         first, second = attempt.fencing_token, attempt.fencing_token
         if first != second:
@@ -175,7 +175,7 @@ def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Exe
         for step in (1, 2):
             await attempt.output.write(chunk_text(attempt.number, step))
         match await attempt.read_published(PROGRESS):
-            case horsies.Published(earlier):
+            case perennial.Published(earlier):
                 earlier_text = str(earlier)
             case _:
                 earlier_text = 'none'
@@ -184,9 +184,9 @@ def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Exe
             await asyncio.sleep(OUTLIVES_FOR.total_seconds())
         failure = ending(value, attempt.number)
         if failure is not None:
-            return horsies.Err(failure)
+            return perennial.Err(failure)
         await ledger.apply_effect_async('capture', value.ref, facts)
-        return horsies.Ok(Captured(ref=value.ref, attempt=attempt.number))
+        return perennial.Ok(Captured(ref=value.ref, attempt=attempt.number))
 
     return capture
 
@@ -194,20 +194,20 @@ def _make_capture_async(name: str, policy: horsies.Retry, execution: horsies.Exe
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    retry = horsies.Retry.exponential(
+    retry = perennial.Retry.exponential(
         max_attempts=RETRY_ATTEMPTS, base=RETRY_BASE, max_delay=RETRY_MAX_DELAY, jitter_pct=0, on=(GatewayBusy,)
     )
-    wide_retry = horsies.Retry.exponential(
+    wide_retry = perennial.Retry.exponential(
         max_attempts=RETRY_ATTEMPTS, base=WIDE_RETRY_BASE, max_delay=RETRY_MAX_DELAY, jitter_pct=0, on=(GatewayBusy,)
     )
-    jitter_retry = horsies.Retry.exponential(
+    jitter_retry = perennial.Retry.exponential(
         max_attempts=RETRY_ATTEMPTS, base=JITTER_RETRY_BASE, max_delay=RETRY_MAX_DELAY, jitter_pct=JITTER_PERCENT,
         on=(GatewayBusy,),
     )
-    capped_retry = horsies.Retry.exponential(
+    capped_retry = perennial.Retry.exponential(
         max_attempts=CAPPED_ATTEMPTS, base=RETRY_BASE, max_delay=CAPPED_MAX_DELAY, jitter_pct=0, on=(GatewayBusy,)
     )
-    capped_jitter_retry = horsies.Retry.exponential(
+    capped_jitter_retry = perennial.Retry.exponential(
         max_attempts=CAPPED_JITTER_ATTEMPTS, base=RETRY_BASE, max_delay=CAPPED_MAX_DELAY, jitter_pct=JITTER_PERCENT,
         on=(GatewayBusy,),
     )
@@ -217,36 +217,36 @@ def program(mode: Mode) -> Program:
         capture_jitter = _make_capture_blocking('tsk01_capture_jitter', jitter_retry, execution)
         capture_capped = _make_capture_blocking('tsk01_capture_capped', capped_retry, execution)
 
-        @horsies.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def stream(attempt: horsies.Attempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def stream(attempt: perennial.Attempt, value: HoldIn) -> perennial.TaskResult[Held]:
             attempt.output.write(chunk_text(attempt.number, 1))
             ledger.record_start('stream', value.ref, facts_of(attempt))
             closed = ledger.wait_gate(STREAM_GATE)
             if closed is not None:
                 raise RuntimeError(f'stream {value.ref}: the gate {closed.gate} was never opened')
             attempt.output.write(chunk_text(attempt.number, 2))
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
         capture_wide = _make_capture_blocking('tsk01_capture_wide', wide_retry, execution)
 
-        @horsies.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        def hold(attempt: horsies.Attempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def hold(attempt: perennial.Attempt, value: HoldIn) -> perennial.TaskResult[Held]:
             ledger.record_start('hold', value.ref, facts_of(attempt))
             closed = ledger.wait_gate(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'hold {value.ref}: the gate {closed.gate} was never opened')
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
-        @horsies.task('tsk01_slow_hold', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
-        def slow_hold(attempt: horsies.Attempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_slow_hold', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
+        def slow_hold(attempt: perennial.Attempt, value: HoldIn) -> perennial.TaskResult[Held]:
             ledger.record_start('slow_hold', value.ref, facts_of(attempt))
             time.sleep(SLOW_FOR.total_seconds())
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
-        @horsies.task('tsk01_late_capture', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
-        def late_capture(attempt: horsies.Attempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_late_capture', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
+        def late_capture(attempt: perennial.Attempt, value: HoldIn) -> perennial.TaskResult[Held]:
             ledger.record_start('late_capture', value.ref, facts_of(attempt))
             ledger.apply_effect('late_capture', value.ref, facts_of(attempt))
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
     else:
         capture_capped_jitter = _make_capture_async('tsk01_capture_capped_jitter', capped_jitter_retry, execution)
@@ -254,38 +254,38 @@ def program(mode: Mode) -> Program:
         capture_jitter = _make_capture_async('tsk01_capture_jitter', jitter_retry, execution)
         capture_capped = _make_capture_async('tsk01_capture_capped', capped_retry, execution)
 
-        @horsies.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        async def stream(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def stream(attempt: perennial.AsyncAttempt, value: HoldIn) -> perennial.TaskResult[Held]:
             await attempt.output.write(chunk_text(attempt.number, 1))
             await ledger.record_start_async('stream', value.ref, facts_of(attempt))
             closed = await ledger.wait_gate_async(STREAM_GATE)
             if closed is not None:
                 raise RuntimeError(f'stream {value.ref}: the gate {closed.gate} was never opened')
             await attempt.output.write(chunk_text(attempt.number, 2))
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
         capture_wide = _make_capture_async('tsk01_capture_wide', wide_retry, execution)
 
-        @horsies.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
-        async def hold(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def hold(attempt: perennial.AsyncAttempt, value: HoldIn) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('hold', value.ref, facts_of(attempt))
             closed = await ledger.wait_gate_async(HOLD_GATE)
             if closed is not None:
                 raise RuntimeError(f'hold {value.ref}: the gate {closed.gate} was never opened')
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
-        @horsies.task('tsk01_slow_hold', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
-        async def slow_hold(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_slow_hold', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
+        async def slow_hold(attempt: perennial.AsyncAttempt, value: HoldIn) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('slow_hold', value.ref, facts_of(attempt))
             await asyncio.sleep(SLOW_FOR.total_seconds())
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
-        @horsies.task('tsk01_late_capture', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
-        async def late_capture(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+        @perennial.task('tsk01_late_capture', execution=execution, timeout=BODY_TIMEOUT_LONG, queue=CAPPED)
+        async def late_capture(attempt: perennial.AsyncAttempt, value: HoldIn) -> perennial.TaskResult[Held]:
             await ledger.record_start_async('late_capture', value.ref, facts_of(attempt))
             await ledger.apply_effect_async('late_capture', value.ref, facts_of(attempt))
-            return horsies.Ok(Held(ref=value.ref))
+            return perennial.Ok(Held(ref=value.ref))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(capture, capture_wide, hold, slow_hold, late_capture, capture_jitter, capture_capped, stream,
                capture_capped_jitter)
     )
@@ -296,12 +296,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'tsk01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app of a mode (isolated, shared_async, shared_thread)."""
     for mode in Mode:
         if name == f'app_{mode.value}':

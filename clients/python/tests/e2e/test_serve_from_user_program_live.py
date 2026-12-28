@@ -1,5 +1,5 @@
 # pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Live workers started by the user's own program (`app.serve()`, no `horsies worker`): every kind of seat boots a child
+"""Live workers started by the user's own program (`app.serve()`, no `perennial worker`): every kind of seat boots a child
 that runs the program again with the interpreter options and the arguments of the worker."""
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ import psycopg
 import pytest
 from psycopg import sql
 
-import horsies
-import horsies._core as _core
+import perennial
+import perennial._core as _core
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import test_task_processes_live as helpers
 from tests.e2e.serve_programs import serve_tasks, starts_a_program_app
@@ -32,7 +32,7 @@ _BOOT_REFUSAL_SECONDS = 90
 
 
 def _worker_environment(db_url: str, extra: dict[str, str] | None) -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if key != 'HORSIES_APP_LOCATOR'}
+    env = {key: value for key, value in os.environ.items() if key != 'PERENNIAL_APP_LOCATOR'}
     env['DATABASE_URL'] = db_url
     env['PYTHONPATH'] = str(_PY_ROOT)
     env['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -70,7 +70,7 @@ async def _program_worker(
                     child.kill()
 
 
-async def _facts_of_each_seat(app: horsies.AsyncHorsies) -> dict[str, serve_tasks.ChildFacts]:
+async def _facts_of_each_seat(app: perennial.AsyncPerennial) -> dict[str, serve_tasks.ChildFacts]:
     found: dict[str, serve_tasks.ChildFacts] = {}
     for kind, task in (
         ('isolated', serve_tasks.isolated_facts),
@@ -78,7 +78,7 @@ async def _facts_of_each_seat(app: horsies.AsyncHorsies) -> dict[str, serve_task
         ('shared_thread', serve_tasks.shared_thread_facts),
     ):
         out = await helpers._end(app, await helpers._sent(app, task, kind), seconds=60)
-        assert isinstance(out, horsies.Completed), (kind, out)
+        assert isinstance(out, perennial.Completed), (kind, out)
         found[kind] = out.value
     return found
 
@@ -135,7 +135,7 @@ async def test_a_program_started_with_dash_m_runs_again_as_a_module_in_each_chil
 
 _OWN_PROGRAM = 'from tests.e2e.serve_programs.serve_blocking_script import main\nraise SystemExit(main())\n'
 _WORKER_COMMAND = (
-    'from horsies.core.cli import main\n'
+    'from perennial.core.cli import main\n'
     "raise SystemExit(main(['worker', 'tests.e2e.serve_programs.vendored_app:app']))\n"
 )
 
@@ -143,21 +143,21 @@ _WORKER_COMMAND = (
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('program', [_OWN_PROGRAM, _WORKER_COMMAND], ids=['its-own-serve', 'the-worker-command'])
-async def test_a_program_that_finds_horsies_in_a_vendor_folder_starts_its_children(
+async def test_a_program_that_finds_perennial_in_a_vendor_folder_starts_its_children(
     db_url: str, tmp_path: pathlib.Path, program: str
 ) -> None:
-    """The interpreter of the worker finds no `horsies`: `-S` leaves out the site-packages and `-E` the `PYTHONPATH`. The
+    """The interpreter of the worker finds no `perennial`: `-S` leaves out the site-packages and `-E` the `PYTHONPATH`. The
     program adds the folders itself, and only its children get them from the worker."""
     vendor = tmp_path / 'vendor'
     vendor.mkdir()
-    (vendor / 'horsies').symlink_to(pathlib.Path(horsies.__file__).parent, target_is_directory=True)
+    (vendor / 'perennial').symlink_to(pathlib.Path(perennial.__file__).parent, target_is_directory=True)
     folders = [str(vendor), str(_PY_ROOT), *site.getsitepackages()]
     script = tmp_path / 'vendored_worker.py'
     body = program.replace('\n', '\n    ')
     script.write_text(f"import sys\nsys.path[1:1] = {folders!r}\nif __name__ == '__main__':\n    {body}", encoding='utf-8')
     # `-c` finds the modules of the current folder, so the control runs in a folder that has none.
     without = subprocess.run(  # noqa: ASYNC221 -- a short interpreter run
-        [sys.executable, '-E', '-S', '-c', 'import horsies'], cwd=tmp_path, capture_output=True, text=True, check=False
+        [sys.executable, '-E', '-S', '-c', 'import perennial'], cwd=tmp_path, capture_output=True, text=True, check=False
     )
     assert 'No module named' in without.stderr, without
     async with _program_worker(['-E', '-S', str(script)], db_url, tmp_path) as worker:
@@ -233,17 +233,17 @@ async def test_a_program_that_serves_a_second_app_is_refused_and_no_child_runs_t
 @pytest.mark.asyncio
 async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url: str, tmp_path: pathlib.Path) -> None:
     program = (
-        'import asyncio, horsies\n'
+        'import asyncio, perennial\n'
         'from tests.e2e.serve_programs import serve_tasks\n'
         'async def main():\n'
-        '    created = horsies.AsyncHorsies.create(serve_tasks.DEFINITIONS, database=serve_tasks.database(), '
+        '    created = perennial.AsyncPerennial.create(serve_tasks.DEFINITIONS, database=serve_tasks.database(), '
         'worker=serve_tasks.build_worker())\n'
         '    async with created.value as app:\n'
         '        return await app.serve()\n'
         'result = asyncio.run(main())\n'
         'print(repr(result))\n'
-        'print("field=" + (result.error.field if isinstance(result, horsies.Err) else ""))\n'
-        'raise SystemExit(0 if isinstance(result, horsies.Ok) else 1)\n'
+        'print("field=" + (result.error.field if isinstance(result, perennial.Err) else ""))\n'
+        'raise SystemExit(0 if isinstance(result, perennial.Ok) else 1)\n'
     )
     async with _program_worker(['-c', program], db_url, tmp_path) as worker:
         code = await helpers_wait_for_exit(worker)
@@ -271,11 +271,11 @@ async def test_a_second_serve_at_the_same_time_is_a_defect_and_the_first_worker_
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_a_program_that_a_task_of_horsies_worker_starts_serves_its_own_app_in_its_children(
+async def test_a_program_that_a_task_of_perennial_worker_starts_serves_its_own_app_in_its_children(
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
     script = str(_PROGRAMS / 'serve_async_script.py')
-    command = ['-m', 'horsies.core.cli', 'worker', 'tests.e2e.serve_programs.starts_a_program_app:app']
+    command = ['-m', 'perennial.core.cli', 'worker', 'tests.e2e.serve_programs.starts_a_program_app:app']
     admin_url, name, program_url = create_temp_database()
     program = starts_a_program_app.ProgramToRun(
         script=script,
@@ -298,7 +298,7 @@ async def test_a_program_that_a_task_of_horsies_worker_starts_serves_its_own_app
     finally:
         drop_temp_database(admin_url, name)
     assert {facts.main_file for facts in found.values()} == {script}, found
-    assert isinstance(ended, horsies.Completed) and ended.value == 0, (ended, pathlib.Path(program.output_file).read_text())
+    assert isinstance(ended, perennial.Completed) and ended.value == 0, (ended, pathlib.Path(program.output_file).read_text())
 
 
 @pytest.mark.e2e
@@ -308,9 +308,9 @@ async def test_a_drained_worker_ends_its_serve_with_the_drain_as_the_cause(db_ur
         async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
             await _wait_for_live_worker(app, timeout_s=60)
             health = await app.ops.health()
-            assert isinstance(health, horsies.Found) and len(health.value.workers) == 1, health
+            assert isinstance(health, perennial.Found) and len(health.value.workers) == 1, health
             drained = await app.ops.drain_worker(health.value.workers[0].id, reason='the test drains the worker')
-            assert isinstance(drained, horsies.Applied), drained
+            assert isinstance(drained, perennial.Applied), drained
         code = await helpers_wait_for_exit(worker)
     out = (tmp_path / 'out.log').read_text(encoding='utf-8')
     assert code == 0, (code, out)
@@ -333,7 +333,7 @@ async def test_a_program_that_serves_again_after_a_refusal_still_delivers_notice
     away = f'{name}_away'
     notices = tmp_path / 'notices.log'
     program = [str(_PROGRAMS / 'serve_again_script.py')]
-    extra_env = {'HORSIES_NOTICE_MARKER_FILE': str(notices)}
+    extra_env = {'PERENNIAL_NOTICE_MARKER_FILE': str(notices)}
 
     def was_refused() -> bool:
         return 'refused: DATABASE_DROPPED' in (tmp_path / 'out.log').read_text(encoding='utf-8')

@@ -9,7 +9,7 @@ from typing import Any, Final
 
 import pytest
 
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -44,8 +44,8 @@ DOWNTIME: Final = 4 * EVERY + timedelta(seconds=1)
 """The scheduler is down for more than `SYNC_CATCH_UP` fire times, so some are skipped."""
 SCHEDULES: Final = ('rollup', 'sync', 'quota')
 ALLOWED_REFUSALS: Final = {
-    'rollup': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}), 'sync': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED}),
-    'quota': frozenset({horsies.FireRefusalCode.ID_RANGE_CLOSED, horsies.FireRefusalCode.RUN_LIMIT_FULL}),
+    'rollup': frozenset({perennial.FireRefusalCode.ID_RANGE_CLOSED}), 'sync': frozenset({perennial.FireRefusalCode.ID_RANGE_CLOSED}),
+    'quota': frozenset({perennial.FireRefusalCode.ID_RANGE_CLOSED, perennial.FireRefusalCode.RUN_LIMIT_FULL}),
 }
 """The refusals that a schedule may have: the fire times met before the worker opened the id range of the new database, and
 for the limited `quota` the fire times that met the one open run (the first run needs a booting seat, the holder holds)."""
@@ -77,7 +77,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
 
-        async def caught_up() -> list[horsies.FiredRun] | None:
+        async def caught_up() -> list[perennial.FiredRun] | None:
             after = [f for f in await fires_of(app, 'sync') if f.fire_time > last_before]
             return after if len(after) >= SYNC_CATCH_UP + 1 else None
 
@@ -89,59 +89,59 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         # A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
         holder_start = await database_time(app)
 
-        async def take_the_place() -> horsies.Started[horsies.DurableRunRef[QuotaIn, Done, object]] | None:
+        async def take_the_place() -> perennial.Started[perennial.DurableRunRef[QuotaIn, Done, object]] | None:
             started = await when_range_open(lambda: app.start(prog.quota_check, QuotaIn(label='holder', hold=True)))
             match started:
-                case horsies.Started():
+                case perennial.Started():
                     return started
-                case horsies.NotStarted(reason=horsies.RunLimitFull()):
+                case perennial.NotStarted(reason=perennial.RunLimitFull()):
                     return None  # a scheduled run holds the place for now: try again
                 case other:
                     raise AssertionError(f'the holder start gave {other}')
 
         held = await wait_until(take_the_place, bound=STEP_BOUND, what='the holder taking the only quota place')
 
-        async def refused() -> horsies.FireRefused | None:
+        async def refused() -> perennial.FireRefused | None:
             for entry in await history_of(app, 'quota'):
                 if (
-                    isinstance(entry, horsies.FireRefused) and entry.code is horsies.FireRefusalCode.RUN_LIMIT_FULL
+                    isinstance(entry, perennial.FireRefused) and entry.code is perennial.FireRefusalCode.RUN_LIMIT_FULL
                     and entry.fire_time > holder_start
                 ):
                     return entry
             return None
 
         refusal = await wait_until(refused, bound=STEP_BOUND, what='a refused fire of quota')
-        places = await app.limits.list_runs(QUOTA_LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
+        places = await app.limits.list_runs(QUOTA_LIMIT_NAME, role=perennial.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
         # guarantee: T06p
-        assert isinstance(places, horsies.Found) and [p.run_id for p in places.value.items] == [held.run.id], places
+        assert isinstance(places, perennial.Found) and [p.run_id for p in places.value.items] == [held.run.id], places
         ledger.open_gate(scenario.url, QUOTA_HOLD_GATE)
         # guarantee: T07p
-        assert await app.wait(held.run, max_wait=STEP_BOUND) == horsies.Completed(Done(label='holder'))
-        quota_fired = len([e for e in await history_of(app, 'quota') if isinstance(e, horsies.FiredRun)])
+        assert await app.wait(held.run, max_wait=STEP_BOUND) == perennial.Completed(Done(label='holder'))
+        quota_fired = len([e for e in await history_of(app, 'quota') if isinstance(e, perennial.FiredRun)])
         await wait_fires(app, 'quota', quota_fired + 2, allowed=ALLOWED_REFUSALS['quota'])
         same_time = [e for e in await history_of(app, 'quota') if e.fire_time == refusal.fire_time]
         # guarantee: T08p
-        assert len(same_time) == 1 and isinstance(same_time[0], horsies.FireRefused), same_time
+        assert len(same_time) == 1 and isinstance(same_time[0], perennial.FireRefused), same_time
 
         # The scheduler fires `rollup` while no worker can take its wake-up: the run is committed and its graph is not
         # built. A worker builds it after the queue resumes.
         paused_rollup = await app.queues.pause(ROLLUP_QUEUE.name, reason='sch01: no worker builds the rollup graph')
-        assert isinstance(paused_rollup, horsies.Applied), paused_rollup
+        assert isinstance(paused_rollup, perennial.Applied), paused_rollup
         paused_at = await database_time(app)
 
-        async def fired_while_paused() -> horsies.FiredRun | None:
+        async def fired_while_paused() -> perennial.FiredRun | None:
             return next((f for f in await fires_of(app, 'rollup') if f.fire_time > paused_at), None)
 
         unbuilt_fire = await wait_until(fired_while_paused, bound=STEP_BOUND, what='a rollup fire while its queue is paused')
-        assert isinstance(unbuilt_fire.run_id, horsies.WorkflowRunId), unbuilt_fire
+        assert isinstance(unbuilt_fire.run_id, perennial.WorkflowRunId), unbuilt_fire
         unbuilt_ref = prog.daily_rollup.ref(unbuilt_fire.run_id)
         builds_while_paused = len(rollup_build_pids(scenario.url))
         unbuilt_step = await app.step(unbuilt_ref, 'roll', prog.rollup_node)
         # guarantee: T06p
-        assert isinstance(unbuilt_step, horsies.NotRead) and isinstance(unbuilt_step.reason, horsies.GraphNotBuiltYet), unbuilt_step
+        assert isinstance(unbuilt_step, perennial.NotRead) and isinstance(unbuilt_step.reason, perennial.GraphNotBuiltYet), unbuilt_step
         resumed_rollup = await app.queues.resume(ROLLUP_QUEUE.name, reason='sch01: a worker builds the rollup graph')
-        assert isinstance(resumed_rollup, horsies.Applied), resumed_rollup
-        assert await app.wait(unbuilt_ref, max_wait=STEP_BOUND) == horsies.Completed(Done(label='rollup'))
+        assert isinstance(resumed_rollup, perennial.Applied), resumed_rollup
+        assert await app.wait(unbuilt_ref, max_wait=STEP_BOUND) == perennial.Completed(Done(label='rollup'))
         # guarantee: T06p
         assert len(rollup_build_pids(scenario.url)) > builds_while_paused, builds_while_paused
 
@@ -149,24 +149,24 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         for name in SCHEDULES:
             stopped = await app.schedules.pause(name, reason='scenario end')
             # guarantee: SC9
-            assert isinstance(stopped, horsies.Applied), stopped
+            assert isinstance(stopped, perennial.Applied), stopped
         await pass_database_time(app, timedelta(seconds=2), 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
-            not_stopped = horsies.RunFilter.open_workflow_runs(
-                states=frozenset({horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING})
+            not_stopped = perennial.RunFilter.open_workflow_runs(
+                states=frozenset({perennial.WorkflowRunStateCode.ACTIVE, perennial.WorkflowRunStateCode.ENDING})
             )
             found = await app.ops.list_runs(not_stopped, page_size=inv.PAGE_SIZE)
             # guarantee: D20p
-            assert isinstance(found, horsies.Found), found
+            assert isinstance(found, perennial.Found), found
             if found.value.items:
                 return None
-            live = await app.ops.list_runs(horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.CLAIMED, horsies.TaskRunStateCode.RUNNING, horsies.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
+            live = await app.ops.list_runs(perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.CLAIMED, perennial.TaskRunStateCode.RUNNING, perennial.TaskRunStateCode.CANCELLING})), page_size=inv.PAGE_SIZE)
             waiting = await app.ops.list_runs(
-                horsies.RunFilter.open_task_runs(states=frozenset({horsies.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
+                perennial.RunFilter.open_task_runs(states=frozenset({perennial.TaskRunStateCode.WAITING})), page_size=inv.PAGE_SIZE
             )
             # guarantee: R27p
-            assert isinstance(live, horsies.Found) and isinstance(waiting, horsies.Found)
+            assert isinstance(live, perennial.Found) and isinstance(waiting, perennial.Found)
             return True if not (live.value.items or waiting.value.items) else None
 
         await wait_until(runs_ended, bound=STEP_BOUND, what='the fired runs and the hook runs ended')
@@ -188,14 +188,14 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 
         # lineage and outcome_everywhere for each fired run: its schedule fire time as origin, and its exact
         # completed value through wait, state, end event and feed.
-        fresh_reads: list[tuple[Any, object]] = [(held.run, horsies.Completed(Done(label='holder')))]
+        fresh_reads: list[tuple[Any, object]] = [(held.run, perennial.Completed(Done(label='holder')))]
         for name, target in (('rollup', prog.daily_rollup), ('sync', prog.sync_accounts), ('quota', prog.quota_check)):
             for fire in fired[name]:
-                assert isinstance(fire.run_id, horsies.WorkflowRunId), fire
+                assert isinstance(fire.run_id, perennial.WorkflowRunId), fire
                 ref = target.ref(fire.run_id)
-                await inv.check_origin(app, ref, horsies.ScheduledFire(schedule=name, fire_time=fire.fire_time))
-                expected = horsies.Completed(Done(label=name))
-                await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, expected)
+                await inv.check_origin(app, ref, perennial.ScheduledFire(schedule=name, fire_time=fire.fire_time))
+                expected = perennial.Completed(Done(label=name))
+                await inv.check_workflow_end(app, ref, perennial.RunEndKind.COMPLETED, expected)
                 fresh_reads.append((ref, expected))
         ended_quota_map = {f.run_id.to_text(): f.run_id for f in fired['quota']} | {held.run.id.to_text(): held.run.id}
         ended_quota_runs = set(ended_quota_map)
@@ -204,18 +204,18 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
         assert len(hooks) == len(ended_quota_runs), (len(hooks), len(ended_quota_runs))
         origins = set()
         for item in hooks:
-            assert isinstance(item.run_id, horsies.WorkflowRunId), item
+            assert isinstance(item.run_id, perennial.WorkflowRunId), item
             ref = prog.quota_report.ref(item.run_id)
             state = await app.state(ref)
-            assert isinstance(state, horsies.Found) and isinstance(state.value.origin, horsies.EndHookOf), state
+            assert isinstance(state, perennial.Found) and isinstance(state.value.origin, perennial.EndHookOf), state
             origin = state.value.origin
             run_id = origin.run_id.to_text() if hasattr(origin.run_id, 'to_text') else str(origin.run_id)
             assert run_id in ended_quota_map, origin
-            assert origin == horsies.EndHookOf(run_id=ended_quota_map[run_id], step=None), origin
+            assert origin == perennial.EndHookOf(run_id=ended_quota_map[run_id], step=None), origin
             origins.add(run_id)
             hook_end = await app.wait(ref, max_wait=STEP_BOUND)
-            assert hook_end == horsies.Completed(Done(label=run_id)), (run_id, hook_end)
-            await inv.check_workflow_end(app, ref, horsies.RunEndKind.COMPLETED, hook_end)
+            assert hook_end == perennial.Completed(Done(label=run_id)), (run_id, hook_end)
+            await inv.check_workflow_end(app, ref, perennial.RunEndKind.COMPLETED, hook_end)
             fresh_reads.append((ref, hook_end))
         assert origins == ended_quota_runs, (origins, ended_quota_runs)
 

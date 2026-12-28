@@ -390,7 +390,7 @@ fn quarantined_durable_detail() -> WorkflowDetailView {
         open_waits: vec![open_wait(
             5,
             WorkflowStepKind::WaitForFirst,
-            &["approval", "horsies.end_request"],
+            &["approval", "perennial.end_request"],
             Some(at_second(3_000)),
         )],
         signals: vec![waiting_signal("note", 70)],

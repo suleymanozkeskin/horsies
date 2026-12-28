@@ -260,11 +260,13 @@ fn failed_end(
 
 /// The entries of `task_run_id` in the attempt queue.
 async fn entries_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
-    sql::query_scalar("SELECT count(*) FROM horsies.horsies_attempt_queue WHERE task_run_id = $1")
-        .bind(task_run_id)
-        .fetch_one(&fx.pool)
-        .await
-        .expect("the count of the entries")
+    sql::query_scalar(
+        "SELECT count(*) FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
+    )
+    .bind(task_run_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("the count of the entries")
 }
 
 /// Asserts that `written` ended the run of `fence` as failed with `code`, a
@@ -348,7 +350,10 @@ async fn an_end_that_breaks_a_constraint_of_the_end_table_ends_its_run_with_the_
 
     let written = write_held_end(&batcher, &ends, end).await;
 
-    let texts = ["is not stored", "horsies_task_run_ends_stop_ends_cancelled"];
+    let texts = [
+        "is not stored",
+        "perennial_task_run_ends_stop_ends_cancelled",
+    ];
     let code = BuiltInCode::ResultRefusedByDatabase;
     assert_replaced(&fx, &written, stopped, code, texts).await;
 }

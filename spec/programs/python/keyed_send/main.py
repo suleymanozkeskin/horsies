@@ -3,9 +3,9 @@
 import asyncio
 from datetime import timedelta
 
-from horsies import (
+from perennial import (
     AlreadySent,
-    AsyncHorsies,
+    AsyncPerennial,
     BuiltInFailure,
     Cancelled,
     Completed,
@@ -23,7 +23,7 @@ from horsies import (
     StillOpen,
     TaskRunRef,
 )
-from horsies.sets import KeyedSendOutcome
+from perennial.sets import KeyedSendOutcome
 
 from .app import build_sender_app
 from .domain import ReportFormat, ReportInput, ReportReady
@@ -50,7 +50,7 @@ def run_of_send(outcome: KeyedSendOutcome[ReportRun], key_text: str, step: str) 
             raise SystemExit(f"{step} reply lost ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
 
-async def send_report(app: AsyncHorsies, request: ReportInput) -> ReportRun:
+async def send_report(app: AsyncPerennial, request: ReportInput) -> ReportRun:
     """Sends with the key `report-<id>`. A lost reply is repaired once: a keyed write is repaired by the same call."""
     key_text = f"report-{request.report_id}"
     key = Once(key_text, keep=timedelta(days=1))
@@ -63,7 +63,7 @@ async def send_report(app: AsyncHorsies, request: ReportInput) -> ReportRun:
             return run_of_send(first, key_text, "send")
 
 
-async def wait_for_report(app: AsyncHorsies, run: ReportRun) -> None:
+async def wait_for_report(app: AsyncPerennial, run: ReportRun) -> None:
     match await app.wait(run, max_wait=WAIT_LIMIT):
         case Completed(report):
             print(f"report ready: {report.download_url}")
@@ -83,7 +83,7 @@ async def wait_for_report(app: AsyncHorsies, run: ReportRun) -> None:
             raise SystemExit(f"wait refused ({reason.code}, retry {reason.retry}): {reason.detail}")
 
 
-async def request_report(app: AsyncHorsies, request: ReportInput) -> None:
+async def request_report(app: AsyncPerennial, request: ReportInput) -> None:
     run = await send_report(app, request)
     await wait_for_report(app, run)
 
@@ -95,7 +95,7 @@ async def main() -> None:
             async with app:
                 await request_report(app, request)
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 //! Renders `src/_catalog/wire_test_runtime.ts`: wire encoders and decoders for
-//! the seven `TestRuntime` wire operations (`horsies_core::testing::wire`).
+//! the seven `TestRuntime` wire operations (`perennial_core::testing::wire`).
 
-use horsies_core::testing::wire::TestOperation;
+use perennial_core::testing::wire::TestOperation;
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{import_types, import_values, module_text, string_literal};

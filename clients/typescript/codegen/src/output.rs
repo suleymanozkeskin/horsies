@@ -285,7 +285,7 @@ mod tests {
     /// A fresh, empty folder under the system temp folder for one test.
     fn scratch_folder(test: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!(
-            "horsies-typescript-codegen-{test}-{}",
+            "perennial-typescript-codegen-{test}-{}",
             std::process::id()
         ));
         let _absent_is_fine = std::fs::remove_dir_all(&folder);

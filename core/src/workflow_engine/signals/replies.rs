@@ -164,19 +164,19 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
          SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
                 o.envelope AS reply_value, \
                 sg.signal_seq, sg.consumed_by_step_seq \
-         FROM horsies.{runs} r \
-         LEFT JOIN horsies.{signals} sg \
+         FROM perennial.{runs} r \
+         LEFT JOIN perennial.{signals} sg \
            ON sg.workflow_run_id = r.id AND sg.dedup_digest = $2 AND sg.retention_class_id = $3 \
-         LEFT JOIN horsies.{replies} rep \
+         LEFT JOIN perennial.{replies} rep \
            ON rep.workflow_run_id = r.id AND rep.dedup_digest = $2 AND rep.retention_class_id = $3 \
-         LEFT JOIN horsies.{outcomes} o \
+         LEFT JOIN perennial.{outcomes} o \
            ON o.workflow_run_id = r.id AND o.step_seq = rep.step_seq AND o.retention_class_id = $3 \
          WHERE r.id = $1 AND r.retention_class_id = $3",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_runs", &leaves.run),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
-            ("horsies_workflow_run_signals", &leaves.signals),
-            ("horsies_workflow_run_signal_replies", &leaves.replies),
+            ("perennial_workflow_runs", &leaves.run),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_signals", &leaves.signals),
+            ("perennial_workflow_run_signal_replies", &leaves.replies),
         ]),
         runs = leaves.run,
         signals = leaves.signals,
@@ -251,22 +251,22 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
         "{in_drop_order}\
          SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \
                 rep.step_seq AS reply_step, o.reply_bytes AS reply_value \
-         FROM horsies.{runs} r \
+         FROM perennial.{runs} r \
          CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS u(dedup_digest, place) \
          LEFT JOIN LATERAL ( \
-             SELECT s.signal_seq, s.consumed_by_step_seq FROM horsies.{signals} s \
+             SELECT s.signal_seq, s.consumed_by_step_seq FROM perennial.{signals} s \
              WHERE s.workflow_run_id = $1 AND s.dedup_digest = u.dedup_digest \
                AND s.retention_class_id = $3 \
              OFFSET 0 \
          ) AS sg ON true \
          LEFT JOIN LATERAL ( \
-             SELECT p.step_seq FROM horsies.{replies} p \
+             SELECT p.step_seq FROM perennial.{replies} p \
              WHERE p.workflow_run_id = $1 AND p.dedup_digest = u.dedup_digest \
                AND p.retention_class_id = $3 \
              OFFSET 0 \
          ) AS rep ON true \
          LEFT JOIN LATERAL ( \
-             SELECT octet_length(e.envelope) AS reply_bytes FROM horsies.{outcomes} e \
+             SELECT octet_length(e.envelope) AS reply_bytes FROM perennial.{outcomes} e \
              WHERE e.workflow_run_id = $1 AND e.step_seq = rep.step_seq \
                AND e.retention_class_id = $3 \
              OFFSET 0 \
@@ -274,10 +274,10 @@ fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
          WHERE r.id = $1 AND r.retention_class_id = $3 \
          ORDER BY u.place",
         in_drop_order = leaves_in_drop_order(&[
-            ("horsies_workflow_runs", &leaves.run),
-            ("horsies_workflow_run_step_outcomes", &leaves.outcomes),
-            ("horsies_workflow_run_signals", &leaves.signals),
-            ("horsies_workflow_run_signal_replies", &leaves.replies),
+            ("perennial_workflow_runs", &leaves.run),
+            ("perennial_workflow_run_step_outcomes", &leaves.outcomes),
+            ("perennial_workflow_run_signals", &leaves.signals),
+            ("perennial_workflow_run_signal_replies", &leaves.replies),
         ]),
         runs = leaves.run,
         signals = leaves.signals,

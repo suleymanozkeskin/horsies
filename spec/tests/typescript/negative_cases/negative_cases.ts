@@ -12,7 +12,7 @@ import {
   EndRequest,
   err,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Once,
@@ -36,7 +36,7 @@ import {
   type WorkflowPolicy,
   type Database,
   type RunRefOf,
-} from "horsies";
+} from "perennial-engine";
 
 import {
   Approval,
@@ -184,7 +184,7 @@ export const neg51 = Retry.exponential({ maxAttempts: 2, base: Duration.seconds(
 export const negCodeThatNothingWrites = Retry.fixed({
   maxAttempts: 2,
   delay: Duration.seconds(1),
-  // @ts-expect-error NEG removed code: a retry policy names only codes that horsies writes.
+  // @ts-expect-error NEG removed code: a retry policy names only codes that Perennial writes.
   on: ["WORKER_CRASHED"],
 });
 
@@ -206,7 +206,7 @@ export const neg49: Database = { poolSize: 5 };
 // ---------------------------------------------------------------------------------------------------------------------
 
 export async function appCalls(
-  app: Horsies,
+  app: Perennial,
   task: ChargeRef,
   run: OrderRef,
   taskId: TaskRunId,
@@ -260,7 +260,7 @@ export async function appCalls(
   void read.value;
 }
 
-export async function unkeyedSend(app: Horsies): Promise<void> {
+export async function unkeyedSend(app: Perennial): Promise<void> {
   const r = await app.send(notify, ORDER);
   switch (r.kind) {
     // @ts-expect-error NEG 5: a send with no key never answers KEY_CONFLICT.
@@ -271,7 +271,7 @@ export async function unkeyedSend(app: Horsies): Promise<void> {
   }
 }
 
-export async function keyedSend(app: Horsies): Promise<string> {
+export async function keyedSend(app: Perennial): Promise<string> {
   const r = await app.sendKeyed(notify, ORDER, { key: Once("k", { keep: Duration.days(1) }) });
   switch (r.kind) {
     case "SENT":
@@ -285,7 +285,7 @@ export async function keyedSend(app: Horsies): Promise<string> {
   }
 }
 
-export async function taskWait(app: Horsies, task: ChargeRef): Promise<void> {
+export async function taskWait(app: Perennial, task: ChargeRef): Promise<void> {
   const r = await app.wait(task, { maxWait: Duration.seconds(1) });
   switch (r.kind) {
     case "NOT_COMPLETED":
@@ -305,7 +305,7 @@ export async function taskWait(app: Horsies, task: ChargeRef): Promise<void> {
   }
 }
 
-export async function answersAreNotRefusals(app: Horsies, task: ChargeRef): Promise<string> {
+export async function answersAreNotRefusals(app: Perennial, task: ChargeRef): Promise<string> {
   const read = await app.published(task, PROGRESS);
   const ended = await app.wait(task, { maxWait: Duration.seconds(1) });
   if (read.kind === "NOT_PUBLISHED_YET") {

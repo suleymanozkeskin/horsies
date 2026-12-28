@@ -6,7 +6,7 @@ related: [../changelog, migration-to-0-8-0, ../tasks/errors, ../configuration/ap
 tags: [migration, 0.8.2, breaking-changes, renames, database-migrations, drain, fail-closed]
 ---
 
-0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. An old name fails at import, at call or at parse. This page lists each rename by area, then the stored rows that fail closed, then the database migrations. The full list of changes is in the [Changelog](/horsies/changelog/).
+0.8.2 renames public names so that one concept has one name in every client. No old name stays as an alias. An old name fails at import, at call or at parse. This page lists each rename by area, then the stored rows that fail closed, then the database migrations. The full list of changes is in the [Changelog](/perennial/changelog/).
 
 ## Upgrade order
 

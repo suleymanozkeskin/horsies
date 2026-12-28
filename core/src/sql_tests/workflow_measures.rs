@@ -21,7 +21,7 @@
 //! - The lock entries of a transaction: the lock census (`lock_census.sql`),
 //!   a deferred constraint trigger that copies `pg_locks` of its own backend
 //!   at the commit of each transaction that writes a noted table.
-//! - The statements of a path: the `horsies.sql` events of
+//! - The statements of a path: the `perennial.sql` events of
 //!   `StatementLog::Info`, and the generic plan of each.
 
 #![deny(

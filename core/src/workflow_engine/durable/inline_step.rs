@@ -4,22 +4,22 @@
 //! Execution invariants:
 //! - Before running the inline body closure, a synchronous fenced commit writes
 //!   the live attempt facts (`inline_attempt_claimed_at`, `inline_attempt_began_at`,
-//!   `inline_attempt_claim_generation`) onto `horsies_workflow_run_steps_<leaf>`,
-//!   inserts `horsies_task_runs_<leaf>` (`origin = 4`, `invocation = 2`,
-//!   `route_id = NULL`) paired with `horsies_feed_pending` (event kind `1`),
+//!   `inline_attempt_claim_generation`) onto `perennial_workflow_run_steps_<leaf>`,
+//!   inserts `perennial_task_runs_<leaf>` (`origin = 4`, `invocation = 2`,
+//!   `route_id = NULL`) paired with `perennial_feed_pending` (event kind `1`),
 //!   and increments `open_steps`.
 //! - The body runs under [`WakeUpPhase::InlineStep`], bounded by the timeout
 //!   of its attempt and by the time that the wake-up has left.
 //! - A succeeding inline attempt ends through one static leaf-prepared
 //!   statement (`durable_inline_end_success`) that fences the wake-up claim,
-//!   takes the run locks, inserts into `horsies_task_run_ends_<leaf>` with
-//!   `ON CONFLICT DO NOTHING` paired with `horsies_feed_pending` (event kind
+//!   takes the run locks, inserts into `perennial_task_run_ends_<leaf>` with
+//!   `ON CONFLICT DO NOTHING` paired with `perennial_feed_pending` (event kind
 //!   `2`), writes the step outcome, updates the step and run counters, and
 //!   owes the `task_done` notice. For a new step with no end hooks, no span
 //!   sink, no feed tap, and no running call claim, it runs in autocommit and
 //!   rings `commit_bell` on `Ok` and `OutcomeUnknown`. When no end row is
 //!   inserted, or for failures, retries, run stops, and lost-attempt recovery,
-//!   the end flows through `horsies_end_task_run_batch`.
+//!   the end flows through `perennial_end_task_run_batch`.
 //! - The begin of a new step is one write statement, and so is the end of an
 //!   attempt with the step, the outcome and the counters of the run.
 //! - The begin and the end of an attempt are a unit of database work each,
@@ -77,7 +77,7 @@
 //!   statement, an unreadable record), the attempt ends with code **`27`**
 //!   ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
 //!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
-//! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
+//! - Subsequent wake-ups replay the stored `perennial_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
 use crate::workflow_engine::durable::context_database::NoPendingEnd;
@@ -230,7 +230,7 @@ const BEGIN_NEW_STEP_TYPES: [ParameterType; 18] = [
 /// they are written also when the task run is there already.
 ///
 /// The step span id is computed with the exact formula of
-/// `horsies_step_span_id($1, $6)` (`hashtextextended` masked to 63 bits, zero
+/// `perennial_step_span_id($1, $6)` (`hashtextextended` masked to 63 bits, zero
 /// mapped to 1) so PostgreSQL makes no inner function plan for it. The wake-up
 /// span of the step row is a parameter read by the lock statement
 /// ([`LockedRun::span_of_the_wake_up`]).
@@ -242,7 +242,7 @@ fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) ->
                     (pg_catalog.hashtextextended('step|' || $1::uuid::text || '|' || $6::integer::text, 0) \
                      & 9223372036854775807::bigint) AS raw_span_id \
          ), ins AS ( \
-             INSERT INTO horsies.{task_runs_leaf} ( \
+             INSERT INTO perennial.{task_runs_leaf} ( \
                  id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
                  key_digest, rerun_of_task_run_id, rerun_root_task_run_id, fire_command_id, \
                  trace_id, sent_at, due_at, deadline, task_name_id, route_id, \
@@ -262,17 +262,17 @@ fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) ->
              ON CONFLICT (id, retention_class_id) DO NOTHING \
              RETURNING id, workflow_run_id, origin, invocation, task_name_id, sent_at, step_seq \
          ), feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
              SELECT pg_current_xact_id()::text::bigint, \
-                    nextval('horsies.horsies_feed_pending_seq'), \
+                    nextval('perennial.perennial_feed_pending_seq'), \
                     1::smallint, \
-                    horsies.horsies_feed_event( \
+                    perennial.perennial_feed_event( \
                         1::smallint, ins.id, ins.workflow_run_id, ins.origin, ins.invocation, \
                         ins.task_name_id::bigint, ins.sent_at, int4send(ins.step_seq), NULL::text \
                     ) \
              FROM ins \
          ), step AS ( \
-             INSERT INTO horsies.{steps_leaf} ( \
+             INSERT INTO perennial.{steps_leaf} ( \
                  workflow_run_id, task_run_id, input_digest, \
                  started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
                  inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
@@ -286,7 +286,7 @@ fn begin_new_step_sql(task_runs_leaf: &str, steps_leaf: &str, run_leaf: &str) ->
                  2::smallint, 3::smallint, $2, $16, $17 \
              FROM look WHERE NOT look.stop_accepted \
          ), counted AS ( \
-             UPDATE horsies.{run_leaf} \
+             UPDATE perennial.{run_leaf} \
              SET open_steps = open_steps + 1 \
              FROM look \
              WHERE NOT look.stop_accepted AND id = $1 AND retention_class_id = $2 \
@@ -535,7 +535,7 @@ pub(crate) struct WakeUpOfInlineStep<'a> {
 /// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
-/// `horsies_end_task_run_batch`.
+/// `perennial_end_task_run_batch`.
 ///
 /// Errors: when no attempt began, [`DurableBodyError::Suspend`] for a stop that
 /// the run accepted (the caller arms it), [`DurableBodyError::RunAbsent`],
@@ -569,37 +569,37 @@ where
         return Err(DurableBodyError::RunAbsent);
     };
     let run_leaf = retention_leaf_name(
-        "horsies_workflow_runs",
+        "perennial_workflow_runs",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
     )?;
     let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
+        "perennial_workflow_run_steps",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
     )?;
     let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         req.workflow_run_id,
         req.retention_class_id,
         meta,
     )?;
     let task_runs_leaf = retention_leaf_name(
-        "horsies_task_runs",
+        "perennial_task_runs",
         task_run_id,
         req.retention_class_id,
         meta,
     )?;
     let ends_leaf = retention_leaf_name(
-        "horsies_task_run_ends",
+        "perennial_task_run_ends",
         task_run_id,
         req.retention_class_id,
         meta,
     )?;
     let sup_leaf = retention_leaf_name(
-        "horsies_task_run_superseded_attempts",
+        "perennial_task_run_superseded_attempts",
         task_run_id,
         req.retention_class_id,
         meta,
@@ -613,9 +613,9 @@ where
             stop: wake_up.cancel,
         };
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
-        //    + horsies_task_runs_<leaf> + horsies_feed_pending before running body).
+        //    + perennial_task_runs_<leaf> + perennial_feed_pending before running body).
         let begin_res = {
-            let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+            let _db_phase = phase.enter(WakeUpPhase::PerennialDbCall);
             let to_begin = AttemptToBegin {
                 req,
                 step,
@@ -674,11 +674,11 @@ where
             grace_left,
         } = ended_body;
 
-        // 3. Commit fenced attempt end through `horsies_end_task_run_batch` + step CAS.
+        // 3. Commit fenced attempt end through `perennial_end_task_run_batch` + step CAS.
         // Keep `WakeUpPhase::InlineStep` when the wake-up limit fired inside the
         // inline body, so the host's deadline timer racing this commit attributes
         // the end to the inline step (`TimeLimitAloneInOwnCode` or
-        // `TimeLimitOnSharedSeat`), not to a Horsies DB call (`TimeLimitInDatabaseCall`).
+        // `TimeLimitOnSharedSeat`), not to a Perennial DB call (`TimeLimitInDatabaseCall`).
         let end_phase = match body_outcome {
             BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody) => WakeUpPhase::InlineStep,
             BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)
@@ -686,7 +686,7 @@ where
             | BodyRunOutcome::Err(_)
             | BodyRunOutcome::StepTimedOut
             | BodyRunOutcome::LeftAtWorkerStop
-            | BodyRunOutcome::LeftAtRunStop => WakeUpPhase::HorsiesDbCall,
+            | BodyRunOutcome::LeftAtRunStop => WakeUpPhase::PerennialDbCall,
         };
         let _end_phase = phase.enter(end_phase);
         let end = attempt_end_of(codec, req, attempt, body_outcome)?;
@@ -919,7 +919,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitFiredAt {
     /// Before the inline body started, while the begin of its attempt was
-    /// committed (a Horsies DB call).
+    /// committed (a Perennial DB call).
     BeforeBody,
     /// While the inline body ran under `WakeUpPhase::InlineStep`.
     InBody,
@@ -1426,17 +1426,17 @@ fn lock_run_sql(run_leaf: &str, claim: ClaimOfLockedRow) -> String {
         "WITH run AS MATERIALIZED ( \
              SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation, \
                     wake_up_span_id \
-             FROM horsies.{run_leaf} \
+             FROM perennial.{run_leaf} \
              WHERE id = $1 AND retention_class_id = $2{claim_condition} \
              FOR UPDATE \
          ), locked AS MATERIALIZED ( \
              SELECT run.*, \
-                    pg_advisory_xact_lock($3, horsies.horsies_workflow_run_lock_key($1)) AS run_lock \
+                    pg_advisory_xact_lock($3, perennial.perennial_workflow_run_lock_key($1)) AS run_lock \
              FROM run \
          ) \
          SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation, \
                 wake_up_span_id, \
-                horsies.horsies_clock_timestamp() AS locked_at \
+                perennial.perennial_clock_timestamp() AS locked_at \
          FROM locked"
     )
 }
@@ -1917,7 +1917,7 @@ async fn read_attempts_before_in(
     let sql = format!(
         "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at, \
                 {} AS stop_accepted \
-         FROM horsies.{sup_leaf} \
+         FROM perennial.{sup_leaf} \
          WHERE task_run_id = $3 AND retention_class_id = $2",
         stop_accepted_expression(to_begin.run_leaf),
     );
@@ -2069,7 +2069,7 @@ async fn set_live_facts_of_open_step_in(
     let req = to_begin.req;
     let steps_leaf = to_begin.steps_leaf;
     let upd_live_sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET inline_attempt_claimed_at = $4, \
              inline_attempt_began_at = $5, \
              inline_attempt_claim_generation = $6 \
@@ -2136,9 +2136,9 @@ async fn read_committed_begin_in(
     } = *to_begin;
     let sql = format!(
         "SELECT s.inline_attempt_began_at AS began_at, \
-                (SELECT count(*) + 1 FROM horsies.{sup_leaf} a \
+                (SELECT count(*) + 1 FROM perennial.{sup_leaf} a \
                  WHERE a.task_run_id = $5 AND a.retention_class_id = $3)::smallint AS attempt \
-         FROM horsies.{steps_leaf} s \
+         FROM perennial.{steps_leaf} s \
          WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
            AND s.state = 3 AND s.inline_attempt_claim_generation = $4"
     );
@@ -2178,11 +2178,11 @@ async fn read_committed_begin_in(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InlineSuccessTxStart {
     /// Try the static leaf end statement first; fall back to
-    /// `horsies_end_task_run_batch` only if no end row was inserted.
+    /// `perennial_end_task_run_batch` only if no end row was inserted.
     TryLeafEnd,
     /// The autocommit leaf end already ran at `READ COMMITTED` and inserted no
     /// row (already applied, superseded, or claim changed): classify directly
-    /// through `horsies_end_task_run_batch`.
+    /// through `perennial_end_task_run_batch`.
     ClassifyExisting,
 }
 
@@ -2428,7 +2428,7 @@ async fn release_attempt_in(
         ClaimedRunLock::ClaimNotHeld => return Ok(InlineStepOutcome::LostClaim),
     }
     let release_sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET inline_attempt_claimed_at = NULL, \
              inline_attempt_began_at = NULL, \
              inline_attempt_claim_generation = NULL \
@@ -2679,7 +2679,7 @@ enum FoldedEndOutcome {
 /// attempt atomically: checks `READ COMMITTED`, locks the workflow run row
 /// under the wake-up claim fence, acquires `X(R)`, reads the clock after both
 /// locks, inserts into `ends_leaf` with `ON CONFLICT DO NOTHING` (guarded by
-/// `NOT EXISTS` on `sup_leaf`), pairs it with `horsies_feed_pending`, writes
+/// `NOT EXISTS` on `sup_leaf`), pairs it with `perennial_feed_pending`, writes
 /// `outcomes_leaf`, updates `steps_leaf` and `run_leaf`, and owes the
 /// `task_done` notice. Pure.
 ///
@@ -2698,23 +2698,23 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
     format!(
         "WITH iso AS MATERIALIZED (SELECT ({read_committed}) AS ok), \
          run AS MATERIALIZED ( \
-             SELECT r.next_ended_rank FROM iso JOIN horsies.{run_leaf} r \
+             SELECT r.next_ended_rank FROM iso JOIN perennial.{run_leaf} r \
                ON iso.ok AND r.id = $1::uuid AND r.retention_class_id = $2::smallint \
               AND r.wake_up_state = 2 AND r.wake_up_worker_id = $3::integer \
               AND r.wake_up_generation = $4::bigint \
              FOR UPDATE OF r \
          ), locked AS MATERIALIZED ( \
              SELECT run.next_ended_rank, \
-                    pg_advisory_xact_lock($5::integer, horsies.horsies_workflow_run_lock_key($1::uuid)) AS run_lock \
+                    pg_advisory_xact_lock($5::integer, perennial.perennial_workflow_run_lock_key($1::uuid)) AS run_lock \
              FROM run \
          ), clocked AS MATERIALIZED ( \
              SELECT locked.next_ended_rank, \
-                    greatest(horsies.horsies_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
+                    greatest(perennial.perennial_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
                     greatest($8::timestamptz, $7::timestamptz) AS began_at, \
                     pg_current_xact_id()::text::bigint AS xact_id \
              FROM locked \
          ), ended AS MATERIALIZED ( \
-             INSERT INTO horsies.{ends_leaf} ( \
+             INSERT INTO perennial.{ends_leaf} ( \
                  task_run_id, xact_id, ended_at, claimed_at, began_at, claim_generation, \
                  worker_id, error_code_id, exit_value, task_name_id, final_attempt, claims, \
                  ended_how, exit_kind, outcome, ended_by, retention_class_id, origin, \
@@ -2725,27 +2725,27 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
                       $2::smallint, 4::smallint, NULL, NULL, NULL \
              FROM clocked \
              WHERE NOT EXISTS ( \
-                 SELECT 1 FROM horsies.{sup_leaf} sa \
+                 SELECT 1 FROM perennial.{sup_leaf} sa \
                  WHERE sa.task_run_id = $6::uuid AND sa.retention_class_id = $2::smallint \
                    AND sa.attempt = $10::smallint \
              ) \
              ON CONFLICT (task_run_id, retention_class_id) DO NOTHING \
              RETURNING task_run_id, xact_id, ended_at \
          ), feed AS ( \
-             INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-             SELECT ended.xact_id, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
-                    horsies.horsies_feed_event(2::smallint, ended.task_run_id, $1::uuid, \
+             INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+             SELECT ended.xact_id, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+                    perennial.perennial_feed_event(2::smallint, ended.task_run_id, $1::uuid, \
                         1::smallint, 1::smallint, 0::bigint, ended.ended_at, NULL::bytea, NULL::text) \
              FROM ended \
          ), step_outcome AS ( \
-             INSERT INTO horsies.{outcomes_leaf} ( \
+             INSERT INTO perennial.{outcomes_leaf} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, error_code_id, \
                  outcome_kind, retention_class_id, envelope \
              ) SELECT $1::uuid, ended.ended_at, NULL::bigint, $11::integer, NULL::integer, \
                       1::smallint, $2::smallint, $12::bytea \
              FROM ended ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
          ), succeeded_step AS ( \
-             UPDATE horsies.{steps_leaf} s \
+             UPDATE perennial.{steps_leaf} s \
              SET state = 4::smallint, ended_at = ended.ended_at, \
                  ended_rank = clocked.next_ended_rank, inline_attempt_claimed_at = NULL, \
                  inline_attempt_began_at = NULL, inline_attempt_claim_generation = NULL \
@@ -2753,7 +2753,7 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE s.workflow_run_id = $1::uuid AND s.step_seq = $11::integer \
                AND s.retention_class_id = $2::smallint AND s.state = 3 \
          ), counted_run AS ( \
-             UPDATE horsies.{run_leaf} r \
+             UPDATE perennial.{run_leaf} r \
              SET open_steps = greatest(r.open_steps - 1, 0), \
                  next_ended_rank = r.next_ended_rank + 1 \
              FROM ended WHERE r.id = $1::uuid AND r.retention_class_id = $2::smallint \
@@ -2761,7 +2761,7 @@ fn folded_end_success_sql(begun: &BegunInlineAttempt<'_>) -> String {
          SELECT iso.ok AS read_committed, (SELECT count(*) FROM clocked) = 1 AS claim_held, \
                 ended.ended_at AS ended_at, clocked.next_ended_rank AS ended_rank, \
                 CASE WHEN ended.task_run_id IS NOT NULL \
-                     THEN horsies.horsies_owe_notice('task_done', ended.task_run_id::text) \
+                     THEN perennial.perennial_owe_notice('task_done', ended.task_run_id::text) \
                 END AS notice_owed \
          FROM iso LEFT JOIN clocked ON true LEFT JOIN ended ON true"
     )
@@ -2798,7 +2798,7 @@ const SUCCESS_WRITES_TYPES: [ParameterType; 5] = [
 ];
 
 /// The writes with the end of an attempt that succeeded ([`WritesWithTheEnd`])
-/// for the fallback call to `horsies_end_task_run_batch`: the outcome of the
+/// for the fallback call to `perennial_end_task_run_batch`: the outcome of the
 /// step, its row as succeeded, and the counters of the run. Pure.
 fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     let BegunInlineAttempt {
@@ -2809,7 +2809,7 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     } = *begun;
     format!(
         "step_outcome AS ( \
-             INSERT INTO horsies.{outcomes_leaf} ( \
+             INSERT INTO perennial.{outcomes_leaf} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) \
@@ -2819,7 +2819,7 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status = 'APPLIED' \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
          ), succeeded_step AS ( \
-             UPDATE horsies.{steps_leaf} s \
+             UPDATE perennial.{steps_leaf} s \
              SET state = 4::smallint, \
                  ended_at = ended.ended_at, \
                  ended_rank = $30, \
@@ -2831,7 +2831,7 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
                AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
                AND s.state = 3 \
          ), counted_run AS ( \
-             UPDATE horsies.{run_leaf} r \
+             UPDATE perennial.{run_leaf} r \
              SET open_steps = greatest(r.open_steps - 1, 0), \
                  next_ended_rank = r.next_ended_rank + 1 \
              FROM ended \
@@ -2843,7 +2843,7 @@ fn success_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
 
 /// Ends the attempt `begun` with `result` inside `tx`. When `start` is
 /// [`InlineSuccessTxStart::TryLeafEnd`], runs [`folded_end_success_sql`] first
-/// and falls back to `horsies_end_task_run_batch` only when no end row was
+/// and falls back to `perennial_end_task_run_batch` only when no end row was
 /// inserted (already applied, superseded, or lost claim).
 ///
 /// Errors: a failed statement, which writes nothing; an answer that does not
@@ -2955,7 +2955,7 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
     } = *begun;
     format!(
         "step_outcome AS ( \
-             INSERT INTO horsies.{outcomes_leaf} ( \
+             INSERT INTO perennial.{outcomes_leaf} ( \
                  workflow_run_id, recorded_at, signal_seq, step_seq, \
                  error_code_id, outcome_kind, retention_class_id, envelope \
              ) \
@@ -2965,7 +2965,7 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
              ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
          ), failed_step AS ( \
-             UPDATE horsies.{steps_leaf} s \
+             UPDATE perennial.{steps_leaf} s \
              SET state = 5::smallint, \
                  ended_at = ended.ended_at, \
                  ended_rank = $30, \
@@ -2977,7 +2977,7 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
                AND s.workflow_run_id = $27 AND s.step_seq = $29 AND s.retention_class_id = $28 \
                AND s.state = 3 \
          ), counted_run AS ( \
-             UPDATE horsies.{run_leaf} r \
+             UPDATE perennial.{run_leaf} r \
              SET open_steps = greatest(r.open_steps - 1, 0), \
                  failed_steps = r.failed_steps + 1, \
                  next_ended_rank = r.next_ended_rank + 1 \
@@ -2985,7 +2985,7 @@ fn failure_writes_sql(begun: &BegunInlineAttempt<'_>) -> String {
              WHERE ended.write_status = 'APPLIED' AND ended.next_attempt IS NULL \
                AND r.id = $27 AND r.retention_class_id = $28 \
          ), step_with_a_retry AS ( \
-             UPDATE horsies.{steps_leaf} s \
+             UPDATE perennial.{steps_leaf} s \
              SET inline_attempt_claimed_at = NULL, \
                  inline_attempt_began_at = NULL, \
                  inline_attempt_claim_generation = NULL \
@@ -3053,7 +3053,7 @@ async fn recorded_rank_in(
 ) -> Result<i32, BrokerError> {
     const STATEMENT: &str = "durable_inline_read_recorded_rank";
     let sql = format!(
-        "SELECT ended_rank FROM horsies.{steps_leaf} \
+        "SELECT ended_rank FROM perennial.{steps_leaf} \
          WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
         steps_leaf = begun.steps_leaf,
     );
@@ -3566,7 +3566,7 @@ enum LostAttemptWrite {
 }
 
 /// The table of the ends of task runs, and the name that its partitions begin with.
-const TASK_RUN_ENDS: &str = "horsies_task_run_ends";
+const TASK_RUN_ENDS: &str = "perennial_task_run_ends";
 
 /// Whether the server refused the end row of a task run of the class
 /// `retention_class_id` because the leaf of the task run ends is gone. Pure.
@@ -3660,7 +3660,7 @@ async fn read_lost_wake_up_record(
 ) -> Result<LeafAnswer<Option<LostWakeUpRecord>>, BrokerError> {
     let sql = format!(
         "SELECT worker_id, ended_how, exit_kind, exit_value \
-         FROM horsies.{wake_ups_leaf} \
+         FROM perennial.{wake_ups_leaf} \
          WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3",
         wake_ups_leaf = run.leaves.wake_ups,
     );
@@ -3707,8 +3707,8 @@ async fn read_lost_task_run(
     const STATEMENT: &str = "durable_inline_recover_read_task";
     let sql = format!(
         "SELECT t.task_name_id, t.max_attempts, o.options \
-         FROM horsies.{task_runs_leaf} t \
-         JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+         FROM perennial.{task_runs_leaf} t \
+         JOIN perennial.perennial_task_options o ON o.options_id = t.options_id \
          WHERE t.id = $1 AND t.retention_class_id = $2",
         task_runs_leaf = run.leaves.task_runs,
     );
@@ -3752,7 +3752,7 @@ async fn count_superseded_attempts(
     const STATEMENT: &str = "durable_inline_recover_count_sup";
     let sql = format!(
         "SELECT count(*)::smallint AS cnt \
-         FROM horsies.{superseded_leaf} \
+         FROM perennial.{superseded_leaf} \
          WHERE task_run_id = $1 AND retention_class_id = $2",
         superseded_leaf = run.leaves.superseded,
     );
@@ -3788,7 +3788,7 @@ async fn clear_inline_live_facts(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET inline_attempt_claimed_at = NULL, \
              inline_attempt_began_at = NULL, \
              inline_attempt_claim_generation = NULL \
@@ -3879,7 +3879,7 @@ async fn insert_lost_step_outcome(
     deadline: WorkDeadline,
 ) -> Result<LeafAnswer<()>, BrokerError> {
     let sql = format!(
-        "INSERT INTO horsies.{outcomes_leaf} ( \
+        "INSERT INTO perennial.{outcomes_leaf} ( \
              workflow_run_id, recorded_at, signal_seq, step_seq, \
              error_code_id, outcome_kind, retention_class_id, envelope \
          ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6) \
@@ -3929,7 +3929,7 @@ async fn mark_lost_step_failed(
 ) -> Result<(), BrokerError> {
     tx.watch_spans(run.workflow_run_id, run.retention_class_id);
     let sql = format!(
-        "UPDATE horsies.{steps_leaf} \
+        "UPDATE perennial.{steps_leaf} \
          SET state = 5::smallint, \
              ended_at = $4, \
              ended_rank = $5, \
@@ -3974,7 +3974,7 @@ async fn write_run_step_counters(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
-        "UPDATE horsies.{run_leaf} \
+        "UPDATE perennial.{run_leaf} \
          SET open_steps = $3, failed_steps = $4, next_ended_rank = $5 \
          WHERE id = $1 AND retention_class_id = $2",
         run_leaf = run.leaves.run,

@@ -36,13 +36,13 @@ The five fields are minute, hour, day of month, month and weekday.
 Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`). A step counts from the first value of its range or of the field: `*/2` in the weekday field is Sunday, Tuesday, Thursday and Saturday.
 
 - When both the day of month and the weekday are restricted, a time fires when it matches either of them. This is the rule of classic cron. `0 0 13 * 5` fires on every 13th and on every Friday.
-- An expression that can never fire, such as `0 0 31 2 *`, is refused: with `VALUE_OUT_OF_BOUND` at `horsies check` and `AsyncHorsies.create`, and with `TEXT_FORM_MALFORMED` by `schedules.create`, `schedules.change` and `fire_times`.
-- An expression with a wrong number of fields, an empty term, or a term that is not a number, a range or a step is refused with `CRON_EXPRESSION_MALFORMED` at `horsies check` and `AsyncHorsies.create`. A minute, an hour or a day of the month outside its range is refused with `VALUE_OUT_OF_BOUND`. A month or a weekday that is no value of its field is refused with `CRON_EXPRESSION_MALFORMED`.
+- An expression that can never fire, such as `0 0 31 2 *`, is refused: with `VALUE_OUT_OF_BOUND` at `perennial check` and `AsyncPerennial.create`, and with `TEXT_FORM_MALFORMED` by `schedules.create`, `schedules.change` and `fire_times`.
+- An expression with a wrong number of fields, an empty term, or a term that is not a number, a range or a step is refused with `CRON_EXPRESSION_MALFORMED` at `perennial check` and `AsyncPerennial.create`. A minute, an hour or a day of the month outside its range is refused with `VALUE_OUT_OF_BOUND`. A month or a weekday that is no value of its field is refused with `CRON_EXPRESSION_MALFORMED`.
 - A cron expression has a resolution of one minute.
 
 ## Time Zones
 
-A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`). A name that is not an IANA time zone name in its exact form is refused with `TIME_ZONE_UNKNOWN` at `horsies check` and `AsyncHorsies.create`, and with `TIME_ZONE_MISSING` by `schedules.create`, `schedules.change` and `fire_times`.
+A pattern fires at a local time of its time zone. The time zone is an IANA name (`ZoneInfo("Europe/Berlin")`). A name that is not an IANA time zone name in its exact form is refused with `TIME_ZONE_UNKNOWN` at `perennial check` and `AsyncPerennial.create`, and with `TIME_ZONE_MISSING` by `schedules.create`, `schedules.change` and `fire_times`.
 
 | Local time | Result |
 |------------|--------|
@@ -51,7 +51,7 @@ A pattern fires at a local time of its time zone. The time zone is an IANA name 
 
 A schedule that must fire every day takes a local time outside the hour of the change in its zone, or the pattern `interval`. The example below shows both rows for 02:30 in `Europe/Berlin`: there is no fire time on 2027-03-28, and one fire time on 2027-10-31.
 
-An `interval` pattern counts from the first registration of the schedule, or from the last change of its pattern or time zone. A restart of a worker does not move the fire times. See [Change of a Definition](/horsies/scheduling/scheduler-overview/#change-of-a-definition).
+An `interval` pattern counts from the first registration of the schedule, or from the last change of its pattern or time zone. A restart of a worker does not move the fire times. See [Change of a Definition](/perennial/scheduling/scheduler-overview/#change-of-a-definition).
 
 ## Preview Fire Times
 
@@ -69,7 +69,7 @@ An `interval` pattern counts from the first registration of the schedule, or fro
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from horsies import Err, Ok, SchedulePattern, Weekday
+from perennial import Err, Ok, SchedulePattern, Weekday
 
 
 def show(label: str, pattern: SchedulePattern, zone: str, start: datetime, end: datetime, limit: int) -> None:

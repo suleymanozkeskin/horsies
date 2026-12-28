@@ -1,20 +1,20 @@
-// The brand of the horsies `Result` type, read from the type checker.
+// The brand of the Perennial `Result` type, read from the type checker.
 //
-// horsies v10 marks each outcome type (`Ok`, `Err`, and every outcome type) with an optional property whose key is a
-// `unique symbol` and whose type is the text literal `"horsies.Result"` (`horsies/src/wire/result.ts`). This module
+// Perennial v10 marks each outcome type (`Ok`, `Err`, and every outcome type) with an optional property whose key is a
+// `unique symbol` and whose type is the text literal `"perennial.Result"` (`perennial/src/wire/result.ts`). This module
 // reads that structure. It does not read the name of a type, of a method or of an import, so it finds the brand in
-// every copy of horsies that a project installs.
+// every copy of Perennial that a project installs.
 
 import ts from "typescript";
 
 /**
- * The type of the brand property: equal to the brand of `horsies/src/wire/result.ts`. The tests lint the client's
+ * The type of the brand property: equal to the brand of `perennial/src/wire/result.ts`. The tests lint the client's
  * own `Result` type, so a change of the brand in the client fails them.
  */
-const RESULT_BRAND = "horsies.Result";
+const RESULT_BRAND = "perennial.Result";
 
 /**
- * The horsies `Result` that a value holds:
+ * The Perennial `Result` that a value holds:
  * - `result`: the value is a `Result`, a union with a `Result` member, or an array or tuple whose element type is
  *   one of these (`Result[]`, `[Result, Result]`, `PromiseSettledResult<Result>[]`), to the depth
  *   `MAX_COLLECTION_DEPTH`. A settled member counts through its fulfilled shape; the rule never reads its `value`.
@@ -111,7 +111,7 @@ function carriesBrand(checker: ts.TypeChecker, type: ts.Type, depth: number = 0)
   );
 }
 
-/** The horsies `Result` that a value of `type` holds. Pure. */
+/** The Perennial `Result` that a value of `type` holds. Pure. */
 export function heldResultOf(checker: ts.TypeChecker, type: ts.Type): HeldResult {
   if (carriesBrand(checker, type)) {
     return "result";

@@ -82,8 +82,8 @@ impl Target {
     /// The run table of this target's family.
     const fn runs_table(self) -> &'static str {
         match self {
-            Self::Task => "horsies_task_runs",
-            Self::Workflow => "horsies_workflow_runs",
+            Self::Task => "perennial_task_runs",
+            Self::Workflow => "perennial_workflow_runs",
         }
     }
 }
@@ -137,7 +137,7 @@ async fn make_due(h: &GraphTestHarness, schedule_name_id: i32, at: DateTime<Utc>
     let client = crate::test_support::connect(h.db.url()).await;
     let changed = client
         .execute(
-            "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
+            "UPDATE perennial.perennial_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
             &[&schedule_name_id, &at],
         )
         .await
@@ -165,7 +165,7 @@ async fn scheduler_fire(h: &GraphTestHarness, schedule_name_id: i32) -> FireSlot
 async fn runs_with_id(h: &GraphTestHarness, target: Target, id: Uuid) -> i64 {
     let client = crate::test_support::connect(h.db.url()).await;
     let sql = format!(
-        "SELECT count(*) FROM horsies.{} WHERE id = $1",
+        "SELECT count(*) FROM perennial.{} WHERE id = $1",
         target.runs_table()
     );
     client
@@ -179,7 +179,7 @@ async fn refusals_of(h: &GraphTestHarness, schedule: i32, fire_time: DateTime<Ut
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_schedule_fire_refusals \
+            "SELECT count(*) FROM perennial.perennial_schedule_fire_refusals \
              WHERE schedule_name_id = $1 AND fire_time = $2 AND refusal_cause = 5",
             &[&schedule, &fire_time],
         )

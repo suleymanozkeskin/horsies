@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     DurableFunction, DurableFunctionSpec, EndHook, EndRequest, Execution, FirstOf2, Retention,
     RunStop, StepError, Task, WorkflowContext, wait_first,
 };
@@ -26,9 +26,9 @@ pub const CHARGE_NOTICE: Duration = Duration::from_hours(CHARGE_NOTICE_DAYS * 24
 
 pub struct InvoiceLifecycle;
 
-// language rule: #[horsies::workflow] scans the body at compile time (clock, randomness, network,
-// files, concurrency) and writes the facts that `horsies check` reads.
-#[horsies::workflow]
+// language rule: #[perennial::workflow] scans the body at compile time (clock, randomness, network,
+// files, concurrency) and writes the facts that `perennial check` reads.
+#[perennial::workflow]
 impl DurableFunction for InvoiceLifecycle {
     const NAME: &'static str = "invoice_lifecycle";
     const VERSION: u16 = 1;

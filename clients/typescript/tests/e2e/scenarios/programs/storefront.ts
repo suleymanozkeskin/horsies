@@ -4,9 +4,9 @@
 // function `cart_session` waits for one `GoSignal` of its cart and returns its note; the task `email` records the
 // effect `email`. Every body writes its ledger effect under the cart id.
 //
-// `program()` builds the definitions once. The worker reads the app database URL from `HORSIES_APP_DATABASE_URL` and
-// the relay wake from `HORSIES_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url`
-// (on the URL in `HORSIES_APP_DATABASE_SESSION_URL`).
+// `program()` builds the definitions once. The worker reads the app database URL from `PERENNIAL_APP_DATABASE_URL` and
+// the relay wake from `PERENNIAL_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url`
+// (on the URL in `PERENNIAL_APP_DATABASE_SESSION_URL`).
 
 import {
   Duration,
@@ -22,7 +22,7 @@ import {
   type DurableFunctionDefinition,
   type RelayWake,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -37,9 +37,9 @@ import {
 
 export const SALES_DATABASE = "sales";
 export const SESSION_WINDOW = Duration.minutes(5);
-export const APP_DATABASE_URL_VARIABLE = "HORSIES_APP_DATABASE_URL";
-export const WAKE_VARIABLE = "HORSIES_E2E_STOREFRONT_WAKE";
-export const SESSION_URL_VARIABLE = "HORSIES_APP_DATABASE_SESSION_URL";
+export const APP_DATABASE_URL_VARIABLE = "PERENNIAL_APP_DATABASE_URL";
+export const WAKE_VARIABLE = "PERENNIAL_E2E_STOREFRONT_WAKE";
+export const SESSION_URL_VARIABLE = "PERENNIAL_APP_DATABASE_SESSION_URL";
 export const POLL_EVERY = Duration.milliseconds(200);
 /** The poll interval of the `sales` app database relay of a worker that polls. */
 
@@ -179,7 +179,7 @@ export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return { sharedSeats: 4 };
 }
 
-/** The relay wake that `HORSIES_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls. */
+/** The relay wake that `PERENNIAL_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls. */
 function relayWakeOfEnv(): RelayWake {
   switch (process.env[WAKE_VARIABLE]) {
     case "listen":
@@ -211,7 +211,7 @@ export function workerName(_mode: Mode): string {
   }
 }
 
-/** The `sales` app database when its URL is in `HORSIES_APP_DATABASE_URL`. */
+/** The `sales` app database when its URL is in `PERENNIAL_APP_DATABASE_URL`. */
 export function appDatabasesOfEnv(): readonly AppDatabase[] {
   const url = process.env[APP_DATABASE_URL_VARIABLE];
 

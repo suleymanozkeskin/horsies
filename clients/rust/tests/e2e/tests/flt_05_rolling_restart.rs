@@ -2,29 +2,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, NoError, RunEndKind,
     SendOutcome, StepKind, StepRun, TaskCall, TaskRunOpenCode, TaskRunState, Timestamp, WaitAnswer,
     WorkerEntry, WorkerId, WorkerStateCode, WorkflowRunEvent,
 };
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::flt_helpers::{
     RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run, worker_beat,
 };
-use horsies_e2e::harness::{
+use perennial_e2e::harness::{
     Scenario, Signal, WorkerExit, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
 };
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{BEAT_INTERVAL, CHILD_KILL_WAIT, SHUTDOWN_WAIT_LIMIT, STEP_BOUND};
-use horsies_e2e::mix::lost_wake_up_codes;
-use horsies_e2e::programs::rolling_restart::{
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{BEAT_INTERVAL, CHILD_KILL_WAIT, SHUTDOWN_WAIT_LIMIT, STEP_BOUND};
+use perennial_e2e::mix::lost_wake_up_codes;
+use perennial_e2e::programs::rolling_restart::{
     self as program, BatchDone, BatchIn, DRAIN_KEY, HELD_KEYS, LONG_KEY, QUICK_KEYS, STEP_ORDER,
     StepDone, StepIn, hold_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::sch_helpers::database_time;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::sch_helpers::database_time;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BATCH: &str = "batch-1";
@@ -110,7 +110,7 @@ async fn step_refs(
     let mut refs = BTreeMap::new();
     for (key, step) in STEP_ORDER.iter().zip(tasks) {
         match step {
-            horsies::StepFacts::Ended(ended) => match ended.run {
+            perennial::StepFacts::Ended(ended) => match ended.run {
                 StepRun::StepHasRun(made) => {
                     let id = task_id(made.run_id, &format!("step {key}"));
                     let _previous = refs.insert((*key).to_owned(), program::step_ref(key, id));
@@ -145,7 +145,7 @@ async fn scenario(mode: Mode) {
         )
     })
     .await;
-    let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", DRAIN_KEY, 1).await;
+    let _starts = perennial_e2e::flt_helpers::wait_body_starts(&url, "held", DRAIN_KEY, 1).await;
 
     let drain_applied_at = match app
         .ops()
@@ -188,7 +188,7 @@ async fn scenario(mode: Mode) {
     }
     wait_worker_state_pid(&app, pid_a, WorkerStateCode::Stopped, "A in STOPPED").await;
 
-    let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 1).await;
+    let _starts = perennial_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 1).await;
     let worker_a2 = scenario
         .workers
         .start(selection, "wA2", &[])
@@ -207,7 +207,7 @@ async fn scenario(mode: Mode) {
         }
         other => panic!("worker B exit {other:?}"),
     }
-    let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 2).await;
+    let _starts = perennial_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 2).await;
     ledger::open_gate(&url, &hold_gate(LONG_KEY))
         .await
         .expect("the long gate opens");
@@ -261,10 +261,10 @@ async fn scenario(mode: Mode) {
     let second_long = &attempts[LONG_KEY][1];
     let first_end = match first_long {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::EndedByHorsies { code, .. } => {
+            AttemptEnd::EndedByEngine { code, .. } => {
                 assert_eq!(
                     *code,
-                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown),
+                    perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown),
                     "{ended:?}"
                 );
                 invariants::attempt_end_time(&ended.end)
@@ -327,11 +327,11 @@ async fn scenario(mode: Mode) {
         }
     }
     let allowed = [
-        horsies::WakeUpEndCode::Suspended,
-        horsies::WakeUpEndCode::ReArmed,
-        horsies::WakeUpEndCode::Yielded,
-        horsies::WakeUpEndCode::WorkflowRunEnded,
-        horsies::WakeUpEndCode::WorkerShutdownDrainBound,
+        perennial::WakeUpEndCode::Suspended,
+        perennial::WakeUpEndCode::ReArmed,
+        perennial::WakeUpEndCode::Yielded,
+        perennial::WakeUpEndCode::WorkflowRunEnded,
+        perennial::WakeUpEndCode::WorkerShutdownDrainBound,
     ];
     for (ended_how, _, _) in &wake_ups {
         assert!(allowed.contains(ended_how), "wake-up ends {ended_how:?}");
@@ -349,8 +349,8 @@ async fn scenario(mode: Mode) {
     assert!(
         matches!(
             on_a.last().map(|(ended_how, _, _)| ended_how),
-            Some(horsies::WakeUpEndCode::Suspended)
-                | Some(horsies::WakeUpEndCode::WorkerShutdownDrainBound)
+            Some(perennial::WakeUpEndCode::Suspended)
+                | Some(perennial::WakeUpEndCode::WorkerShutdownDrainBound)
         ),
         "last wake-up of A: {on_a:?}"
     );
@@ -432,7 +432,7 @@ async fn stopping_worker(stop: StopKind) {
     };
     let held = send_step(&app, program::shared_async::held_call(step("stop-held"))).await;
     // The gate stays closed: only the limit ends the body.
-    let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", "stop-held", 1).await;
+    let _starts = perennial_e2e::flt_helpers::wait_body_starts(&url, "held", "stop-held", 1).await;
     let stopped_at = match stop {
         StopKind::Sigterm => {
             let stopped_at = database_time(&app).await;
@@ -486,9 +486,9 @@ async fn stopping_worker(stop: StopKind) {
         other => panic!("first attempt of the held run: {other}"),
     };
     match &ended.end {
-        AttemptEnd::EndedByHorsies { code, .. } => assert_eq!(
+        AttemptEnd::EndedByEngine { code, .. } => assert_eq!(
             *code,
-            horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown),
+            perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown),
             "{ended:?}"
         ),
         other => panic!("first attempt of the held run: {other:?}"),

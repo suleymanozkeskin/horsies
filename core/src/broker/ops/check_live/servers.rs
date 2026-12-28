@@ -60,7 +60,7 @@ pub(super) async fn database_findings(
     Ok(findings)
 }
 
-/// One finding for each separate app database that is the horsies database,
+/// One finding for each separate app database that is the Perennial database,
 /// has no outbox table, has the outbox of another installation, or cannot be
 /// read.
 async fn outbox_findings(
@@ -75,8 +75,8 @@ async fn outbox_findings(
         let database = connected.database.clone();
         match verified {
             Ok(()) => findings.extend(outbox_schema_finding(connected, log).await),
-            Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }) => {
-                findings.push(LiveFinding::SeparateDatabaseIsHorsiesDatabase { database });
+            Err(OutboxError::SeparateDatabaseIsEngineDatabase { .. }) => {
+                findings.push(LiveFinding::SeparateDatabaseIsEngineDatabase { database });
             }
             Err(OutboxError::AppOutboxTableMissing) => {
                 findings.push(LiveFinding::AppOutboxTableMissing { database });
@@ -127,7 +127,7 @@ async fn connection_findings(
     }
     let unreadable = |cause: String| {
         vec![LiveFinding::ConnectionLimitUnreadable {
-            server: "the horsies database".to_owned(),
+            server: "the Perennial database".to_owned(),
             cause,
         }]
     };
@@ -135,7 +135,7 @@ async fn connection_findings(
         Ok(environment) => environment,
         Err(cause) => return unreadable(cause.to_string()),
     };
-    let horsies_server =
+    let perennial_server =
         match ServerAddress::of_url(&inputs.config.database.database_url, &environment) {
             Ok(server) => server,
             Err(cause) => return unreadable(cause.to_string()),
@@ -152,7 +152,7 @@ async fn connection_findings(
         let need =
             worker_connection_need_for_workload(profile, &inputs.config.database, inputs.workload);
         let counts = connections_by_server(
-            (horsies_server.clone(), need),
+            (perennial_server.clone(), need),
             inputs
                 .separate_databases
                 .iter()
@@ -160,7 +160,7 @@ async fn connection_findings(
                 .collect(),
         );
         for count in counts {
-            let server_pool = match count.server == horsies_server {
+            let server_pool = match count.server == perennial_server {
                 true => Some(pool),
                 false => inputs
                     .separate_databases

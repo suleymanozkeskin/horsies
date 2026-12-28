@@ -4,15 +4,15 @@
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::claimed`] | `horsies.task.queue.duration` |
-//! | [`WorkerTelemetry::released`] | `horsies.task.claims.released` |
-//! | [`WorkerTelemetry::claim_dropped`] | `horsies.task.claims.released` |
-//! | [`WorkerTelemetry::begins_refused`] | `horsies.task.begins.refused` |
-//! | [`WorkerTelemetry::wake_up_begin_refused`] | `horsies.workflow.wake_up.begins.refused` |
-//! | [`WorkerTelemetry::claim_pass`] | `horsies.worker.claim.passes` |
-//! | [`WorkerTelemetry::attempt_placed`] | `horsies.task.slot_wait.duration` |
-//! | [`WorkerTelemetry::beats_failed_read`] | `horsies.worker.beats.failed` |
-//! | [`WorkerTelemetry::listener_event`] | `horsies.worker.listener.events` |
+//! | [`WorkerTelemetry::claimed`] | `perennial.task.queue.duration` |
+//! | [`WorkerTelemetry::released`] | `perennial.task.claims.released` |
+//! | [`WorkerTelemetry::claim_dropped`] | `perennial.task.claims.released` |
+//! | [`WorkerTelemetry::begins_refused`] | `perennial.task.begins.refused` |
+//! | [`WorkerTelemetry::wake_up_begin_refused`] | `perennial.workflow.wake_up.begins.refused` |
+//! | [`WorkerTelemetry::claim_pass`] | `perennial.worker.claim.passes` |
+//! | [`WorkerTelemetry::attempt_placed`] | `perennial.task.slot_wait.duration` |
+//! | [`WorkerTelemetry::beats_failed_read`] | `perennial.worker.beats.failed` |
+//! | [`WorkerTelemetry::listener_event`] | `perennial.worker.listener.events` |
 
 #![deny(
     clippy::too_many_lines,

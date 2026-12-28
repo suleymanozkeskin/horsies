@@ -1,5 +1,5 @@
 use chrono_tz::{America, Tz};
-use horsies::{Schedule, SchedulePattern, Task, Weekday};
+use perennial::{Schedule, SchedulePattern, Task, Weekday};
 
 use super::domain::WeeklyPayoutBatchInput;
 use super::tasks::DispatchWeeklyPayouts;

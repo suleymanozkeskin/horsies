@@ -61,22 +61,22 @@ const NO_WAIT_BOUND: Duration = Duration::from_secs(10);
 const BACKEND_END_READS: u32 = 400;
 const BACKEND_END_PAUSE: Duration = Duration::from_millis(25);
 
-/// One worker's relay: its horsies database pool and its app database pool.
+/// One worker's relay: its Perennial database pool and its app database pool.
 struct Relay {
-    horsies: CorePool,
+    perennial: CorePool,
     app: CorePool,
 }
 
 impl Relay {
-    fn new(horsies_url: &str, app_url: &str) -> Self {
+    fn new(perennial_url: &str, app_url: &str) -> Self {
         Self {
-            horsies: session_core_pool_for_test_url(horsies_url, APP_POOL_SIZE),
+            perennial: session_core_pool_for_test_url(perennial_url, APP_POOL_SIZE),
             app: session_core_pool_for_test_url(app_url, APP_POOL_SIZE),
         }
     }
 }
 
-/// The horsies fixture, the app database with its installed outbox, and two
+/// The Perennial fixture, the app database with its installed outbox, and two
 /// relays.
 struct World {
     fx: TaskSendFixture,
@@ -177,7 +177,7 @@ async fn relay_until_empty(relay: &Relay, outbox: &AppOutbox) -> Tally {
     let mut tally = Tally::default();
     for _ in 0..RELAY_PASSES {
         let report = relay_app_outbox(
-            &relay.horsies,
+            &relay.perennial,
             &relay.app,
             outbox,
             StatementLog::Off,
@@ -209,7 +209,7 @@ async fn relayed_runs(w: &World) -> i64 {
     crate::test_support::connect(w.fx.pool.url())
         .await
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_runs t JOIN horsies.horsies_task_names n \
+            "SELECT count(*) FROM perennial.perennial_task_runs t JOIN perennial.perennial_task_names n \
              ON n.task_name_id = t.task_name_id WHERE n.name = $1",
             &[&ROW_TASK],
         )
@@ -225,7 +225,7 @@ async fn commands_in_apply_order(w: &World, ids: &[Uuid]) -> Vec<Uuid> {
     crate::test_support::connect(w.fx.pool.url())
         .await
         .query(
-            "SELECT command_id FROM horsies.horsies_caller_commands \
+            "SELECT command_id FROM perennial.perennial_caller_commands \
              WHERE command_id = ANY($1) AND state = 2 ORDER BY xmin::text::bigint",
             &[&ids],
         )
@@ -299,7 +299,7 @@ async fn wait_until_backend_ends(url: &str, pid: i32) {
 
 async fn one_pass(relay: &Relay, outbox: &AppOutbox) -> super::RelayPassReport {
     let pass = relay_app_outbox(
-        &relay.horsies,
+        &relay.perennial,
         &relay.app,
         outbox,
         StatementLog::Off,

@@ -1,7 +1,7 @@
 //! 0.9.0 task attempt lifecycle model.
 //!
 //! - [`attempt`]: queue states (`1..=7`), claim fences, unified
-//!   `horsies_end_task_run` outcomes, child-process exit facts, and
+//!   `perennial_end_task_run` outcomes, child-process exit facts, and
 //!   solo-at-once probation decisions.
 //! - [`placement`]: attempt placement and slot-wait telemetry vocabulary used
 //!   by executor pools.

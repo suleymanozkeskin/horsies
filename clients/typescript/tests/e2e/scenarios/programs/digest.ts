@@ -9,7 +9,7 @@
 import {
   AllOf,
   Duration,
-  Horsies,
+  Perennial,
   Once,
   Retry,
   defineDurableFunction,
@@ -25,7 +25,7 @@ import {
   type GraphDefinition,
   type Origin,
   type TaskDefinition,
-} from "../../../../horsies/src/index.ts";
+} from "../../../../perennial/src/index.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -165,12 +165,12 @@ export function program(mode: Mode): Program {
   const execution = executionOf(mode);
   let definitions: DefinitionsType | undefined;
 
-  const outerApp = (): Horsies => {
+  const outerApp = (): Perennial => {
     if (definitions === undefined) {
       throw new Error("cmp09: the definitions are not built yet");
     }
 
-    const created = Horsies.create(definitions, {
+    const created = Perennial.create(definitions, {
       database: { url: process.env[ledger.DATABASE_URL_VARIABLE] ?? "" },
     });
 

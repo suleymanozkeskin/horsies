@@ -2,8 +2,8 @@
 
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     PROCESS_LOSS_CODES,
     AsyncAttempt,
     Err,
@@ -21,11 +21,11 @@ from .domain import ReportInput, ReportReady
 REPORTS = Queue("reports", priority=1)
 
 
-class SourceUnavailable(horsies.Error, code="SOURCE_UNAVAILABLE"):
+class SourceUnavailable(perennial.Error, code="SOURCE_UNAVAILABLE"):
     source_code: str
 
 
-@horsies.task(
+@perennial.task(
     "generate_report",
     execution=Execution.SHARED,
     timeout=timedelta(minutes=2),

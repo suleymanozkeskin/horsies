@@ -1,8 +1,8 @@
 //! Render the producer metrics of the core's metric catalog as
 //! `_catalog/producer_metrics.py`: the names, units, help text, label
 //! attribute keys, closed call result values, and duration bucket bounds of
-//! `horsies.task.sent`, `horsies.task.send.duration`,
-//! `horsies.workflow.started`, and `horsies.workflow.start.duration`.
+//! `perennial.task.sent`, `perennial.task.send.duration`,
+//! `perennial.workflow.started`, and `perennial.workflow.start.duration`.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,8 +13,10 @@
     clippy::unused_result_ok
 )]
 
-use horsies_core::telemetry::catalog::{seconds_text, MetricId, MetricKind, MetricSpec, Recorder};
-use horsies_core::telemetry::labels::{
+use perennial_core::telemetry::catalog::{
+    seconds_text, MetricId, MetricKind, MetricSpec, Recorder,
+};
+use perennial_core::telemetry::labels::{
     group_texts, CallResult, LabelName, LabelValue, LabelValues,
 };
 
@@ -23,7 +25,7 @@ use crate::python_text::{docstring, string_literal, GENERATED_HEADER};
 /// The file name of the module inside `_catalog`.
 pub const PRODUCER_METRICS_MODULE_FILE: &str = "producer_metrics.py";
 
-const MODULE_DOC: &str = "The producer metrics of the metric catalog of horsies-core: the task\n\
+const MODULE_DOC: &str = "The producer metrics of the metric catalog of perennial-core: the task\n\
      send and workflow start metrics that a producer records with the user's\n\
      OpenTelemetry meter, the attribute keys of their labels, and the bucket\n\
      bounds of the durations in seconds.";
@@ -277,18 +279,18 @@ mod tests {
     fn the_module_holds_the_catalog_values_of_the_producer_metrics() {
         let rendered = render_producer_metrics_module();
         for line in [
-            "TASK_SENT_NAME: Final = 'horsies.task.sent'",
+            "TASK_SENT_NAME: Final = 'perennial.task.sent'",
             "TASK_SENT_UNIT: Final = '1'",
-            "TASK_SEND_DURATION_NAME: Final = 'horsies.task.send.duration'",
+            "TASK_SEND_DURATION_NAME: Final = 'perennial.task.send.duration'",
             "TASK_SEND_DURATION_UNIT: Final = 's'",
-            "WORKFLOW_STARTED_NAME: Final = 'horsies.workflow.started'",
+            "WORKFLOW_STARTED_NAME: Final = 'perennial.workflow.started'",
             "WORKFLOW_STARTED_UNIT: Final = '1'",
-            "WORKFLOW_START_DURATION_NAME: Final = 'horsies.workflow.start.duration'",
+            "WORKFLOW_START_DURATION_NAME: Final = 'perennial.workflow.start.duration'",
             "WORKFLOW_START_DURATION_UNIT: Final = 's'",
-            "TASK_ATTRIBUTE: Final = 'horsies.task.name'",
-            "WORKFLOW_ATTRIBUTE: Final = 'horsies.workflow.name'",
-            "QUEUE_ATTRIBUTE: Final = 'horsies.queue'",
-            "RESULT_ATTRIBUTE: Final = 'horsies.result'",
+            "TASK_ATTRIBUTE: Final = 'perennial.task.name'",
+            "WORKFLOW_ATTRIBUTE: Final = 'perennial.workflow.name'",
+            "QUEUE_ATTRIBUTE: Final = 'perennial.queue'",
+            "RESULT_ATTRIBUTE: Final = 'perennial.result'",
             "SEND_OK_RESULT: Final = 'ok'",
         ] {
             assert!(rendered.contains(&format!("\n{line}\n")), "{line}");

@@ -41,7 +41,7 @@ const BEAT_AGE_TICK_MS = 1_000;
 const FORMS = ['cards', 'compact'] as const;
 type Form = (typeof FORMS)[number];
 
-const FORM_KEY = 'horsies-workers-form';
+const FORM_KEY = 'perennial-workers-form';
 
 /** The workers with trouble first, then by id. */
 const troubleFirst = (workers: readonly Worker[], clock: ReadClock): Worker[] =>

@@ -16,7 +16,7 @@ import {
   implement,
   ok,
   type Err,
-  type Horsies,
+  type Perennial,
   type LostReplyReadsTheState,
   type MaybeApplied,
   type MaybeScheduleCreated,
@@ -27,8 +27,8 @@ import {
   type SignalSent,
   type TaskRunRef,
   type WorkflowResult,
-} from "horsies";
-import type { KeyedSendOutcome, SendOutcome, StepOutcome } from "horsies/sets";
+} from "perennial-engine";
+import type { KeyedSendOutcome, SendOutcome, StepOutcome } from "perennial-engine/sets";
 
 export const OutOfStock = defineError("OUT_OF_STOCK", h.object({ sku: h.string() }));
 export const OrderOutOfStock = defineError("ORDER_OUT_OF_STOCK", h.object({ sku: h.string() }));
@@ -103,7 +103,7 @@ export const restockAllBody = implement(restockAll, {
   },
 });
 
-export declare const app: Horsies;
+export declare const app: Perennial;
 
 export interface Reply {
   readonly status: number;
@@ -115,9 +115,9 @@ export declare function replyFor(reason: Reason): Reply;
 
 // ── probes: the outcome mark ─────────────────────────────────────────────────────────────────────────────────────────
 
-/** True when some member of `T` has a property of type `"horsies.Result"`: the mark that `horsies/no-dropped-result`
+/** True when some member of `T` has a property of type `"perennial.Result"`: the mark that `perennial/no-dropped-result`
  * reads (an optional property whose key is a `unique symbol`). */
-type CarriesMark<T> = true extends (T extends unknown ? ("horsies.Result" extends T[keyof T] ? true : false) : never)
+type CarriesMark<T> = true extends (T extends unknown ? ("perennial.Result" extends T[keyof T] ? true : false) : never)
   ? true
   : false;
 type ReserveRun = TaskRunRef<Order, Stock, h.infer<typeof OutOfStock>>;

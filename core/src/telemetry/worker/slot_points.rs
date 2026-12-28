@@ -1,11 +1,11 @@
 //! The points of the child slots of a worker: a child sent its ready frame,
 //! and a slot replaced its child. They record metrics only; each worker
-//! snapshot sets `horsies.worker.slots.down` (`snapshot_points`).
+//! snapshot sets `perennial.worker.slots.down` (`snapshot_points`).
 //!
 //! | Point | Metrics |
 //! |---|---|
-//! | [`WorkerTelemetry::child_started`] | `horsies.worker.children.started`, `horsies.worker.child.boot.duration` |
-//! | [`WorkerTelemetry::child_replaced`] | `horsies.worker.children.replaced` |
+//! | [`WorkerTelemetry::child_started`] | `perennial.worker.children.started`, `perennial.worker.child.boot.duration` |
+//! | [`WorkerTelemetry::child_replaced`] | `perennial.worker.children.replaced` |
 
 use std::time::Duration;
 

@@ -48,21 +48,21 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 pub(super) static REFUSE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
     "relay_refuse_caller_command",
     "WITH refused AS ( \
-         UPDATE horsies.horsies_caller_commands \
+         UPDATE perennial.perennial_caller_commands \
          SET state = 2::smallint, \
-             applied_at = horsies.horsies_now(), \
+             applied_at = perennial.perennial_now(), \
              answer = $2, \
              answer_detail = $3, \
              payload = NULL \
          WHERE command_id = $1 \
          RETURNING command_id, kind, applied_at \
      ) \
-     INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+     INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
          pg_current_xact_id()::text::bigint, \
-         nextval('horsies.horsies_feed_pending_seq'), \
+         nextval('perennial.perennial_feed_pending_seq'), \
          1::smallint, \
-         horsies.horsies_feed_event( \
+         perennial.perennial_feed_event( \
              11::smallint, \
              r.command_id, \
              $4, \
@@ -72,11 +72,11 @@ pub(super) static REFUSE_CALLER_COMMAND: TypedStatement = TypedStatement::new(
              r.applied_at, \
              coalesce( \
                  (SELECT '\\x01'::bytea || int4send(t.task_name_id) \
-                  FROM horsies.horsies_task_names t \
+                  FROM perennial.perennial_task_names t \
                   WHERE t.name = $7), \
                  (SELECT '\\x02'::bytea || int4send(v.workflow_version_id) \
-                  FROM horsies.horsies_workflows w \
-                  JOIN horsies.horsies_workflow_versions v ON v.workflow_id = w.workflow_id \
+                  FROM perennial.perennial_workflows w \
+                  JOIN perennial.perennial_workflow_versions v ON v.workflow_id = w.workflow_id \
                   WHERE w.name = $8 AND v.version = $9), \
                  $10 \
              ) || convert_to($11, 'UTF8'), \
@@ -207,7 +207,7 @@ fn read_names(kind: CallerCommandKind, payload: &[u8]) -> Option<ReadCall> {
     }
 }
 
-/// The call of a held row of the horsies database. `None`: it does not read.
+/// The call of a held row of the Perennial database. `None`: it does not read.
 /// Pure.
 fn read_prepared(kind: CallerCommandKind, payload: &[u8]) -> Option<ReadCall> {
     let first_start = |workflow_kind| {

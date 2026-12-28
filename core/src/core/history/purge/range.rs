@@ -35,16 +35,16 @@ static PURGE_CANDIDATE_RANGES: TypedStatement = TypedStatement::new(
         "SELECT p.range_id, p.retention_class_id, p.lower_id, p.upper_id, \
                 p.state, p.closed_at, p.purged_at, p.dropped_at, \
                 c.family, c.period_days \
-         FROM horsies.horsies_partition_ranges p \
-         JOIN horsies.horsies_retention_classes c \
+         FROM perennial.perennial_partition_ranges p \
+         JOIN perennial.perennial_retention_classes c \
            ON c.retention_class_id = p.retention_class_id \
          WHERE c.kind = 1 \
-           AND horsies.horsies_now() >= horsies.horsies_uuid_time(p.upper_id) + ",
+           AND perennial.perennial_now() >= perennial.perennial_uuid_time(p.upper_id) + ",
         sql_days!("c.period_days"),
         " AND (p.state IN (1, 5) \
                 OR (p.state = 2 AND p.closed_at + ",
         sql_days!("c.period_days"),
-        " > horsies.horsies_now() + ",
+        " > perennial.perennial_now() + ",
         sql_days!("c.leaf_days"),
         ")) ORDER BY p.range_id",
     ),

@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Never, assert_never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -44,12 +44,12 @@ SIGNAL_WINDOW: Final = timedelta(minutes=10)
 END_REQUEST_WINDOW: Final = timedelta(seconds=5)
 ISO_PROCESSES: Final = 1
 SHARED_SEATS: Final = 8
-PUB: Final = horsies.PublishedValue('surface_pub', str)
+PUB: Final = perennial.PublishedValue('surface_pub', str)
 
 
-@horsies.signal('surface_go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
+@perennial.signal('surface_go', buffer_limit=4, match_key=perennial.MatchKey.REQUIRED)
 @dataclass(frozen=True)
-class Go(horsies.Signal):
+class Go(perennial.Signal):
     note: str
 
 
@@ -144,26 +144,26 @@ class CommandReport:
     moved_run_id: str
 
 
-class Declined(horsies.Error, code='SURFACE_DECLINED'):
+class Declined(perennial.Error, code='SURFACE_DECLINED'):
     label: str
 
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    surface_echo: horsies.Task[Label, Done, Never]
-    surface_decline: horsies.Task[Label, Done, Declined]
-    surface_pub_task: horsies.Task[Label, Done, Never]
-    surface_origin_task: horsies.Task[OriginIn, OriginOut, Never]
-    surface_commands: horsies.Task[CommandIn, CommandReport, Never]
-    surface_graph: horsies.Graph[Label, OriginOut]
-    surface_quick: horsies.DurableFunction[Label, Done, Never]
-    surface_versioned_1: horsies.DurableFunction[Label, Versioned, Never]
-    surface_versioned_2: horsies.DurableFunction[Label, Versioned, Never]
-    surface_quarantine: horsies.DurableFunction[Label, Done, Never]
-    surface_publisher: horsies.DurableFunction[Label, Done, Never]
-    surface_flow: horsies.DurableFunction[FlowInput, FlowOut, Never]
-    surface_admin_flow: horsies.DurableFunction[AdminInput, AdminOut, Never]
+    definitions: perennial.Definitions
+    surface_echo: perennial.Task[Label, Done, Never]
+    surface_decline: perennial.Task[Label, Done, Declined]
+    surface_pub_task: perennial.Task[Label, Done, Never]
+    surface_origin_task: perennial.Task[OriginIn, OriginOut, Never]
+    surface_commands: perennial.Task[CommandIn, CommandReport, Never]
+    surface_graph: perennial.Graph[Label, OriginOut]
+    surface_quick: perennial.DurableFunction[Label, Done, Never]
+    surface_versioned_1: perennial.DurableFunction[Label, Versioned, Never]
+    surface_versioned_2: perennial.DurableFunction[Label, Versioned, Never]
+    surface_quarantine: perennial.DurableFunction[Label, Done, Never]
+    surface_publisher: perennial.DurableFunction[Label, Done, Never]
+    surface_flow: perennial.DurableFunction[FlowInput, FlowOut, Never]
+    surface_admin_flow: perennial.DurableFunction[AdminInput, AdminOut, Never]
 
 
 def pub_gate(label: str) -> str:
@@ -174,167 +174,167 @@ def pub_gate(label: str) -> str:
 def program() -> Program:
     execution = Mode.SHARED_ASYNC.execution
 
-    @horsies.task('surface_echo', execution=execution, timeout=BODY_TIMEOUT)
-    async def surface_echo(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_echo', execution=execution, timeout=BODY_TIMEOUT)
+    async def surface_echo(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         _ = attempt
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_decline', execution=execution, timeout=BODY_TIMEOUT)
-    async def surface_decline(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done, Declined]:
+    @perennial.task('surface_decline', execution=execution, timeout=BODY_TIMEOUT)
+    async def surface_decline(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done, Declined]:
         _ = attempt
-        return horsies.Err(Declined(label=value.label))
+        return perennial.Err(Declined(label=value.label))
 
-    @horsies.task('surface_pub_task', execution=execution, timeout=GATED_BODY_TIMEOUT, published=(PUB,))
-    async def surface_pub_task(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+    @perennial.task('surface_pub_task', execution=execution, timeout=GATED_BODY_TIMEOUT, published=(PUB,))
+    async def surface_pub_task(attempt: perennial.AsyncAttempt, value: Label) -> perennial.TaskResult[Done]:
         closed = await ledger.wait_gate_async(pub_gate(value.label))
         if closed is not None:
             raise RuntimeError(f'surface_pub_task {value.label}: the gate {closed.gate} was never opened')
         await attempt.publish(PUB, value.label)
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.task('surface_origin_task', execution=execution, timeout=BODY_TIMEOUT)
-    async def surface_origin_task(attempt: horsies.AsyncAttempt, value: OriginIn) -> horsies.TaskResult[OriginOut]:
+    @perennial.task('surface_origin_task', execution=execution, timeout=BODY_TIMEOUT)
+    async def surface_origin_task(attempt: perennial.AsyncAttempt, value: OriginIn) -> perennial.TaskResult[OriginOut]:
         _ = attempt
-        return horsies.Ok(OriginOut(label=value.label, origin=value.origin, root_origin=value.root_origin))
+        return perennial.Ok(OriginOut(label=value.label, origin=value.origin, root_origin=value.root_origin))
 
-    @horsies.graph(
+    @perennial.graph(
         'surface_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(Label(label='check'),)
     )
-    def surface_graph(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[OriginOut]:
+    def surface_graph(g: perennial.GraphBuilder, value: Label) -> perennial.GraphEnd[OriginOut]:
         node = g.task(
             'origin',
             surface_origin_task,
             OriginIn(label=value.label, origin=repr(g.origin()), root_origin=repr(g.root_origin())),
         )
-        return g.end(output=node, completes_when=horsies.AllOf(node))
+        return g.end(output=node, completes_when=perennial.AllOf(node))
 
-    @horsies.durable_function('surface_quick', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def surface_quick(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('surface_quick', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def surface_quick(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_versioned', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
-    async def surface_versioned_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
+    async def surface_versioned_1(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
-        return horsies.Ok(Versioned(label=value.label, version=1))
+        return perennial.Ok(Versioned(label=value.label, version=1))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_versioned', version=2, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,)
     )
-    async def surface_versioned_2(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Versioned]:
+    async def surface_versioned_2(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Versioned]:
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
-        return horsies.Ok(Versioned(label=value.label, version=2))
+        return perennial.Ok(Versioned(label=value.label, version=2))
 
-    @horsies.durable_function('surface_quarantine', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
-    async def surface_quarantine(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    @perennial.durable_function('surface_quarantine', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def surface_quarantine(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         _ = ctx
         raise RuntimeError(f'surface_quarantine {value.label}: deliberate fault')
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_publisher', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Go,), published=(PUB,)
     )
-    async def surface_publisher(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
+    async def surface_publisher(ctx: perennial.AsyncWorkflowContext, value: Label) -> perennial.WorkflowResult[Done]:
         await ctx.publish(PUB, 'one')
         match await ctx.wait(Go.arrival(match_key=value.label), until=SIGNAL_WINDOW):
-            case horsies.SignalReceived():
+            case perennial.SignalReceived():
                 pass
-            case horsies.TimeReached():
+            case perennial.TimeReached():
                 raise RuntimeError(f'{value.label}: no Go within the window')
         await ctx.publish(PUB, 'two')
-        return horsies.Ok(Done(label=value.label))
+        return perennial.Ok(Done(label=value.label))
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_flow',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         other_targets=(surface_echo, surface_graph, surface_versioned_1, surface_versioned_2),
     )
-    async def surface_flow(ctx: horsies.AsyncWorkflowContext, value: FlowInput) -> horsies.WorkflowResult[FlowOut]:
+    async def surface_flow(ctx: perennial.AsyncWorkflowContext, value: FlowInput) -> perennial.WorkflowResult[FlowOut]:
         origin = repr(ctx.origin())
         root_origin = repr(ctx.root_origin())
-        key = horsies.Once.forever(f'surface-key-{value.label}')
+        key = perennial.Once.forever(f'surface-key-{value.label}')
         first = await ctx.send_keyed(surface_echo, Label(label=f'{value.label}:a'), key=key)
         match first:
-            case horsies.Sent(run=first_run):
+            case perennial.Sent(run=first_run):
                 pass
             case other:
                 raise AssertionError(f'first keyed send answered {other!r}')
         second = await ctx.send_keyed(surface_echo, Label(label=f'{value.label}:a'), key=key)
         match second:
-            case horsies.AlreadySent(run=second_run):
+            case perennial.AlreadySent(run=second_run):
                 pass
             case other:
                 raise AssertionError(f'replayed keyed send answered {other!r}')
         conflict = await ctx.send_keyed(surface_echo, Label(label=f'{value.label}:b'), key=key)
         match conflict:
-            case horsies.KeyConflict(run=conflict_run):
+            case perennial.KeyConflict(run=conflict_run):
                 pass
             case other:
                 raise AssertionError(f'conflicting keyed send answered {other!r}')
         state = await ctx.state(first_run)
         match state:
-            case horsies.Found(value=task_state):
+            case perennial.Found(value=task_state):
                 task_state_text = f'{task_state.task_name}:{task_state.state}'
             case other:
                 raise AssertionError(f'ctx.state of a task run answered {other!r}')
-        ended_task = await ctx.wait(horsies.ChangeOf.end(first_run), until=SIGNAL_WINDOW)
+        ended_task = await ctx.wait(perennial.ChangeOf.end(first_run), until=SIGNAL_WINDOW)
         match ended_task:
-            case horsies.Completed(value=Done(label=task_label)):
+            case perennial.Completed(value=Done(label=task_label)):
                 task_end_text = f'Completed:{task_label}'
             case other:
                 raise AssertionError(f'ChangeOf.end of a task run answered {other!r}')
-        parsed_graph = horsies.WorkflowRunId.parse(value.graph_run_id)
-        if not isinstance(parsed_graph, horsies.Ok):
+        parsed_graph = perennial.WorkflowRunId.parse(value.graph_run_id)
+        if not isinstance(parsed_graph, perennial.Ok):
             raise AssertionError(f'the graph target id did not parse: {parsed_graph!r}')
         graph_run = surface_graph.ref(parsed_graph.value)
-        ended_graph = await ctx.wait(horsies.ChangeOf.end(graph_run), until=SIGNAL_WINDOW)
+        ended_graph = await ctx.wait(perennial.ChangeOf.end(graph_run), until=SIGNAL_WINDOW)
         match ended_graph:
-            case horsies.Completed(value=OriginOut(label=graph_label)):
+            case perennial.Completed(value=OriginOut(label=graph_label)):
                 graph_end_text = f'Completed:{graph_label}'
             case other:
                 raise AssertionError(f'ChangeOf.end of a graph run answered {other!r}')
         slow = await ctx.send(surface_echo, Label(label=f'{value.label}:slow'), delay=timedelta(seconds=300))
         match slow:
-            case horsies.Sent(run=slow_run):
+            case perennial.Sent(run=slow_run):
                 pass
             case other:
                 raise AssertionError(f'ctx.send of the slow task answered {other!r}')
-        cancelled = await ctx.cancel(slow_run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='surface: cancel')
+        cancelled = await ctx.cancel(slow_run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='surface: cancel')
         match cancelled:
-            case horsies.Applied():
+            case perennial.Applied():
                 cancel_text = 'Applied'
             case other:
                 raise AssertionError(f'ctx.cancel of a task answered {other!r}')
-        ended_slow = await ctx.wait(horsies.ChangeOf.end(slow_run), until=SIGNAL_WINDOW)
+        ended_slow = await ctx.wait(perennial.ChangeOf.end(slow_run), until=SIGNAL_WINDOW)
         match ended_slow:
-            case horsies.NotCompleted(reason=horsies.Cancelled(code=code)):
+            case perennial.NotCompleted(reason=perennial.Cancelled(code=code)):
                 cancelled_text = f'Cancelled:{code.value}'
             case other:
                 raise AssertionError(f'ChangeOf.end of the cancelled task answered {other!r}')
-        parsed_fail = horsies.WorkflowRunId.parse(value.fail_run_id)
-        if not isinstance(parsed_fail, horsies.Ok):
+        parsed_fail = perennial.WorkflowRunId.parse(value.fail_run_id)
+        if not isinstance(parsed_fail, perennial.Ok):
             raise AssertionError(f'the fail target id did not parse: {parsed_fail!r}')
         fail_run = surface_versioned_1.ref(parsed_fail.value)
         failed = await ctx.fail(
-            fail_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='surface: fail'
+            fail_run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='surface: fail'
         )
         match failed:
-            case horsies.Applied():
+            case perennial.Applied():
                 fail_text = 'Applied'
             case other:
                 raise AssertionError(f'ctx.fail answered {other!r}')
-        return horsies.Ok(
+        return perennial.Ok(
             FlowOut(
                 first_send=f'Sent:{first_run.id.to_text()}',
                 second_send=f'Sent:{second_run.id.to_text()}',
@@ -354,50 +354,50 @@ def program() -> Program:
             )
         )
 
-    @horsies.durable_function(
+    @perennial.durable_function(
         'surface_admin_flow',
         version=1,
         execution=execution,
         deadline=WORKFLOW_DEADLINE,
         other_targets=(surface_quarantine, surface_versioned_1, surface_versioned_2),
     )
-    async def surface_admin_flow(ctx: horsies.AsyncWorkflowContext, value: AdminInput) -> horsies.WorkflowResult[AdminOut]:
-        parsed_run = horsies.WorkflowRunId.parse(value.quarantine_run_id)
-        if not isinstance(parsed_run, horsies.Ok):
+    async def surface_admin_flow(ctx: perennial.AsyncWorkflowContext, value: AdminInput) -> perennial.WorkflowResult[AdminOut]:
+        parsed_run = perennial.WorkflowRunId.parse(value.quarantine_run_id)
+        if not isinstance(parsed_run, perennial.Ok):
             raise AssertionError(f'the quarantine target id did not parse: {parsed_run!r}')
-        parsed_quarantine = horsies.QuarantineId.parse(value.quarantine_id)
-        if not isinstance(parsed_quarantine, horsies.Ok):
+        parsed_quarantine = perennial.QuarantineId.parse(value.quarantine_id)
+        if not isinstance(parsed_quarantine, perennial.Ok):
             raise AssertionError(f'the quarantine id did not parse: {parsed_quarantine!r}')
         child = surface_quarantine.ref(parsed_run.value)
         unblocked = await ctx.unblock(child, quarantine=parsed_quarantine.value, reason='surface: unblock')
         match unblocked:
-            case horsies.Applied():
+            case perennial.Applied():
                 unblock_text = 'Applied'
             case other:
                 raise AssertionError(f'ctx.unblock answered {other!r}')
         cancelled_after = await ctx.cancel(
-            child, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='surface: end the child'
+            child, running_steps=perennial.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='surface: end the child'
         )
         match cancelled_after:
-            case horsies.Applied():
+            case perennial.Applied():
                 cancel_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 cancel_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 cancel_text = f'NotApplied:{type(refusal).__name__}'
             case _:
                 assert_never(cancelled_after)
-        parsed_move = horsies.WorkflowRunId.parse(value.move_run_id)
-        if not isinstance(parsed_move, horsies.Ok):
+        parsed_move = perennial.WorkflowRunId.parse(value.move_run_id)
+        if not isinstance(parsed_move, perennial.Ok):
             raise AssertionError(f'the move target id did not parse: {parsed_move!r}')
         move_run = surface_versioned_1.ref(parsed_move.value)
         moved = await ctx.move_to_version(move_run, version=2, reason='surface: move')
         match moved:
-            case horsies.VersionMoveRecorded():
+            case perennial.VersionMoveRecorded():
                 move_text = 'VersionMoveRecorded'
             case other:
                 raise AssertionError(f'ctx.move_to_version answered {other!r}')
-        return horsies.Ok(
+        return perennial.Ok(
             AdminOut(
                 unblock_result=unblock_text,
                 cancel_after_unblock=cancel_text,
@@ -406,21 +406,21 @@ def program() -> Program:
             )
         )
 
-    @horsies.task('surface_commands', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def surface_commands(attempt: horsies.AsyncAttempt, value: CommandIn) -> horsies.TaskResult[CommandReport]:
+    @perennial.task('surface_commands', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def surface_commands(attempt: perennial.AsyncAttempt, value: CommandIn) -> perennial.TaskResult[CommandReport]:
         slow = await attempt.app.send(surface_echo, Label(label=f'{value.quarantine_run_id}:slow'), delay=timedelta(seconds=300))
         match slow:
-            case horsies.Sent(run=slow_run):
+            case perennial.Sent(run=slow_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.send answered {other!r}')
-        cancel_task = await attempt.app.cancel(slow_run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='surface')
+        cancel_task = await attempt.app.cancel(slow_run, scope=perennial.CancelScope.STOP_IF_RUNNING, reason='surface')
         match cancel_task:
-            case horsies.Applied():
+            case perennial.Applied():
                 cancel_task_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 cancel_task_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 cancel_task_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 cancel_task_text = type(other).__name__
@@ -429,124 +429,124 @@ def program() -> Program:
             surface_versioned_1, Label(label=f'{value.quarantine_run_id}:cancel')
         )
         match cancel_target:
-            case horsies.Started(run=cancel_run):
+            case perennial.Started(run=cancel_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.start for the cancel target answered {other!r}')
         cancel_workflow = await attempt.app.cancel(
-            cancel_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='surface'
+            cancel_run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='surface'
         )
         match cancel_workflow:
-            case horsies.Applied():
+            case perennial.Applied():
                 cancel_workflow_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 cancel_workflow_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 cancel_workflow_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 cancel_workflow_text = type(other).__name__
 
         pause_target = await attempt.app.start(surface_versioned_1, Label(label=f'{value.quarantine_run_id}:pause'))
         match pause_target:
-            case horsies.Started(run=pause_run):
+            case perennial.Started(run=pause_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.start for the pause target answered {other!r}')
         paused = await attempt.app.pause(pause_run, reason='surface: pause')
         match paused:
-            case horsies.Applied():
+            case perennial.Applied():
                 pause_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 pause_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 pause_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 pause_text = type(other).__name__
         resumed = await attempt.app.resume(pause_run, reason='surface: resume')
         match resumed:
-            case horsies.Applied():
+            case perennial.Applied():
                 resume_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 resume_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 resume_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 resume_text = type(other).__name__
-        await attempt.app.cancel(pause_run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='cleanup')
+        await attempt.app.cancel(pause_run, running_steps=perennial.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='cleanup')
 
         fail_target = await attempt.app.start(surface_versioned_1, Label(label=f'{value.quarantine_run_id}:fail'))
         match fail_target:
-            case horsies.Started(run=fail_run):
+            case perennial.Started(run=fail_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.start for the fail target answered {other!r}')
         failed = await attempt.app.fail(
-            fail_run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='surface: fail'
+            fail_run, running_steps=perennial.RunningSteps.STOP_RUNNING_STEPS, reason='surface: fail'
         )
         match failed:
-            case horsies.Applied():
+            case perennial.Applied():
                 fail_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 fail_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 fail_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 fail_text = type(other).__name__
 
         end_target = await attempt.app.start(surface_versioned_1, Label(label=f'{value.quarantine_run_id}:end'))
         match end_target:
-            case horsies.Started(run=end_run):
+            case perennial.Started(run=end_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.start for the end target answered {other!r}')
         requested = await attempt.app.request_end(end_run, window=END_REQUEST_WINDOW, reason='surface: end')
         match requested:
-            case horsies.EndRequestRecorded():
+            case perennial.EndRequestRecorded():
                 request_end_text = 'EndRequestRecorded'
-            case horsies.EarlierEndRequestKept():
+            case perennial.EarlierEndRequestKept():
                 request_end_text = 'EarlierEndRequestKept'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 request_end_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 request_end_text = type(other).__name__
-        await attempt.app.cancel(end_run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='cleanup')
+        await attempt.app.cancel(end_run, running_steps=perennial.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='cleanup')
 
-        parsed_run = horsies.WorkflowRunId.parse(value.quarantine_run_id)
-        if not isinstance(parsed_run, horsies.Ok):
+        parsed_run = perennial.WorkflowRunId.parse(value.quarantine_run_id)
+        if not isinstance(parsed_run, perennial.Ok):
             raise AssertionError(f'the quarantine run id did not parse: {parsed_run!r}')
-        parsed_quarantine = horsies.QuarantineId.parse(value.quarantine_id)
-        if not isinstance(parsed_quarantine, horsies.Ok):
+        parsed_quarantine = perennial.QuarantineId.parse(value.quarantine_id)
+        if not isinstance(parsed_quarantine, perennial.Ok):
             raise AssertionError(f'the quarantine id did not parse: {parsed_quarantine!r}')
         quarantine_ref = surface_quarantine.ref(parsed_run.value)
         unblocked = await attempt.app.unblock(
             quarantine_ref, quarantine=parsed_quarantine.value, reason='surface: unblock'
         )
         match unblocked:
-            case horsies.Applied():
+            case perennial.Applied():
                 unblock_text = 'Applied'
-            case horsies.AlreadyInTargetState():
+            case perennial.AlreadyInTargetState():
                 unblock_text = 'AlreadyInTargetState'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 unblock_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 unblock_text = type(other).__name__
 
         move_target = await attempt.app.start(surface_versioned_1, Label(label=f'{value.quarantine_run_id}:move'))
         match move_target:
-            case horsies.Started(run=move_run):
+            case perennial.Started(run=move_run):
                 pass
             case other:
                 raise AssertionError(f'attempt.app.start for the move target answered {other!r}')
         moved = await attempt.app.move_to_version(move_run, version=2, reason='surface: move')
         match moved:
-            case horsies.VersionMoveRecorded():
+            case perennial.VersionMoveRecorded():
                 move_text = 'VersionMoveRecorded'
-            case horsies.NotApplied(reason=refusal):
+            case perennial.NotApplied(reason=refusal):
                 move_text = f'NotApplied:{type(refusal).__name__}'
             case other:
                 move_text = type(other).__name__
 
-        return horsies.Ok(
+        return perennial.Ok(
             CommandReport(
                 cancel_task=cancel_task_text,
                 cancel_workflow=cancel_workflow_text,
@@ -560,7 +560,7 @@ def program() -> Program:
             )
         )
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(surface_echo, surface_decline, surface_pub_task, surface_origin_task, surface_commands),
         workflows=(
             surface_graph,
@@ -591,11 +591,11 @@ def program() -> Program:
     )
 
 
-def _worker() -> horsies.Worker:
+def _worker() -> perennial.Worker:
     return mixed_worker('surface-ops', isolated=ISO_PROCESSES, shared_seats=SHARED_SEATS)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         return worker_app(program().definitions, _worker())
     raise AttributeError(name)

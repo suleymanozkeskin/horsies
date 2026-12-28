@@ -62,8 +62,8 @@ static VERSION_MOVE_CHECKOUT: TypedStatement =
 static READ_VERSION_META: TypedStatement = TypedStatement::new(
     "version_move_read_version_meta",
     "SELECT wf.workflow_id, wf.name AS workflow_name \
-     FROM horsies.horsies_workflow_versions wv \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+     FROM perennial.perennial_workflow_versions wv \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
 );
@@ -328,7 +328,7 @@ impl DurableContext {
     /// replay ([`DurableBodyError::VersionMoveSuperseded`], nothing written);
     /// a lost fence; a failed statement.
     async fn commit_version_move(&mut self, pair: VersionPair) -> Result<(), DurableBodyError> {
-        let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
+        let _phase = self.phase.enter(WakeUpPhase::PerennialDbCall);
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
@@ -401,7 +401,7 @@ impl DurableContext {
             MoveSwap::Refuse => "pending_version_id = NULL",
         };
         let sql = format!(
-            "UPDATE horsies.{} SET {set} \
+            "UPDATE perennial.{} SET {set} \
              WHERE id = $1 AND retention_class_id = $2 AND pending_version_id = $3 \
              RETURNING id",
             self.leaves.run_leaf
@@ -465,7 +465,7 @@ async fn read_version_meta_in(
         .finish();
     let row = first_row(query_in(tx, log, &statement, deadline).await?).ok_or_else(|| {
         let subject = format!("workflow version {workflow_version_id}, which a run moved to,");
-        ContractBreach::row_missing(subject, "horsies_workflow_versions")
+        ContractBreach::row_missing(subject, "perennial_workflow_versions")
     })?;
     Ok(VersionMeta {
         workflow_id: column(&row, &READ_VERSION_META, "workflow_id")?,

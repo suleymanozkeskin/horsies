@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, HorsiesError, IsolatedProcesses, NoError, Retry, RunStop,
+    DurableRunRef, Execution, IsolatedProcesses, NoError, PerennialError, Retry, RunStop,
     SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StepError, Task, TaskCall,
     TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowPolicy,
 };
@@ -33,9 +33,9 @@ pub struct StepDone {
     pub key: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ParkedError {
-    #[horsies(code = "PARKED_BUSY")]
+    #[perennial(code = "PARKED_BUSY")]
     Busy { key: String },
 }
 
@@ -48,7 +48,7 @@ pub mod async_program {
 
     pub struct Blocker;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Blocker {
         const NAME: &'static str = "parked_blocker";
         type Input = ClaimIn;
@@ -69,7 +69,7 @@ pub mod async_program {
 
     pub struct Step;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for Step {
         const NAME: &'static str = "parked_step";
         type Input = ClaimIn;
@@ -89,7 +89,7 @@ pub mod async_program {
 
     pub struct RetryStep;
 
-    #[horsies::task]
+    #[perennial::task]
     impl Task for RetryStep {
         const NAME: &'static str = "parked_retry_step";
         type Input = ClaimIn;
@@ -115,7 +115,7 @@ pub mod async_program {
 
     pub struct ParkedRun;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for ParkedRun {
         const NAME: &'static str = "parked_run";
         const VERSION: u16 = 1;
@@ -141,7 +141,7 @@ pub mod async_program {
 
     pub struct ParkedDueRetry;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl DurableFunction for ParkedDueRetry {
         const NAME: &'static str = "parked_due_retry";
         const VERSION: u16 = 1;
@@ -230,51 +230,51 @@ pub fn due_retry_call(value: ClaimIn) -> DurableFunctionCall<ClaimIn, StepDone, 
 pub type ParkedRunRef = DurableRunRef<ClaimIn, StepDone, NoError>;
 pub type DueRetryRef = DurableRunRef<ClaimIn, StepDone, ParkedError>;
 
-pub fn parked_ref(id: horsies::WorkflowRunId) -> ParkedRunRef {
+pub fn parked_ref(id: perennial::WorkflowRunId) -> ParkedRunRef {
     async_program::ParkedRun::ref_of(id)
 }
 
-pub fn blocker_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, NoError> {
+pub fn blocker_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, NoError> {
     async_program::Blocker::ref_of(id)
 }
 
-pub fn step_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, NoError> {
+pub fn step_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, NoError> {
     async_program::Step::ref_of(id)
 }
 
-pub fn retry_step_ref(id: horsies::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, ParkedError> {
+pub fn retry_step_ref(id: perennial::TaskRunId) -> TaskRunRef<ClaimIn, StepDone, ParkedError> {
     async_program::RetryStep::ref_of(id)
 }
 
-pub fn blocker_definition() -> horsies::DefinitionRef<TaskRunRef<ClaimIn, StepDone, NoError>> {
+pub fn blocker_definition() -> perennial::DefinitionRef<TaskRunRef<ClaimIn, StepDone, NoError>> {
     async_program::Blocker::definition()
 }
 
-pub fn step_definition() -> horsies::DefinitionRef<TaskRunRef<ClaimIn, StepDone, NoError>> {
+pub fn step_definition() -> perennial::DefinitionRef<TaskRunRef<ClaimIn, StepDone, NoError>> {
     async_program::Step::definition()
 }
 
-pub fn retry_step_definition() -> horsies::DefinitionRef<TaskRunRef<ClaimIn, StepDone, ParkedError>>
-{
+pub fn retry_step_definition()
+-> perennial::DefinitionRef<TaskRunRef<ClaimIn, StepDone, ParkedError>> {
     async_program::RetryStep::definition()
 }
 
-pub fn parked_definition() -> horsies::DefinitionRef<ParkedRunRef> {
+pub fn parked_definition() -> perennial::DefinitionRef<ParkedRunRef> {
     async_program::ParkedRun::definition()
 }
 
-pub fn due_retry_definition() -> horsies::DefinitionRef<DueRetryRef> {
+pub fn due_retry_definition() -> perennial::DefinitionRef<DueRetryRef> {
     async_program::ParkedDueRetry::definition()
 }
 
-pub fn outcome_text<T, E: HorsiesError, N: horsies::Reason>(
+pub fn outcome_text<T, E: PerennialError, N: perennial::Reason>(
     outcome: &Result<T, StepError<E, N>>,
 ) -> String {
     match outcome {
         Ok(_) => "COMPLETED".to_owned(),
         Err(StepError::Failed(error)) => error.code().to_owned(),
         Err(StepError::NotCompleted(failure)) => {
-            horsies::Reason::code(&failure.reason).text().to_owned()
+            perennial::Reason::code(&failure.reason).text().to_owned()
         }
     }
 }

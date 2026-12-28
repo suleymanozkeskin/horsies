@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final, Never
 
-import horsies
+import perennial
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -51,7 +51,7 @@ def hold_gate(key: str) -> str:
     return f'claim_order_hold:{key}'
 
 
-class TryLater(horsies.Error, code='CLAIM_ORDER_TRY_LATER'):
+class TryLater(perennial.Error, code='CLAIM_ORDER_TRY_LATER'):
     key: str
 
 
@@ -77,71 +77,71 @@ class NamedLikeOptions:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    hold: horsies.Task[OrderIn, Ordered, Never]
-    ordered: horsies.Task[OrderIn, Ordered, Never]
-    ordered_retry: horsies.Task[OrderIn, Ordered, TryLater]
-    named_like_options: horsies.Task[NamedLikeOptions, NamedLikeOptions, Never]
-    call_with_options: horsies.DurableFunction[NamedLikeOptions, NamedLikeOptions, Never]
+    definitions: perennial.Definitions
+    hold: perennial.Task[OrderIn, Ordered, Never]
+    ordered: perennial.Task[OrderIn, Ordered, Never]
+    ordered_retry: perennial.Task[OrderIn, Ordered, TryLater]
+    named_like_options: perennial.Task[NamedLikeOptions, NamedLikeOptions, Never]
+    call_with_options: perennial.DurableFunction[NamedLikeOptions, NamedLikeOptions, Never]
 
 
 @functools.cache
 def program() -> Program:
-    isolated = horsies.Execution.ISOLATED
-    retry_once = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(TryLater,))
+    isolated = perennial.Execution.ISOLATED
+    retry_once = perennial.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(TryLater,))
 
-    @horsies.task('claim_order_hold', execution=isolated, timeout=GATED_BODY_TIMEOUT)
-    async def hold(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Ordered]:
+    @perennial.task('claim_order_hold', execution=isolated, timeout=GATED_BODY_TIMEOUT)
+    async def hold(attempt: perennial.AsyncAttempt, value: OrderIn) -> perennial.TaskResult[Ordered]:
         await ledger.record_start_async('hold', value.key, facts_of(attempt))
         closed = await ledger.wait_gate_async(hold_gate(value.key))
         if closed is not None:
             raise RuntimeError(f'hold {value.key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('hold', value.key, facts_of(attempt))
-        return horsies.Ok(Ordered(key=value.key))
+        return perennial.Ok(Ordered(key=value.key))
 
-    @horsies.task('claim_order_ordered', execution=isolated, timeout=BODY_TIMEOUT)
-    async def ordered(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Ordered]:
+    @perennial.task('claim_order_ordered', execution=isolated, timeout=BODY_TIMEOUT)
+    async def ordered(attempt: perennial.AsyncAttempt, value: OrderIn) -> perennial.TaskResult[Ordered]:
         await ledger.record_start_async('ordered', value.key, facts_of(attempt))
         await ledger.apply_effect_async('ordered', value.key, facts_of(attempt))
-        return horsies.Ok(Ordered(key=value.key))
+        return perennial.Ok(Ordered(key=value.key))
 
-    @horsies.task('claim_order_ordered_retry', execution=isolated, timeout=GATED_BODY_TIMEOUT, retry=retry_once)
-    async def ordered_retry(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Ordered, TryLater]:
+    @perennial.task('claim_order_ordered_retry', execution=isolated, timeout=GATED_BODY_TIMEOUT, retry=retry_once)
+    async def ordered_retry(attempt: perennial.AsyncAttempt, value: OrderIn) -> perennial.TaskResult[Ordered, TryLater]:
         await ledger.record_start_async('ordered', value.key, facts_of(attempt))
         if attempt.number == 1:
             closed = await ledger.wait_gate_async(RETRY_GATE)
             if closed is not None:
                 raise RuntimeError(f'ordered_retry {value.key}: the gate {closed.gate} was never opened')
-            return horsies.Err(TryLater(key=value.key))
+            return perennial.Err(TryLater(key=value.key))
         await ledger.apply_effect_async('ordered', value.key, facts_of(attempt))
-        return horsies.Ok(Ordered(key=value.key))
+        return perennial.Ok(Ordered(key=value.key))
 
-    @horsies.task('claim_order_named_like_options', execution=isolated, timeout=BODY_TIMEOUT)
+    @perennial.task('claim_order_named_like_options', execution=isolated, timeout=BODY_TIMEOUT)
     async def named_like_options(
-        attempt: horsies.AsyncAttempt, value: NamedLikeOptions
-    ) -> horsies.TaskResult[NamedLikeOptions]:
+        attempt: perennial.AsyncAttempt, value: NamedLikeOptions
+    ) -> perennial.TaskResult[NamedLikeOptions]:
         await ledger.record_start_async('ordered', value.key, facts_of(attempt))
         await ledger.apply_effect_async('ordered', value.key, facts_of(attempt))
-        return horsies.Ok(value)
+        return perennial.Ok(value)
 
-    @horsies.durable_function(
-        'claim_order_call_with_options', version=1, execution=horsies.Execution.SHARED, deadline=WORKFLOW_DEADLINE
+    @perennial.durable_function(
+        'claim_order_call_with_options', version=1, execution=perennial.Execution.SHARED, deadline=WORKFLOW_DEADLINE
     )
     async def call_with_options(
-        ctx: horsies.AsyncWorkflowContext, value: NamedLikeOptions
-    ) -> horsies.WorkflowResult[NamedLikeOptions]:
+        ctx: perennial.AsyncWorkflowContext, value: NamedLikeOptions
+    ) -> perennial.WorkflowResult[NamedLikeOptions]:
         outcome = await ctx.run_step(
             named_like_options, value, priority=OPTION_PRIORITY,
-            start_by=horsies.FirstAttempt(OPTION_START_BY), end_hooks=(),
+            start_by=perennial.FirstAttempt(OPTION_START_BY), end_hooks=(),
         )
         match outcome:
-            case horsies.Completed(echoed):
-                return horsies.Ok(echoed)
-            case horsies.NotCompleted() as failure:
+            case perennial.Completed(echoed):
+                return perennial.Ok(echoed)
+            case perennial.NotCompleted() as failure:
                 return failure
 
     return Program(
-        definitions=horsies.Definitions(
+        definitions=perennial.Definitions(
             tasks=(hold, ordered, ordered_retry, named_like_options), workflows=(call_with_options,)
         ),
         hold=hold, ordered=ordered, ordered_retry=ordered_retry, named_like_options=named_like_options,
@@ -149,14 +149,14 @@ def program() -> Program:
     )
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'app_one_task_seat':
-            worker = horsies.Worker(
+            worker = perennial.Worker(
                 'claim-order-one-task-seat',
-                isolated=horsies.IsolatedProcesses(count=1),
-                shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=MAX_DRAIN_TIME),
-                workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
+                isolated=perennial.IsolatedProcesses(count=1),
+                shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=MAX_DRAIN_TIME),
+                workflows=perennial.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
                 claim_lease=CLAIM_LEASE,
                 beat_interval=BEAT_INTERVAL,
                 self_stop_after=SELF_STOP_AFTER,

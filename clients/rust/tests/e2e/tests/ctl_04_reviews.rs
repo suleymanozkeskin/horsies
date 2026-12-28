@@ -3,20 +3,22 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksReadAnswer,
     NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskRunOpenCode, TaskRunState,
     WaitAnswer, WaitError,
     sets::{TaskCancelReason, TaskRunEndCancel, TaskRunEndReason},
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::reviews::{self as program, Done, Label, ReviewRef, Reviewed, TaskRef};
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
+use perennial_e2e::helpers::wait_for_end;
+use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::reviews::{
+    self as program, Done, Label, ReviewRef, Reviewed, TaskRef,
+};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CASE: &str = "R1";
@@ -62,7 +64,7 @@ async fn step_task_ref(
     app: &Client,
     root: &ReviewRef,
     number: u32,
-    make: fn(horsies::TaskRunId) -> TaskRef,
+    make: fn(perennial::TaskRunId) -> TaskRef,
 ) -> TaskRef {
     let run = wait_until(
         async || invariants::step_run_id(app, root, StepAddress::Number(number)).await,
@@ -75,7 +77,7 @@ async fn step_task_ref(
 
 async fn wait_cancelled<In, T>(
     app: &Client,
-    run: &horsies::TaskRunRef<In, T, NoError>,
+    run: &perennial::TaskRunRef<In, T, NoError>,
     subject: &str,
 ) where
     In: serde::de::DeserializeOwned + 'static,
@@ -156,7 +158,7 @@ async fn wait_task_completed_done(app: &Client, run: &TaskRef) -> Done {
     }
 }
 
-fn check_task_state_cancelled(state: &horsies::TaskRunState, subject: &str) {
+fn check_task_state_cancelled(state: &perennial::TaskRunState, subject: &str) {
     match state {
         TaskRunState::Ended(ended) => {
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state {state}")
@@ -165,7 +167,7 @@ fn check_task_state_cancelled(state: &horsies::TaskRunState, subject: &str) {
     }
 }
 
-async fn wait_archive_hook(app: &Client, root: &ReviewRef) -> horsies::TaskRunId {
+async fn wait_archive_hook(app: &Client, root: &ReviewRef) -> perennial::TaskRunId {
     wait_until(
         async || match app.end_hooks(root).await {
             Ok(EndHooksReadAnswer::Found(runs)) if runs.len() == 1 => Some(invariants::task_id(
@@ -511,7 +513,7 @@ async fn ctl_04_leave_to_body_task_is_not_killed_after_its_grace() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no_attempt() {
-    use horsies_e2e::programs::parked_step as ps;
+    use perennial_e2e::programs::parked_step as ps;
 
     let mut scenario = Scenario::start(WORKER, "ctl04_claimed_cancel")
         .await

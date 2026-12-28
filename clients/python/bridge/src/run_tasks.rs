@@ -61,7 +61,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use horsies_core::host::{
+use perennial_core::host::{
     current_run, EndPathEntry, EndPathStep, HostStopState, HostWork, HostWorkRefused, RunHandle,
 };
 use pyo3::prelude::*;
@@ -275,7 +275,7 @@ fn piece_name(task: &Bound<'_, PyAny>) -> String {
 
 /// The done callback of a registered task: it registers the tasks that the
 /// ended task left, then lets the watcher end the task's piece.
-#[pyclass(module = "horsies._core", name = "_PieceDone", frozen)]
+#[pyclass(module = "perennial._core", name = "_PieceDone", frozen)]
 struct PieceDone {
     tracker: Arc<RunTasks>,
     key: usize,
@@ -309,7 +309,7 @@ impl PieceDone {
 
 /// The done callback of a call in the default executor: it ends the piece of
 /// the call. `concurrent.futures` runs it on the thread of the call.
-#[pyclass(module = "horsies._core", name = "_CallEnded", frozen)]
+#[pyclass(module = "perennial._core", name = "_CallEnded", frozen)]
 struct CallEnded {
     piece: Mutex<Option<Piece>>,
 }

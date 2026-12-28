@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use horsies::NodeValue;
+use perennial::NodeValue;
 use serde::{Deserialize, Serialize};
 
 pub const MIN_COHORT_SAMPLES: usize = 2_000;

@@ -79,23 +79,23 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
     concat!("WITH held AS MATERIALIZED ( \
          SELECT CASE WHEN NOT (", runs_at_read_committed!(), ") THEN NULL \
              WHEN pg_try_advisory_xact_lock($25::integer, hashtext($1::uuid::text)) \
-             THEN horsies.horsies_clock_timestamp() END AS at \
+             THEN perennial.perennial_clock_timestamp() END AS at \
      ), go AS MATERIALIZED ( \
          SELECT w.form, wv.workflow_version_id, wv.version, r.route_id, \
              coalesce($10::smallint, wv.wake_up_priority) AS priority, \
              c.db_now AS started_at, t.due_at, e.deadline \
-         FROM (SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at) c \
+         FROM (SELECT perennial.perennial_now() AS db_now, perennial.perennial_clock_timestamp() AS called_at) c \
          CROSS JOIN LATERAL ( \
              SELECT greatest( \
                  coalesce($5::timestamptz, greatest(c.called_at, c.db_now) + $6::bigint * interval '1 microsecond'), \
                  c.called_at, c.db_now) AS due_at \
          ) t \
          CROSS JOIN held \
-         CROSS JOIN horsies.horsies_cluster_settings s \
-         JOIN horsies.horsies_workflows w ON w.name = $17::text \
-         JOIN horsies.horsies_workflow_versions wv \
+         CROSS JOIN perennial.perennial_cluster_settings s \
+         JOIN perennial.perennial_workflows w ON w.name = $17::text \
+         JOIN perennial.perennial_workflow_versions wv \
              ON wv.workflow_id = w.workflow_id AND wv.version = $18::smallint AND wv.run_limit_id IS NULL \
-         JOIN horsies.horsies_claim_routes r \
+         JOIN perennial.perennial_claim_routes r \
              ON r.kind = 2 AND r.queue_id = wv.wake_up_queue_id \
              AND r.workflow_version_id = wv.workflow_version_id AND r.execution_mode = wv.execution_mode \
          CROSS JOIN LATERAL ( \
@@ -112,23 +112,23 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
              AND held.at - $19::timestamptz <= $20::bigint * interval '1 microsecond' \
              AND $19::timestamptz - c.called_at <= $20::bigint * interval '1 microsecond' \
              AND CASE WHEN NOT (", runs_at_read_committed!(), ") THEN false \
-                 WHEN pg_advisory_xact_lock($21::integer, horsies.horsies_workflow_run_lock_key($1::uuid)) IS NOT NULL \
-                 THEN CASE WHEN $16::boolean THEN horsies.horsies_id_range_admit_one(( \
+                 WHEN pg_advisory_xact_lock($21::integer, perennial.perennial_workflow_run_lock_key($1::uuid)) IS NOT NULL \
+                 THEN CASE WHEN $16::boolean THEN perennial.perennial_id_range_admit_one(( \
                          SELECT p.range_id FROM (SELECT 1) AS one JOIN ", range_of_id!("$11::smallint", "$1::uuid"), " \
                      )) ELSE true END \
                  ELSE false END \
      ), route_priority AS ( \
-         INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+         INSERT INTO perennial.perennial_route_priorities (route_id, priority) \
          SELECT go.route_id, go.priority FROM go \
          ON CONFLICT (route_id, priority) DO NOTHING RETURNING 1 \
      ), new_key AS ( \
-         INSERT INTO horsies.horsies_idempotency_keys ( \
+         INSERT INTO perennial.perennial_idempotency_keys ( \
              key_digest, subject_id, request_digest, expires_at, keep, subject_kind, state, end_kind) \
          SELECT $3::uuid, $1::uuid, $2::uuid, NULL, $15::bigint * interval '1 microsecond', 2::smallint, 1::smallint, NULL \
          FROM go WHERE $3::uuid IS NOT NULL AND (SELECT count(*) FROM route_priority) >= 0 \
          ON CONFLICT (key_digest) DO NOTHING RETURNING 1 \
      ), run AS ( \
-         INSERT INTO horsies.horsies_workflow_runs ( \
+         INSERT INTO perennial.perennial_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
              limit_key_digest, rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
              started_by_workflow_run_id, fire_command_id, hook_of_workflow_run_id, trace_id, \
@@ -150,8 +150,8 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
              $1::uuid, $1::uuid, NULL, $2::uuid, $3::uuid, \
              NULL, NULL, NULL, \
              NULL, NULL, NULL, $4::uuid, \
-             COALESCE(NULLIF($4::uuid, '00000000-0000-0000-0000-000000000000'::uuid), horsies.horsies_mint_trace_id()), \
-             horsies.horsies_mint_span_id(), \
+             COALESCE(NULLIF($4::uuid, '00000000-0000-0000-0000-000000000000'::uuid), perennial.perennial_mint_trace_id()), \
+             perennial.perennial_mint_span_id(), \
              go.started_at, go.due_at, NULL, NULL, go.deadline, NULL, \
              NULL, NULL, NULL, NULL, \
              NULL, NULL, go.workflow_version_id, NULL, \
@@ -170,13 +170,13 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
              AND CASE WHEN $3::uuid IS NULL THEN true ELSE (SELECT count(*) FROM new_key) = 1 END \
          RETURNING id, form, workflow_version_id, started_at, due_at, deadline \
      ), feed AS ( \
-         INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
-         SELECT pg_current_xact_id()::text::bigint, nextval('horsies.horsies_feed_pending_seq'), 1::smallint, \
-             horsies.horsies_feed_event(4::smallint, run.id, NULL::uuid, 1::smallint, run.form, \
+         INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
+         SELECT pg_current_xact_id()::text::bigint, nextval('perennial.perennial_feed_pending_seq'), 1::smallint, \
+             perennial.perennial_feed_event(4::smallint, run.id, NULL::uuid, 1::smallint, run.form, \
                  run.workflow_version_id::bigint, run.started_at, NULL::bytea, NULL::text) \
          FROM run \
      ), entry AS ( \
-         INSERT INTO horsies.horsies_wake_up_queue ( \
+         INSERT INTO perennial.perennial_wake_up_queue ( \
              workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
              parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
              worker_id, run_limit_id, priority, state, retention_class_id, \
@@ -188,7 +188,7 @@ static START_ONE_RUN: TypedStatement = TypedStatement::new(
          FROM run CROSS JOIN go \
      ) \
      SELECT run.id, run.workflow_version_id, go.version, run.form, run.due_at, run.deadline, go.route_id, \
-         horsies.horsies_owe_notice($22::text || go.route_id::text, $23::text) AS owed \
+         perennial.perennial_owe_notice($22::text || go.route_id::text, $23::text) AS owed \
      FROM run CROSS JOIN go"),
     &[
         ParameterType::Uuid, // $1 id
@@ -742,10 +742,10 @@ mod tests {
         let plan = plan_in_a_core_session(&client, START_ONE_RUN.sql()).await;
 
         for index in [
-            "horsies_workflows_name_key",
-            "horsies_workflow_versions_identity",
-            "horsies_claim_routes_wake_up_identity",
-            "horsies_partition_ranges_identity",
+            "perennial_workflows_name_key",
+            "perennial_workflow_versions_identity",
+            "perennial_claim_routes_wake_up_identity",
+            "perennial_partition_ranges_identity",
         ] {
             assert!(reads_index(&plan, index), "{index}: {plan:#?}");
         }
@@ -753,7 +753,7 @@ mod tests {
         assert!(
             whole
                 .iter()
-                .all(|line| line.contains("horsies_cluster_settings")),
+                .all(|line| line.contains("perennial_cluster_settings")),
             "{whole:#?}"
         );
         drop(client);

@@ -9,7 +9,7 @@ import {
   Definitions,
   Duration,
   h,
-  Horsies,
+  Perennial,
   implement,
   ok,
   Queue,
@@ -21,7 +21,7 @@ import {
   ScheduleSet,
   SchedulePattern,
   defineTask,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const queue = Queue("default", { priority: 1 });
 
@@ -68,7 +68,7 @@ describe("a schedule input that does not fit its target", () => {
   });
 
   it("is refused by create with SCHEDULE_INPUT_DOES_NOT_FIT", () => {
-    const res = Horsies.create(definitionsWithInput({ id: 5 }), {
+    const res = Perennial.create(definitionsWithInput({ id: 5 }), {
       database: { url: "postgresql://postgres@127.0.0.1:1/never_connected" },
       refuseSendsAndStarts: false,
     });

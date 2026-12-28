@@ -9,7 +9,7 @@ tags: [rust, scheduling, Schedule, SchedulePattern, Scheduler, Weekday, Tz]
 
 A schedule names a call and a pattern. A code schedule is a `Schedule` value in the `ScheduleSet` of `Definitions`. A
 worker whose config has `.scheduler(Scheduler::new())` runs the scheduler that fires them. How the scheduler fires a slot, keeps its state
-rows, reads the database clock and catches up is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
+rows, reads the database clock and catches up is on [Scheduler Overview](/perennial/scheduling/scheduler-overview/).
 
 ## Define Schedules
 
@@ -17,7 +17,7 @@ rows, reads the database clock and catches up is on [Scheduler Overview](/horsie
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, ScheduleSet, Scheduler,
     Task, TaskSpec, Weekday,
 };
@@ -30,7 +30,7 @@ pub struct RegionInput {
 
 pub struct BuildReport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for BuildReport {
     const NAME: &'static str = "build_report";
     type Input = RegionInput;
@@ -48,7 +48,7 @@ impl Task for BuildReport {
 
 pub struct CleanCache;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CleanCache {
     const NAME: &'static str = "clean_cache";
     type Input = ();
@@ -93,7 +93,7 @@ pub fn scheduler() -> Scheduler {
 `Schedule::new(name, call, pattern, zone, catch_up)` takes the schedule name, a task, durable-function or graph call,
 a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and `catch_up` (1 to 2,147,483,647): the number of missed fires
 that run after downtime, oldest first; older ones are skipped and counted. A missed fire of a UTC day that is over
-and closed is refused: see [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The target call takes no option
+and closed is refused: see [After Downtime](/perennial/scheduling/scheduler-overview/#after-downtime-catch_up). The target call takes no option
 (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `start_by` or `deadline`, `priority`, `queue` and `retention` on it are refused. Set
 `.priority(n)`, `.start_within(duration)` and `.retention(..)` on the `Schedule`. A schedule of a workflow starts the
 version of the definition that its call names.
@@ -115,7 +115,7 @@ times in `[start, end)` with no database:
 ```rust
 use chrono::Datelike;
 use chrono_tz::Tz;
-use horsies::{SchedulePattern, Timestamp, Weekday};
+use perennial::{SchedulePattern, Timestamp, Weekday};
 
 pub fn mondays_of_a_window() -> Result<(), Box<dyn std::error::Error>> {
     let pattern = SchedulePattern::weekly(&[Weekday::Monday], 9, 30);
@@ -133,9 +133,9 @@ pub fn mondays_of_a_window() -> Result<(), Box<dyn std::error::Error>> {
 ```rust
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Scheduler};
+use perennial::{Client, Config, Database, Scheduler};
 
-pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
+pub fn build_scheduler_client(database_url: &str) -> Result<Client, perennial::InvalidConfig> {
     let config = Config::new(Database::new(database_url))
         .scheduler(Scheduler::new().check_interval(Duration::from_secs(1)));
     Client::create(definitions(), config)
@@ -146,14 +146,14 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 - `.scheduler(..)` is the only switch that makes a worker fire schedules: the ones of the code and the ones of the database.
 - A worker with no `.scheduler(..)` can still list schedules: its start deletes each schedule of its set that it does not list, so every worker of a service lists all of them. It fires none. The command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` for it, and `create` does not refuse it. The start of such a worker logs the same finding as a warning. When another worker fires the schedules, nothing is wrong.
 - Several schedulers never fire one slot twice.
-- `ScheduleSet::new(name)` names the service that owns the schedules (1 to 255 bytes). A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+- `ScheduleSet::new(name)` names the service that owns the schedules (1 to 255 bytes). A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/perennial/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 - Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 
 ```rust
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{Client, Schedule, ScheduleCreateOutcome, SchedulePattern};
+use perennial::{Client, Schedule, ScheduleCreateOutcome, SchedulePattern};
 
 pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, String> {
     let call = BuildReport::call(RegionInput { region: region.to_owned() });
@@ -172,7 +172,7 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
 - A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`, or with the transient code `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
 - A data schedule whose target no worker registered is refused with `SCHEDULE_TARGET_NOT_REGISTERED`.
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. `next_fire_at` is `None` while the schedule is paused. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. The same `create` again answers `ScheduleAlreadyCreated` with the next fire time, and a name that has another definition answers `ScheduleNameTaken`. `next_fire_at` is `None` while the schedule is paused. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
-See [App Config](/horsies/rust/configuration/app-config/) for the client settings and the shared
-[Scheduler Overview](/horsies/scheduling/scheduler-overview/) for catch-up and firing rules.
+See [App Config](/perennial/rust/configuration/app-config/) for the client settings and the shared
+[Scheduler Overview](/perennial/scheduling/scheduler-overview/) for catch-up and firing rules.

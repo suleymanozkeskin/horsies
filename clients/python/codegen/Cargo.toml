@@ -1,19 +1,19 @@
 [package]
-name = "horsies-codegen"
+name = "perennial-codegen"
 version = "0.1.0"
 edition = "2021"
-description = "Renders the Python catalog modules and the horsies._core type stubs from horsies-core"
+description = "Renders the Python catalog modules and the perennial._core type stubs from perennial-core"
 license = "MIT"
-repository = "https://github.com/suleymanozkeskin/horsies"
+repository = "https://github.com/suleymanozkeskin/perennial"
 publish = false
 
 [[bin]]
-name = "horsies-codegen"
+name = "perennial-codegen"
 path = "src/main.rs"
 
 [dependencies]
-horsies-core = { path = "../../../core" }
-horsies-check-rules = { path = "../../../core/check-rules" }
+perennial-core = { path = "../../../core" }
+perennial-check-rules = { path = "../../../core/check-rules" }
 
 [lints]
 workspace = true

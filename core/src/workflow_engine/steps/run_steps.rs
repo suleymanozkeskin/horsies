@@ -26,7 +26,7 @@ use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use crate::workflow_engine::join_tree::{JoinEval, JoinProgress};
 
 /// The stored states of a step that the engine tells apart
-/// (`horsies_workflow_run_steps.state`). A step has ended from
+/// (`perennial_workflow_run_steps.state`). A step has ended from
 /// [`STEP_SUCCEEDED`] on.
 pub(super) const STEP_PENDING: i16 = WorkflowStepState::Pending as i16;
 pub(super) const STEP_READY: i16 = WorkflowStepState::Ready as i16;
@@ -35,7 +35,7 @@ pub(super) const STEP_SUCCEEDED: i16 = WorkflowStepState::Succeeded as i16;
 pub(super) const STEP_KEPT_RUNNING: i16 = WorkflowStepState::KeptRunning as i16;
 
 /// The stored kinds of a graph step that the phases of a slice tell apart
-/// (`horsies_workflow_run_steps.kind`).
+/// (`perennial_workflow_run_steps.kind`).
 pub(super) const TASK_STEP: i16 = WorkflowStepKind::QueuedTask as i16;
 pub(super) const CHILD_STEP: i16 = WorkflowStepKind::ChildWorkflow as i16;
 pub(super) const SLEEP_STEP: i16 = WorkflowStepKind::Sleep as i16;

@@ -716,7 +716,7 @@ impl<'h> CaseRun<'h> {
     async fn lose_the_worker(&mut self) {
         assert!(!self.attempts.is_empty(), "the worker runs an attempt");
         self.attempts.clear();
-        self.set_worker("dead_at = greatest(horsies.horsies_now(), alive_at)")
+        self.set_worker("dead_at = greatest(perennial.perennial_now(), alive_at)")
             .await;
         let pools = open_pools_with_held_pump_for_test_url(self.h.db.url());
         let releaser = TaskEndDeadWorkerReleaser::new(pools);
@@ -728,7 +728,8 @@ impl<'h> CaseRun<'h> {
     }
 
     async fn set_worker(&self, columns: &str) {
-        let update = format!("UPDATE horsies.horsies_workers SET {columns} WHERE worker_id = $1");
+        let update =
+            format!("UPDATE perennial.perennial_workers SET {columns} WHERE worker_id = $1");
         let client = self.h.db.client();
         let set = client.execute(&update, &[&self.h.ids.worker_id]).await;
         assert_eq!(set.expect("set the row of the worker"), 1);
@@ -755,7 +756,7 @@ impl<'h> CaseRun<'h> {
     }
 
     async fn child(&self) -> Uuid {
-        let children = "SELECT id FROM horsies.horsies_workflow_runs \
+        let children = "SELECT id FROM perennial.perennial_workflow_runs \
                         WHERE parent_workflow_run_id = $1";
         let client = self.h.db.client();
         let child = client.query_one(children, &[&self.id]).await;
@@ -771,7 +772,7 @@ impl<'h> CaseRun<'h> {
                            RAISE EXCEPTION 'a test refuses the start' USING ERRCODE = '23514'; \
                        END $$; \
                        CREATE TRIGGER test_refuse_the_start \
-                           BEFORE INSERT ON horsies.horsies_task_runs \
+                           BEFORE INSERT ON perennial.perennial_task_runs \
                            FOR EACH ROW EXECUTE FUNCTION public.test_refuse_the_start()";
         client.batch_execute(refusal).await.expect("the refusal");
         let begun = self.h.begin_next_wake_up_of(self.form.workflow()).await;
@@ -790,9 +791,9 @@ impl<'h> CaseRun<'h> {
 
     async fn repair_the_start_and_unblock(&self) {
         let client = self.h.db.client();
-        let repair = "DROP TRIGGER test_refuse_the_start ON horsies.horsies_task_runs";
+        let repair = "DROP TRIGGER test_refuse_the_start ON perennial.perennial_task_runs";
         client.batch_execute(repair).await.expect("the repair");
-        let current = "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs \
+        let current = "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs \
                        WHERE id = $1";
         let current = client.query_one(current, &[&self.id]).await;
         let event_seq: i64 = current.expect("the quarantine of the run").get(0);
@@ -832,18 +833,18 @@ const RUN: &str = "\
            r.intended_end, r.ending_cause, r.ending_task_policy, r.open_steps, r.failed_steps, \
            r.next_ended_rank, r.state_change_seq, \
            CASE WHEN r.state = 7 THEN encode(r.result_or_error, 'escape') END AS result, \
-           (SELECT count(*) FROM horsies.horsies_workflow_run_inbox i \
+           (SELECT count(*) FROM perennial.perennial_workflow_run_inbox i \
             WHERE i.workflow_run_id = r.id) AS inbox_items, \
-           (SELECT count(*) FROM horsies.horsies_workflow_run_open_waits w \
+           (SELECT count(*) FROM perennial.perennial_workflow_run_open_waits w \
             WHERE w.workflow_run_id = r.id) AS open_waits, \
-           (SELECT count(*) FROM horsies.horsies_wake_up_queue q \
+           (SELECT count(*) FROM perennial.perennial_wake_up_queue q \
             WHERE q.workflow_run_id = r.id) AS wake_up_entries \
-    FROM horsies.horsies_workflow_runs r \
+    FROM perennial.perennial_workflow_runs r \
     WHERE r.id = $1";
 
 const EVENTS: &str = "\
     SELECT e.kind, e.code, e.step_seq AS step \
-    FROM horsies.horsies_workflow_run_events e \
+    FROM perennial.perennial_workflow_run_events e \
     WHERE e.workflow_run_id = $1 \
     ORDER BY e.kind <> 1, CASE WHEN e.kind = 1 THEN e.seq END, e.kind, e.code, e.step_seq";
 
@@ -853,17 +854,17 @@ const STEPS: &str = "\
            s.child_workflow_run_id IS NOT NULL AS has_child_run, \
            s.started_at IS NOT NULL AS started, s.due_at IS NOT NULL AS has_due_time, \
            o.outcome_kind, c.code AS error_code, o.signal_seq IS NOT NULL AS took_a_signal \
-    FROM horsies.horsies_workflow_run_steps s \
-    LEFT JOIN horsies.horsies_workflow_run_step_outcomes o \
+    FROM perennial.perennial_workflow_run_steps s \
+    LEFT JOIN perennial.perennial_workflow_run_step_outcomes o \
       ON o.workflow_run_id = s.workflow_run_id AND o.step_seq = s.step_seq \
      AND o.retention_class_id = s.retention_class_id \
-    LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
+    LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = o.error_code_id \
     WHERE s.workflow_run_id = $1 \
     ORDER BY s.step_seq";
 
 const SIGNALS: &str = "\
     SELECT g.accept_answer, g.consumed_by_step_seq AS taken_by \
-    FROM horsies.horsies_workflow_run_signals g \
+    FROM perennial.perennial_workflow_run_signals g \
     WHERE g.workflow_run_id = $1 \
     ORDER BY g.signal_seq";
 
@@ -872,13 +873,13 @@ const TASK_RUNS: &str = "\
            t.max_attempts, t.deadline_scope, q.state AS entry_state, q.attempt, q.stop_cause, \
            e.outcome, e.ended_by, c.code AS error_code, e.final_attempt, \
            k.holders AS holders_of_its_limit, k.waiters AS waiters_of_its_limit \
-    FROM horsies.horsies_task_runs t \
-    JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id \
-    LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = t.id \
-    LEFT JOIN horsies.horsies_task_run_ends e \
+    FROM perennial.perennial_task_runs t \
+    JOIN perennial.perennial_task_names n ON n.task_name_id = t.task_name_id \
+    LEFT JOIN perennial.perennial_attempt_queue q ON q.task_run_id = t.id \
+    LEFT JOIN perennial.perennial_task_run_ends e \
       ON e.task_run_id = t.id AND e.retention_class_id = t.retention_class_id \
-    LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-    LEFT JOIN horsies.horsies_run_limit_keys k \
+    LEFT JOIN perennial.perennial_error_codes c ON c.error_code_id = e.error_code_id \
+    LEFT JOIN perennial.perennial_run_limit_keys k \
       ON k.run_limit_id = t.run_limit_id AND k.key_digest = t.limit_key_digest \
     WHERE t.workflow_run_id = $1 \
     ORDER BY t.origin, t.step_seq, t.hook_index";
@@ -888,9 +889,9 @@ const CHILD_RUNS: &str = "\
            c.ending_cause, c.ending_task_policy, c.quarantine_reason, \
            c.deadline IS NOT NULL AS has_deadline, \
            c.root_workflow_run_id = c.parent_workflow_run_id AS parent_is_root \
-    FROM horsies.horsies_workflow_runs c \
-    JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = c.workflow_version_id \
-    JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+    FROM perennial.perennial_workflow_runs c \
+    JOIN perennial.perennial_workflow_versions v ON v.workflow_version_id = c.workflow_version_id \
+    JOIN perennial.perennial_workflows w ON w.workflow_id = v.workflow_id \
     WHERE c.parent_workflow_run_id = $1 \
     ORDER BY c.parent_step_seq";
 
@@ -911,11 +912,11 @@ const NOTICES: &str = "\
                 WHEN w.id IS NOT NULL THEN format('child run of step %s', w.parent_step_seq) \
                 ELSE n.payload END AS subject \
     FROM public.owed_notices n \
-    JOIN horsies.horsies_workflow_runs run ON run.id = $1 \
-    LEFT JOIN horsies.horsies_claim_routes route \
-      ON n.channel = 'horsies_route_' || route.route_id \
-    LEFT JOIN horsies.horsies_task_runs t ON t.id::text = split_part(n.payload, ' ', 1) \
-    LEFT JOIN horsies.horsies_workflow_runs w ON w.id::text = n.payload \
+    JOIN perennial.perennial_workflow_runs run ON run.id = $1 \
+    LEFT JOIN perennial.perennial_claim_routes route \
+      ON n.channel = 'perennial_route_' || route.route_id \
+    LEFT JOIN perennial.perennial_task_runs t ON t.id::text = split_part(n.payload, ' ', 1) \
+    LEFT JOIN perennial.perennial_workflow_runs w ON w.id::text = n.payload \
     ORDER BY 1, 2";
 
 /// Keeps a copy of each notice that is owed from now on: the notice pump deletes the ones
@@ -927,7 +928,7 @@ const KEEP_THE_NOTICES: &str = "\
         INSERT INTO public.owed_notices VALUES (NEW.channel, NEW.payload); \
         RETURN NEW; \
     END $$; \
-    CREATE TRIGGER keep_the_notice AFTER INSERT ON horsies.horsies_notice_outbox \
+    CREATE TRIGGER keep_the_notice AFTER INSERT ON perennial.perennial_notice_outbox \
         FOR EACH ROW EXECUTE FUNCTION public.keep_the_notice()";
 
 async fn rows(client: &Client, facts: &str, run: Uuid) -> Vec<Value> {

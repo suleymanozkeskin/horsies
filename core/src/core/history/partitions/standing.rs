@@ -20,7 +20,7 @@ use crate::core::history::partitions::catalog::{
     checkout_maintenance, decode_partition_range_row, RetentionClassRow,
 };
 use crate::core::history::periods::boundary_uuid;
-use crate::db::{CorePool, ParameterType, TypedStatement, WorkDeadline, HORSIES_SCHEMA};
+use crate::db::{CorePool, ParameterType, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA};
 
 static READ_ATTACHED_PARTITIONS: TypedStatement = TypedStatement::new(
     "partition_read_attached_partitions",
@@ -38,7 +38,7 @@ static READ_RANGES_OF_WINDOWS: TypedStatement = TypedStatement::new(
     "SELECT r.range_id, r.retention_class_id, r.lower_id, r.upper_id, \
             r.state, r.closed_at, r.purged_at, r.dropped_at \
      FROM unnest($1::int2[], $2::uuid[]) AS w(retention_class_id, lower_id) \
-     JOIN horsies.horsies_partition_ranges r \
+     JOIN perennial.perennial_partition_ranges r \
        ON r.retention_class_id = w.retention_class_id AND r.lower_id = w.lower_id",
     &[ParameterType::Int2Array, ParameterType::UuidArray],
 );
@@ -80,7 +80,7 @@ impl StandingPartitions {
             return Ok(Self::unknown());
         }
         let names = partition_names(classes, windows);
-        let schema = HORSIES_SCHEMA;
+        let schema = PERENNIAL_SCHEMA;
         let mut conn =
             checkout_maintenance(pool, READ_ATTACHED_PARTITIONS.name(), deadline).await?;
         let bound = READ_ATTACHED_PARTITIONS

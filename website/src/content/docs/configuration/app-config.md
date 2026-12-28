@@ -1,18 +1,18 @@
 ---
 title: App Configuration
 section: python
-summary: The arguments of AsyncHorsies.create - definitions, database, worker, scheduler, app databases, telemetry, value codec, refuse_sends_and_starts and give_up_after - what create checks, and the commands horsies check and horsies check --live.
+summary: The arguments of AsyncPerennial.create - definitions, database, worker, scheduler, app databases, telemetry, value codec, refuse_sends_and_starts and give_up_after - what create checks, and the commands perennial check and perennial check --live.
 related: [broker-config, remote-postgres, ../workers/worker-architecture, ../quick-start/getting-started]
 tags: [configuration, app, create, check, telemetry, codec]
 ---
 
 # App Configuration
 
-An app is one value of `AsyncHorsies`. `AsyncHorsies.create` builds it from plain configuration values. The blocking form `Horsies.create` takes the same arguments.
+An app is one value of `AsyncPerennial`. `AsyncPerennial.create` builds it from plain configuration values. The blocking form `Perennial.create` takes the same arguments.
 
 <!-- check: skip elided -- the call with every argument, not a program -->
 ```python
-AsyncHorsies.create(
+AsyncPerennial.create(
     definitions,
     database=Database(url=...),
     worker=Worker(...),
@@ -32,10 +32,10 @@ AsyncHorsies.create(
 | Argument | Required | Meaning |
 |----------|----------|---------|
 | `definitions` | yes | The `Definitions` of the program: tasks, workflows, code schedules and the `Cluster` settings of the database. |
-| `database` | yes | The horsies database: `Database(url=...)`. See [Database Config](/horsies/configuration/broker-config/). |
-| `worker` | no | The `Worker` that `app.serve()` and `horsies worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/horsies/workers/worker-architecture/), which lists the other settings of the `Worker` and the `WorkflowPolicy`. |
-| `scheduler` | no | `Scheduler(check_interval=...)` runs the scheduler inside the worker: it fires the schedules of the code and of the database. With no `Scheduler` the worker fires none; when the definitions list a schedule, `horsies check` gives the finding `WORKER_HAS_NO_SCHEDULER`. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
-| `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
+| `database` | yes | The Perennial database: `Database(url=...)`. See [Database Config](/perennial/configuration/broker-config/). |
+| `worker` | no | The `Worker` that `app.serve()` and `perennial worker` run. An app without it sends, reads and operates, and it cannot serve. See [Worker Architecture](/perennial/workers/worker-architecture/), which lists the other settings of the `Worker` and the `WorkflowPolicy`. |
+| `scheduler` | no | `Scheduler(check_interval=...)` runs the scheduler inside the worker: it fires the schedules of the code and of the database. With no `Scheduler` the worker fires none; when the definitions list a schedule, `perennial check` gives the finding `WORKER_HAS_NO_SCHEDULER`. `check_interval` is whole seconds, 1 to 60, default 1 s. A value outside that bound reports `VALUE_OUT_OF_BOUND` with the subject `scheduler`. A part of a second reports `DURATION_NOT_WHOLE_SECONDS`. |
+| `app_databases` | no | Up to 64 `AppDatabase` values: separate application databases that hold an outbox. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/). |
 | `telemetry` | no | `Telemetry(logs=, metrics=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `metrics=MetricsEndpoint(port=9464)` serves the metrics and the health probes of the worker on `localhost`; `host="0.0.0.0"` serves them on every IPv4 address. `logs=LogFormat.JSON` writes one JSON object per line. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |
 | `refuse_sends_and_starts` | no | `True` refuses every call that makes a run with `SENDS_AND_STARTS_TURNED_OFF`. It is for a rolling deploy. The default is `False`. |
@@ -43,7 +43,7 @@ AsyncHorsies.create(
 
 ## What `create` Refuses
 
-`create` refuses a configuration that cannot work. Each refusal is a `ConfigProblem` with a `CheckProblemCode`. Its `location` is a `SourceLocation(file, line, column)`, the place where you change the code, or a `NoSourceLocation(cause)`. `horsies check` prints the location and a suggested fix under each problem (see [CLI Reference](/horsies/cli/#horsies-check)). Examples:
+`create` refuses a configuration that cannot work. Each refusal is a `ConfigProblem` with a `CheckProblemCode`. Its `location` is a `SourceLocation(file, line, column)`, the place where you change the code, or a `NoSourceLocation(cause)`. `perennial check` prints the location and a suggested fix under each problem (see [CLI Reference](/perennial/cli/#perennial-check)). Examples:
 
 | Code | Cause |
 |------|-------|
@@ -60,7 +60,7 @@ AsyncHorsies.create(
 
 `ValueCodec` has two methods, `encode(data: bytes, context: CodecContext) -> bytes` and `decode(data: bytes, context: CodecContext) -> bytes | None`. `context.role` is the kind of the value (`INPUT`, `OUTPUT`, `ERROR_DATA`, `SIGNAL_PAYLOAD`, `REPLY`, `PUBLISHED_VALUE`, `RECORDED_VALUE`, `OUTPUT_CHUNK`, `STORED_SCHEDULE_INPUT`, `KEY_TEXT`, `MATCH_KEY_TEXT`). `context.root` names the tree that owns the value (a task run, a workflow run, a schedule or a held call), so that one key per tree can protect it. `context.root.to_text()` is the same text in every client: a run id (`tr_...`, `wr_...`), `sc_` and the UUID of a schedule, or `hc_` and the UUID of a held call. A codec can store it as a key id.
 
-When the codec raises, the call answers `VALUE_CODEC_REFUSED` with the type of the exception. The text of the exception can hold a part of the value, so it is only in the log (`horsies.codec`).
+When the codec raises, the call answers `VALUE_CODEC_REFUSED` with the type of the exception. The text of the exception can hold a part of the value, so it is only in the log (`perennial.codec`).
 
 - A codec that raises gives `DeployError` with `VALUE_CODEC_REFUSED`.
 - `decode` that returns `None` means that the key of the value was destroyed. The reader gets `ValueErased`.
@@ -68,13 +68,13 @@ When the codec raises, the call answers `VALUE_CODEC_REFUSED` with the type of t
 ## Check the Configuration
 
 ```bash
-horsies check app:app
-horsies check app:app --live
+perennial check app:app
+perennial check app:app --live
 ```
 
-`horsies check` runs the checks of `create` and the static checks of the definitions: the graphs of the check inputs, retry policies, end hooks, run-limit keys and a scan of each body. It opens no database connection.
+`perennial check` runs the checks of `create` and the static checks of the definitions: the graphs of the check inputs, retry policies, end hooks, run-limit keys and a scan of each body. It opens no database connection.
 
-`horsies check app:app --live` also reads the database and the PostgreSQL server settings. It reports, for example, that no schema exists yet, that one worker needs more connections than the server allows, or that workers disagree on a task. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/) for the server settings.
+`perennial check app:app --live` also reads the database and the PostgreSQL server settings. It reports, for example, that no schema exists yet, that one worker needs more connections than the server allows, or that workers disagree on a task. See [Remote PostgreSQL](/perennial/configuration/remote-postgres/) for the server settings.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -87,7 +87,7 @@ horsies check app:app --live
 | 64 | The command line is wrong. |
 | 70 | A defect ended the check. |
 
-A finding does not stop `create` or a worker. A static problem (a result of `horsies check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
+A finding does not stop `create` or a worker. A static problem (a result of `perennial check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 
 ## Example: Stop New Runs During a Deploy
 
@@ -98,11 +98,11 @@ A finding does not stop `create` or a worker. A static problem (a result of `hor
 ```python title="tasks.py"
 from datetime import timedelta
 
-import horsies
-from horsies import AsyncAttempt, Definitions, Execution, Ok, TaskResult
+import perennial
+from perennial import AsyncAttempt, Definitions, Execution, Ok, TaskResult
 
 
-@horsies.task("ping", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("ping", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def ping(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(f"pong {input}")
 
@@ -116,13 +116,13 @@ DEFINITIONS = Definitions(tasks=(ping,))
 import asyncio
 import os
 
-from horsies import AsyncHorsies, Database, Err, NotSent, Ok, Sent
+from perennial import AsyncPerennial, Database, Err, NotSent, Ok, Sent
 
 from tasks import DEFINITIONS, ping
 
 
 async def main() -> None:
-    match AsyncHorsies.create(
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         refuse_sends_and_starts=True,
@@ -130,7 +130,7 @@ async def main() -> None:
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         match await app.send(ping, "a"):
@@ -153,6 +153,6 @@ send refused: SENDS_AND_STARTS_TURNED_OFF
 
 ## Next Steps
 
-- [Database Config](/horsies/configuration/broker-config/)
-- [Remote PostgreSQL](/horsies/configuration/remote-postgres/)
-- [Retention](/horsies/configuration/retention-config/)
+- [Database Config](/perennial/configuration/broker-config/)
+- [Remote PostgreSQL](/perennial/configuration/remote-postgres/)
+- [Retention](/perennial/configuration/retention-config/)

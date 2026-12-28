@@ -8,8 +8,8 @@
 
 use std::time::Duration;
 
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingTask, BlockingTaskSpec, BuiltInCode, Definitions,
     DurableFunction, DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, NoError,
     Retry, RunStop, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
@@ -140,7 +140,7 @@ blocking_effect_task!(
 );
 
 pub struct Record;
-#[horsies::task]
+#[perennial::task]
 impl Task for Record {
     const NAME: &'static str = "mix01_record";
     type Input = RecordIn;
@@ -166,7 +166,7 @@ impl Task for Record {
 }
 
 pub struct Blocker;
-#[horsies::task]
+#[perennial::task]
 impl Task for Blocker {
     const NAME: &'static str = "mix01_blocker";
     type Input = BlockIn;
@@ -190,7 +190,7 @@ impl Task for Blocker {
 }
 
 pub struct Intake;
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for Intake {
     const NAME: &'static str = "mix01_intake";
     const VERSION: u16 = 1;
@@ -254,7 +254,7 @@ pub fn intake_call(input: Claim) -> DurableFunctionCall<Claim, Recorded, NoError
     Intake::call(input)
 }
 
-pub fn blocker_call(input: BlockIn) -> horsies::TaskCall<BlockIn, Blocked, NoError> {
+pub fn blocker_call(input: BlockIn) -> perennial::TaskCall<BlockIn, Blocked, NoError> {
     Blocker::call(input)
 }
 
@@ -264,22 +264,22 @@ pub type ScoreRef = TaskRunRef<ScoreIn, Scored, NoError>;
 pub type RecordRef = TaskRunRef<RecordIn, Recorded, NoError>;
 pub type BlockerRef = TaskRunRef<BlockIn, Blocked, NoError>;
 
-pub fn intake_ref(id: horsies::WorkflowRunId) -> IntakeRef {
+pub fn intake_ref(id: perennial::WorkflowRunId) -> IntakeRef {
     Intake::ref_of(id)
 }
 
-pub fn scan_ref(id: horsies::TaskRunId) -> ScanRef {
+pub fn scan_ref(id: perennial::TaskRunId) -> ScanRef {
     ScanDocuments::ref_of(id)
 }
 
-pub fn score_ref(id: horsies::TaskRunId) -> ScoreRef {
+pub fn score_ref(id: perennial::TaskRunId) -> ScoreRef {
     ScoreClaim::ref_of(id)
 }
 
-pub fn record_ref(id: horsies::TaskRunId) -> RecordRef {
+pub fn record_ref(id: perennial::TaskRunId) -> RecordRef {
     Record::ref_of(id)
 }
 
-pub fn blocker_ref(id: horsies::TaskRunId) -> BlockerRef {
+pub fn blocker_ref(id: perennial::TaskRunId) -> BlockerRef {
     Blocker::ref_of(id)
 }

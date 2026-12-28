@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
-import * as H from "../../../horsies/src/index.ts";
+import * as H from "../../../perennial/src/index.ts";
 
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -78,7 +78,7 @@ export function refOfDefinition<T>(
 }
 
 export async function childRun<T>(
-  app: H.Horsies,
+  app: H.Perennial,
   parent: invariants.AnyWorkflowRunRef,
   step: number | string,
   definition: AnyRunDefinition<T>,
@@ -95,7 +95,7 @@ export async function childRun<T>(
 /** The ref of the run that the send or the start step `step` of `parent` made, once the step is recorded. The step runs
  * no definition, so `app.step` refuses it: the list of the steps gives its run. */
 export async function sentRun<T>(
-  app: H.Horsies,
+  app: H.Perennial,
   parent: invariants.AnyWorkflowRunRef,
   step: number,
   definition: AnyRunDefinition<T>,
@@ -160,7 +160,7 @@ export function openGateFor(url: string, gate: string): Promise<void> {
 /** The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it has
  * then, for the assertion of the caller. */
 export async function taskStatusWithin(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyTaskRunRef,
   code: H.TaskRunStateCode,
   options: { readonly bound: H.Duration },
@@ -184,14 +184,14 @@ export async function taskStatusWithin(
   }
 }
 
-export async function openStepOfKind(app: H.Horsies, run: invariants.AnyWorkflowRunRef, kind: H.StepKind): Promise<boolean> {
+export async function openStepOfKind(app: H.Perennial, run: invariants.AnyWorkflowRunRef, kind: H.StepKind): Promise<boolean> {
   return (await invariants.steps(app, run)).some(
     (step) => (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED") && step.kind === kind,
   );
 }
 
 export async function waitForOpenStep(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
   options: { readonly what: string },
@@ -205,7 +205,7 @@ export async function waitForOpenStep(
 /** The ends of a wake-up whose run waits: for an event only, or also for a time. */
 export const WAITING_WAKE_UP_ENDS: ReadonlySet<string> = new Set(["SUSPENDED", "RE_ARMED"]);
 
-export async function lastWakeUpSuspended(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<boolean> {
+export async function lastWakeUpSuspended(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<boolean> {
   const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
   const last = wakeUps[wakeUps.length - 1];
 
@@ -213,7 +213,7 @@ export async function lastWakeUpSuspended(app: H.Horsies, run: invariants.AnyWor
 }
 
 export async function suspendedInStepOfKind(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
 ): Promise<boolean> {
@@ -221,7 +221,7 @@ export async function suspendedInStepOfKind(
 }
 
 export async function stepRecordTimes(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
 ): Promise<[Micros, H.StepStateCode][]> {
@@ -234,7 +234,7 @@ export async function stepRecordTimes(
 }
 
 export async function stepNumbersOfKind(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef,
   kind: H.StepKind,
 ): Promise<number[]> {
@@ -263,7 +263,7 @@ function attemptRunMap(expected: readonly ExpectedAttemptRun[]): Map<string, inv
 }
 
 export async function checkAttemptsMatchLedger(
-  app: H.Horsies,
+  app: H.Perennial,
   url: string,
   expectedRuns: ReadonlyMap<string, invariants.AnyTaskRunRef> | readonly ExpectedAttemptRun[],
   effectOfBody?: ReadonlyMap<string, string>,
@@ -336,7 +336,7 @@ export async function checkFreshAppReads(
 }
 
 export async function waitForEnd(
-  app: H.Horsies,
+  app: H.Perennial,
   run: invariants.AnyWorkflowRunRef | invariants.AnyTaskRunRef,
   options: { readonly bound: H.Duration },
 ): Promise<invariants.WaitLike> {
@@ -377,7 +377,7 @@ export function signalAnswer(
   }
 }
 
-export async function describeRun(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<string> {
+export async function describeRun(app: H.Perennial, run: invariants.AnyWorkflowRunRef): Promise<string> {
   const state = await app.state(run);
   const stepFacts = await invariants.steps(app, run);
   const kinds = (await invariants.history(app, run)).map((entry) => entry.event.kind);

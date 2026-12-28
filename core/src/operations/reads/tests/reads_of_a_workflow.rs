@@ -97,7 +97,7 @@ async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of_and_not_i
         .await
         .query_one(
             "SELECT write_status \
-             FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+             FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
             &[&id, &h.workflow_class_id, &output],
         )
         .await

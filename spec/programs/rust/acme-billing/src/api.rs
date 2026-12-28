@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Client, DurableFunction, DurableRunRef, Graph, InvalidCall, KeyedSendOutcome,
     KeyedSignalOutcome, Once, PublishedReadAnswer, Reason, ReasonCode, ReplyWaitAnswer,
     RequestEndOutcome, RetryCondition, RunRef, ScheduleCreateOutcome, SendOutcome, Signaled,

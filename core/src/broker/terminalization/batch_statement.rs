@@ -1,7 +1,7 @@
 //! The one statement that ends a batch of task runs, the columns that it
 //! takes and the reading of its answer.
 //!
-//! `horsies_end_task_run_batch` takes the locks of the workflow runs and of
+//! `perennial_end_task_run_batch` takes the locks of the workflow runs and of
 //! the run limits itself, checks the leaves, and waits for the standbys when
 //! an earlier call had written an end. So a batch is one statement.
 
@@ -20,7 +20,7 @@ use crate::core::lifecycle::AttemptEndOutcome;
 use crate::db::{BoundStatement, ParameterType, TypedStatement};
 
 /// The name of the function in the message of a broken answer.
-const FUNCTION: &str = "horsies_end_task_run_batch";
+const FUNCTION: &str = "perennial_end_task_run_batch";
 
 /// The status of an item whose leaf is not made yet (maintenance covers its
 /// window): nothing of it is written, and the caller can try again later.
@@ -37,7 +37,7 @@ const LOCK_HELD: &str = "LOCK_HELD";
 pub(super) static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
     "terminalization_call_end_task_run_batch",
     "SELECT task_run_id, write_status, ended_at, next_attempt, retry_due_at, missing_leaf \
-     FROM horsies.horsies_end_task_run_batch( \
+     FROM perennial.perennial_end_task_run_batch( \
          p_task_run_ids => $1, \
          p_retention_class_ids => $2, \
          p_ended_bys => $3, \

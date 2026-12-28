@@ -1,7 +1,7 @@
 ---
 title: Error Handling
 section: python
-summary: The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run.
+summary: The ways a task run ends without a value (declared error, Perennial failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run.
 related: [defining-tasks, retry-policy, retrieving-results, ../concepts/result-handling, errors]
 tags: [tasks, errors, declared errors, cancel, rerun, outcomes, stop request]
 ---
@@ -14,12 +14,12 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 |-----|----------------------|-------------|
 | Completed | `Completed(value)` | The body returned `Ok(value)`. |
 | Declared error | The error instance itself | The body returned `Err(error)`. |
-| Failed | `NotCompleted(BuiltInFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
+| Failed | `NotCompleted(BuiltInFailure(code=...))` | perennial: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
 | Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The start bound (`start_by`) passed before an attempt could begin. |
 
-The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/horsies/observability/logs/#a-body-that-raises).
+The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/perennial/observability/logs/#a-body-that-raises).
 
 A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
 
@@ -31,8 +31,8 @@ A declared error is part of the contract of the task. Every other end is a fact 
 import asyncio
 from datetime import timedelta
 
-import horsies
-from horsies import (
+import perennial
+from perennial import (
     AlreadySent,
     AsyncAttempt,
     Definitions,
@@ -47,19 +47,19 @@ from horsies import (
 )
 
 
-@horsies.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("echo", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def echo(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     return Ok(input)
 
 
-@horsies.task("careless", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("careless", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def careless(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     # priority 0 is refused: the outcome is NotSent. The body never looks at it.
     await attempt.app.send(echo, input, priority=0)
     return Ok("not reached as completed")
 
 
-@horsies.task("forwarding", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("forwarding", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def forwarding(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     key = Once(f"echo-{attempt.operation_key}", keep=timedelta(hours=1))
     match await attempt.app.send_keyed(echo, input, key=key, priority=0):
@@ -69,19 +69,19 @@ async def forwarding(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
             return failed  # a Not... outcome may be returned: the attempt fails with FAILED_OUTCOME_RETURNED
 
 
-@horsies.task("deliberate", execution=Execution.SHARED, timeout=timedelta(seconds=15))
+@perennial.task("deliberate", execution=Execution.SHARED, timeout=timedelta(seconds=15))
 async def deliberate(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     ignore(await attempt.app.send(echo, input, priority=0))  # the one written discard
     return Ok("completed")
 
 
-@horsies.task("slow", execution=Execution.SHARED, timeout=timedelta(seconds=1))
+@perennial.task("slow", execution=Execution.SHARED, timeout=timedelta(seconds=1))
 async def slow(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     await asyncio.sleep(30)
     return Ok(input)
 
 
-@horsies.task("until_stopped", execution=Execution.SHARED, timeout=timedelta(minutes=1))
+@perennial.task("until_stopped", execution=Execution.SHARED, timeout=timedelta(minutes=1))
 async def until_stopped(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
     while True:
         match attempt.stop_request():
@@ -94,13 +94,13 @@ async def until_stopped(attempt: AsyncAttempt, input: str) -> TaskResult[str]:
 DEFINITIONS = Definitions(tasks=(echo, careless, forwarding, deliberate, slow, until_stopped))
 ```
 
-`app.py` is the app of the worker, as in [Defining Tasks](/horsies/tasks/defining-tasks/):
+`app.py` is the app of the worker, as in [Defining Tasks](/perennial/tasks/defining-tasks/):
 
 ```python title="app.py"
 import os
 from datetime import timedelta
 
-from horsies import AsyncHorsies, Database, Err, Ok, SharedAsyncProcesses, Worker
+from perennial import AsyncPerennial, Database, Err, Ok, SharedAsyncProcesses, Worker
 
 from tasks import DEFINITIONS
 
@@ -110,8 +110,8 @@ WORKER = Worker(
 )
 
 
-def build_app() -> AsyncHorsies:
-    match AsyncHorsies.create(
+def build_app() -> AsyncPerennial:
+    match AsyncPerennial.create(
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
@@ -119,7 +119,7 @@ def build_app() -> AsyncHorsies:
         case Ok(app):
             return app
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
 
 app = build_app()
@@ -133,9 +133,9 @@ import os
 from datetime import timedelta
 from typing import Never
 
-from horsies import (
+from perennial import (
     Applied,
-    AsyncHorsies,
+    AsyncPerennial,
     Cancelled,
     CancelScope,
     Completed,
@@ -156,7 +156,7 @@ from tasks import DEFINITIONS, careless, deliberate, forwarding, slow, until_sto
 WAIT = timedelta(seconds=30)
 
 
-async def describe(app: AsyncHorsies, label: str, run: TaskRunRef[str, str, Never]) -> None:
+async def describe(app: AsyncPerennial, label: str, run: TaskRunRef[str, str, Never]) -> None:
     match await app.wait(run, max_wait=WAIT):
         case Completed(value):
             print(f"{label}: completed {value!r}")
@@ -175,11 +175,11 @@ async def describe(app: AsyncHorsies, label: str, run: TaskRunRef[str, str, Neve
 
 
 async def main() -> None:
-    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+    match AsyncPerennial.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
         case Ok(app):
             pass
         case Err(error):
-            raise SystemExit(f"invalid horsies config: {error.problems}")
+            raise SystemExit(f"invalid Perennial config: {error.problems}")
 
     async with app:
         for task, label in ((careless, "careless"), (forwarding, "forwarding"), (deliberate, "deliberate"), (slow, "slow")):
@@ -205,8 +205,8 @@ asyncio.run(main())
 ```
 
 ```bash
-horsies check app:app
-horsies worker app:app
+perennial check app:app
+perennial worker app:app
 python producer.py
 ```
 
@@ -252,16 +252,16 @@ until_stopped: cancelled with TASK_RUN_CANCELLED_BY_OPERATOR
 
 ## Declared Errors
 
-A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass. Two errors of one definition have two codes (`ERROR_CODE_REPEATED`); two definitions can each have an error with the same code.
+A declared error is a class that extends `perennial.Error` and names its code: `class OutOfStock(perennial.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass. Two errors of one definition have two codes (`ERROR_CODE_REPEATED`); two definitions can each have an error with the same code.
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
 - `error.code` tells the code of the error: `OutOfStock(sku="a").code` is `"OUT_OF_STOCK"`. The fields of an error have other names: a field `code` or `passed_up` is refused with `ERROR_DATA_MEMBER_RESERVED` when the app is built.
 - The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes; another text gives `ERROR_CODE_TEXT_INVALID`. A code that equals a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused with `ERROR_CODE_RESERVED` when the app is built.
-- A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
+- A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/perennial/tasks/retry-policy/).
 - Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.
 
-## Failures That horsies Writes
+## Failures That Perennial Writes
 
 A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause=...)` when the body returned a failed outcome. The codes that a task run can end with:
 
@@ -275,8 +275,8 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 | `RETURN_TEXT_NOT_JSON` | The body ran, but the text that the client writer gave for the returned value is not valid JSON. |
 | `RESULT_REFUSED_BY_VALUE_CODEC` | The body ran, but the app's value codec refused, raised, or panicked on its result. |
 | `RESULT_REFUSED_BY_DATABASE` | The body ran, but PostgreSQL refused a field of the attempt end (SQLSTATE class 22 or 23). |
-| `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read or used (at claim/begin no attempt begins; for unusable stored options in the child, the attempt fails before task code runs). See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
-| `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/horsies/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
+| `TASK_RUN_RECORD_UNREADABLE` | The stored record of the run could not be read or used (at claim/begin no attempt begins; for unusable stored options in the child, the attempt fails before task code runs). See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-record-cannot-be-read). |
+| `TASK_RUN_BEGIN_REFUSED` | The database refused each begin of the run for a value of its row, while other runs began. No attempt began. The message names the SQLSTATE and the text of the server. See [Task Lifecycle](/perennial/concepts/task-lifecycle/#a-run-whose-begin-the-database-refuses). |
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
 | `TASK_STUCK_AFTER_RETURN` | The body returned, and the encode and the send of its result made no progress. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step was stopped because its wake-up passed the wake-up time limit. |
@@ -289,7 +289,7 @@ A failed run carries `BuiltInFailure(code=...)`, or `FailedOutcomeReturned(cause
 
 A step of a workflow run can also end with no task run: `RUN_LIMIT_FULL` for a full run limit with `WhenFull.REFUSE`, and `STEP_INPUT_REFUSED` for an input that cannot be stored.
 
-[Errors Reference](/horsies/tasks/errors/) lists every code and its meaning.
+[Errors Reference](/perennial/tasks/errors/) lists every code and its meaning.
 
 ## Outcomes of the Calls in a Body
 
@@ -297,8 +297,8 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 - A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
 - A look is a class pattern or an `isinstance` that matches the outcome, a read of one of its fields (`outcome.reason`, `maybe.run`, the data of a declared error), a return of it, or `ignore(outcome)`. So a body can ask for the good case first and use `end.reason` of the rest. `case _:` is no look, and neither is a log line, a text or a comparison of the outcome.
-- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
-- `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `horsies check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
+- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/perennial/tasks/errors/#the-same-call-again)).
+- `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `perennial check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
 
 ## Stop Requests
 
@@ -315,10 +315,10 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 | `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. An inline step runs again in the next wake-up of its run |
 | `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
 
-- After a cancel, a timeout or a lost claim, horsies drops every value that the body returns.
+- After a cancel, a timeout or a lost claim, Perennial drops every value that the body returns.
 - At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
 
-After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
+After a cancel or a timeout, a body has `cancel_grace` to end, and then Perennial stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/perennial/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
 
 ### Wait for a Stop Request
 
@@ -329,7 +329,7 @@ After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies 
 import asyncio
 from datetime import timedelta
 
-from horsies import AsyncAttempt, NoStopRequest, StopRequested
+from perennial import AsyncAttempt, NoStopRequest, StopRequested
 
 
 async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequested | NoStopRequest:
@@ -340,7 +340,7 @@ async def sleep_or_stop(attempt: AsyncAttempt, length: timedelta) -> StopRequest
 ```
 
 - The body returns the `StopRequested` value that it gets. Without the wait, a long sleep holds a draining worker until it ends, or until `shutdown_wait_limit`.
-- With no stop request, the wait ends with the body: horsies cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
+- With no stop request, the wait ends with the body: Perennial cancels a wait that is open when the body returns. So an asyncio task that only waits for the request costs no `cancel_grace`.
 - A `def` body has no such wait. It sleeps in short parts, and it calls `attempt.stop_request()` between them.
 
 ## Cancel a Task Run
@@ -360,10 +360,10 @@ A cancel undoes no work of the body, and a cancelled attempt is not retried. The
 
 <!-- check: alone -->
 ```python
-from horsies import AnyTaskRunRef, AsyncHorsies, MaybeRerun, NotRerun, Rerun
+from perennial import AnyTaskRunRef, AsyncPerennial, MaybeRerun, NotRerun, Rerun
 
 
-async def rerun_task(app: AsyncHorsies, run: AnyTaskRunRef) -> str:
+async def rerun_task(app: AsyncPerennial, run: AnyTaskRunRef) -> str:
     match await app.rerun(run, reason="the source file arrived"):
         case Rerun(new_run):
             return f"new run {new_run.id.to_text()}"
@@ -374,13 +374,13 @@ async def rerun_task(app: AsyncHorsies, run: AnyTaskRunRef) -> str:
 ```
 
 - A run that completed is refused with `RERUN_REFUSED_SOURCE_COMPLETED`, and a run that has not ended with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
-- The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/horsies/concepts/fencing-token/).
+- The attempts of the new task run have the operation key of the source, so an outside system sees the same operation. See [Fencing Token](/perennial/concepts/fencing-token/).
 - A rerun of a workflow run starts the version of its source. A child workflow run is refused with `RERUN_SOURCE_IS_CHILD`: rerun its root, `reason.root`.
 - `app.rerun_keyed(run, reason=, key=Once(...))` gives one new run for a key: `Rerun(run)`. `AlreadyRerun(run)` names the run that an earlier, equal rerun made.
-- `tx.now.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).
+- `tx.now.rerun(run, reason=)` writes the rerun in your own transaction. See [Send in Your Transaction](/perennial/operations/send-in-your-transaction/).
 
 ## Next Steps
 
-- [Errors Reference](/horsies/tasks/errors/)
-- [Outcomes](/horsies/concepts/result-handling/)
-- [Retry Policy](/horsies/tasks/retry-policy/)
+- [Errors Reference](/perennial/tasks/errors/)
+- [Outcomes](/perennial/concepts/result-handling/)
+- [Retry Policy](/perennial/tasks/retry-policy/)

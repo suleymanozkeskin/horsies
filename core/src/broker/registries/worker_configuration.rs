@@ -92,7 +92,7 @@ struct ModeColumns {
     replaced_above_bytes: Option<i64>,
 }
 
-/// The configuration columns of `horsies_workers`.
+/// The configuration columns of `perennial_workers`.
 #[derive(Debug, Default)]
 pub(super) struct ConfigurationColumns {
     beat_interval_micros: Option<i64>,

@@ -28,7 +28,7 @@ use crate::worker::probes::{ProbeStatus, WorkerProbes};
 use crate::worker::thread_dispatch::with_starter_dispatch;
 
 /// The name of the thread of the endpoint.
-const ENDPOINT_THREAD_NAME: &str = "horsies-metrics-endpoint";
+const ENDPOINT_THREAD_NAME: &str = "perennial-metrics-endpoint";
 
 /// The content type of a probe answer.
 const PROBE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";

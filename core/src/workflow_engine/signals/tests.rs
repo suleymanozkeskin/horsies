@@ -217,7 +217,7 @@ async fn a_signal_is_buffered_with_no_open_wait_and_a_repeat_of_its_request_answ
     assert_ne!(sent.dedup_digest, uuid::Uuid::nil());
     let items = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
         run,
     )
     .await;
@@ -328,7 +328,7 @@ async fn an_undeclared_name_another_definition_and_the_reserved_name_are_refused
     let own_form = send(&h, of_form(ExpectedForm::DurableFunction)).await;
     assert!(own_form.is_ok(), "{own_form:?}");
     let reserved = prepare_signal(
-        request(&h, run, "dur.sig", "horsies.end_request", b"1"),
+        request(&h, run, "dur.sig", "perennial.end_request", b"1"),
         SignalSender::Caller,
     );
     assert_eq!(reserved, Err(SignalValidationError::SignalNameReserved));
@@ -369,7 +369,7 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
     assert_eq!(found.as_str(), "wf.sig");
     let rows = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
+        "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1",
         graph,
     )
     .await;
@@ -433,7 +433,7 @@ async fn request_end_sets_the_window_once_a_repeat_answers_already_applied_and_a
     );
     let signals = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
         run,
     )
     .await;
@@ -553,24 +553,24 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
         panic!("expected one signal answer, got {answers:?}");
     };
     assert_eq!(signal.payload, b"\"first\"".to_vec());
-    let consumed = count(&h, "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL", run).await;
+    let consumed = count(&h, "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1 AND consumed_by_step_seq IS NOT NULL", run).await;
     assert_eq!(consumed, 1);
     let events = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 11",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 11",
         run,
     )
     .await;
     assert_eq!(events, 1);
     let ended_in_call = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 4",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 4",
         run,
     )
     .await;
     let started = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 3",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = 3",
         run,
     )
     .await;
@@ -581,7 +581,7 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
     );
     let not_consumed = count(
         &h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 4",
         run,
     )
     .await;
@@ -609,13 +609,13 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
 async fn stored_parts_of_a_signal(h: &GraphTestHarness, run: Uuid) -> (i64, i64, usize) {
     let signals = count(
         h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
         run,
     )
     .await;
     let items = count(
         h,
-        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+        "SELECT count(*) FROM perennial.perennial_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
         run,
     )
     .await;
@@ -648,11 +648,11 @@ async fn a_signal_send_whose_wake_fails_leaves_no_part_and_the_same_request_is_a
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .batch_execute(
-            "CREATE FUNCTION horsies.refuse_a_wake() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+            "CREATE FUNCTION perennial.refuse_a_wake() RETURNS trigger LANGUAGE plpgsql AS $body$ \
              BEGIN RAISE EXCEPTION 'wake refused by the test' USING ERRCODE = 'XX000'; END \
              $body$; \
-             CREATE TRIGGER refuse_a_wake BEFORE INSERT OR UPDATE ON horsies.horsies_wake_up_queue \
-             FOR EACH ROW EXECUTE FUNCTION horsies.refuse_a_wake()",
+             CREATE TRIGGER refuse_a_wake BEFORE INSERT OR UPDATE ON perennial.perennial_wake_up_queue \
+             FOR EACH ROW EXECUTE FUNCTION perennial.refuse_a_wake()",
         )
         .await
         .expect("install the failure");
@@ -676,7 +676,7 @@ async fn a_signal_send_whose_wake_fails_leaves_no_part_and_the_same_request_is_a
     );
 
     client
-        .batch_execute("DROP TRIGGER refuse_a_wake ON horsies.horsies_wake_up_queue")
+        .batch_execute("DROP TRIGGER refuse_a_wake ON perennial.perennial_wake_up_queue")
         .await
         .expect("remove the failure");
     let accepted = send(&h, req).await.expect("the same request");
@@ -705,7 +705,7 @@ async fn assert_one_step_change_for_each_state(h: &GraphTestHarness, run: Uuid) 
     for state in [3_i16, 4] {
         let changes = count(
             h,
-            &format!("SELECT count(*) FROM horsies.horsies_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = {state}"),
+            &format!("SELECT count(*) FROM perennial.perennial_workflow_run_events WHERE workflow_run_id = $1 AND kind = 3 AND code = {state}"),
             run,
         )
         .await;
@@ -800,7 +800,7 @@ async fn wait_first_answers_time_reached_when_until_has_passed() {
     let client = crate::test_support::connect(h.db.url()).await;
     client
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() WHERE state = 1",
+            "UPDATE perennial.perennial_wake_up_queue SET due_at = perennial.perennial_now() WHERE state = 1",
             &[],
         )
         .await
@@ -1047,7 +1047,7 @@ async fn a_change_wait_on_another_runs_end_is_woken_by_the_change_waiter_pass() 
         DurableTurnOutcome::Suspend { .. }
     ));
     let waiter_rows =
-        "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE waiter_run_id = $1";
+        "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE waiter_run_id = $1";
     assert_eq!(count(&h, waiter_rows, waiter).await, 1);
     send(&h, request(&h, target, "dur.peer", "ask", b"1"))
         .await
@@ -1101,7 +1101,7 @@ async fn a_recorded_end_request_to_another_run_is_recorded_once_and_its_replay_s
     assert_eq!(
         count(
             &h,
-            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1 AND kind = 11",
+            "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1 AND kind = 11",
             target
         )
         .await,
@@ -1110,7 +1110,7 @@ async fn a_recorded_end_request_to_another_run_is_recorded_once_and_its_replay_s
     assert_eq!(
         count(
             &h,
-            "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_workflow_run_signals WHERE workflow_run_id = $1",
             target
         )
         .await,

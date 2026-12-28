@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-import horsies
+import perennial
 from tests.deploy_checks import CATALOG_SNAPSHOT, ClosedValues, DeclaredNames, load_catalog
 
 _PYPROJECT = Path(__file__).resolve().parents[2] / 'pyproject.toml'
@@ -30,17 +30,17 @@ _PYPROJECT = Path(__file__).resolve().parents[2] / 'pyproject.toml'
     ],
 )
 def test_a_name_of_the_removed_rerun_surface_is_not_exported(name: str) -> None:
-    assert name not in vars(horsies)
-    assert name not in horsies.__all__
+    assert name not in vars(perennial)
+    assert name not in perennial.__all__
 
 
 @pytest.mark.parametrize(
     'call',
     [
-        pytest.param(horsies.AsyncNoWaitApp.send, id='send'),
-        pytest.param(horsies.AsyncNoWaitApp.send_keyed, id='send_keyed'),
-        pytest.param(horsies.AsyncNoWaitApp.start, id='start'),
-        pytest.param(horsies.AsyncNoWaitApp.start_keyed, id='start_keyed'),
+        pytest.param(perennial.AsyncNoWaitApp.send, id='send'),
+        pytest.param(perennial.AsyncNoWaitApp.send_keyed, id='send_keyed'),
+        pytest.param(perennial.AsyncNoWaitApp.start, id='start'),
+        pytest.param(perennial.AsyncNoWaitApp.start_keyed, id='start_keyed'),
     ],
 )
 def test_every_argument_after_the_input_of_a_send_or_a_start_is_keyword_only(call: Callable[..., object]) -> None:
@@ -54,10 +54,10 @@ def test_every_argument_after_the_input_of_a_send_or_a_start_is_keyword_only(cal
 async def test_a_positional_priority_on_a_send_is_a_type_error() -> None:
     from tests.flow_support import Num, ok_task
 
-    created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url='postgresql://h/d')
+    created = perennial.AsyncPerennial.create(
+        perennial.Definitions(tasks=(ok_task,)), database=perennial.Database(url='postgresql://h/d')
     )
-    assert isinstance(created, horsies.Ok)
+    assert isinstance(created, perennial.Ok)
     with pytest.raises(TypeError):
         await created.value.send(ok_task, Num(n=1), 5)  # pyright: ignore[reportCallIssue]  # SAFETY: the call has one argument too many, on purpose
 
@@ -72,7 +72,7 @@ def test_the_package_extras_pin_the_psycopg_build_of_each_extra() -> None:
 
 
 def test_the_catalog_names_the_labels_of_a_counter_in_the_order_of_its_block_and_splits_closed_from_open_labels() -> None:
-    attempts = load_catalog()['horsies_task_attempts_total']
+    attempts = load_catalog()['perennial_task_attempts_total']
     assert list(attempts.labels) == ['task', 'execution', 'outcome', 'error_code']
     assert isinstance(attempts.labels['task'], DeclaredNames)
     execution = attempts.labels['execution']
@@ -82,7 +82,7 @@ def test_the_catalog_names_the_labels_of_a_counter_in_the_order_of_its_block_and
 
 def test_a_histogram_of_the_catalog_has_its_bucket_sum_and_count_series_and_only_the_bucket_has_le() -> None:
     catalog = load_catalog()
-    base = 'horsies_task_run_duration_seconds'
+    base = 'perennial_task_run_duration_seconds'
     assert base not in catalog
     assert set(catalog[base + '_bucket'].labels) - set(catalog[base + '_sum'].labels) == {'le'}
     assert catalog[base + '_sum'].labels == catalog[base + '_count'].labels

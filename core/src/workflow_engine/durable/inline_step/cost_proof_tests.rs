@@ -4,8 +4,8 @@
 //! 1. `target_counts`: exact-count assertions for the target cost of one
 //!    succeeding inline step (5 round trips through a transaction pooler, 4 on
 //!    a direct connection, 2 write commits, no call to
-//!    `horsies_end_task_run_batch`, direct leaf inserts, and zero
-//!    `horsies_end_task_run_batch` plan-cache contexts on a kept connection).
+//!    `perennial_end_task_run_batch`, direct leaf inserts, and zero
+//!    `perennial_end_task_run_batch` plan-cache contexts on a kept connection).
 //! 2. `proof_1_waiter_look`: proves that a change wait on an inline (`invocation
 //!    = 2`) or database (`invocation = 3`) step task run (open or ended, alone
 //!    or in a wait on many runs) is always refused with
@@ -156,12 +156,12 @@ impl InlineRunLeaves {
             retention_leaf_name(table, task_run_id, retention_class_id, meta).expect("task leaf")
         };
         Self {
-            run: wf_leaf("horsies_workflow_runs"),
-            steps: wf_leaf("horsies_workflow_run_steps"),
-            outcomes: wf_leaf("horsies_workflow_run_step_outcomes"),
-            task_runs: task_leaf("horsies_task_runs"),
-            ends: task_leaf("horsies_task_run_ends"),
-            superseded: task_leaf("horsies_task_run_superseded_attempts"),
+            run: wf_leaf("perennial_workflow_runs"),
+            steps: wf_leaf("perennial_workflow_run_steps"),
+            outcomes: wf_leaf("perennial_workflow_run_step_outcomes"),
+            task_runs: task_leaf("perennial_task_runs"),
+            ends: task_leaf("perennial_task_run_ends"),
+            superseded: task_leaf("perennial_task_run_superseded_attempts"),
             covered,
         }
     }
@@ -192,7 +192,7 @@ const FOLDED_END_TEMPLATE: &str = "\
     ), run AS MATERIALIZED ( \
         SELECT r.state, r.next_ended_rank \
         FROM iso \
-        JOIN horsies.horsies_workflow_runs r \
+        JOIN perennial.perennial_workflow_runs r \
           ON iso.ok \
          AND r.id = $1 AND r.retention_class_id = $2 \
          AND r.wake_up_state = 2 \
@@ -201,16 +201,16 @@ const FOLDED_END_TEMPLATE: &str = "\
         FOR UPDATE OF r \
     ), locked AS MATERIALIZED ( \
         SELECT run.next_ended_rank, \
-               pg_advisory_xact_lock($5, horsies.horsies_workflow_run_lock_key($1)) AS run_lock \
+               pg_advisory_xact_lock($5, perennial.perennial_workflow_run_lock_key($1)) AS run_lock \
         FROM run \
     ), clocked AS MATERIALIZED ( \
         SELECT locked.next_ended_rank, \
-               greatest(horsies.horsies_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
+               greatest(perennial.perennial_clock_timestamp(), greatest($8::timestamptz, $7::timestamptz)) AS ended_at, \
                greatest($8::timestamptz, $7::timestamptz) AS began_at, \
                pg_current_xact_id()::text::bigint AS xact_id \
         FROM locked \
     ), ended AS MATERIALIZED ( \
-        INSERT INTO horsies.horsies_task_run_ends ( \
+        INSERT INTO perennial.perennial_task_run_ends ( \
             task_run_id, xact_id, ended_at, claimed_at, began_at, \
             claim_generation, worker_id, error_code_id, exit_value, \
             task_name_id, final_attempt, claims, ended_how, exit_kind, \
@@ -225,24 +225,24 @@ const FOLDED_END_TEMPLATE: &str = "\
             NULL, NULL, NULL \
         FROM clocked \
         WHERE NOT EXISTS ( \
-            SELECT 1 FROM horsies.horsies_task_run_superseded_attempts s \
+            SELECT 1 FROM perennial.perennial_task_run_superseded_attempts s \
             WHERE s.task_run_id = $6 AND s.retention_class_id = $2 AND s.attempt = $10 \
         ) \
         ON CONFLICT (task_run_id, retention_class_id) DO NOTHING \
         RETURNING task_run_id, xact_id, ended_at \
     ), feed AS ( \
-        INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
+        INSERT INTO perennial.perennial_feed_pending (xact_id, seq, event_count, events) \
         SELECT ended.xact_id, \
-               nextval('horsies.horsies_feed_pending_seq'), \
+               nextval('perennial.perennial_feed_pending_seq'), \
                1::smallint, \
-               horsies.horsies_feed_event( \
+               perennial.perennial_feed_event( \
                    2::smallint, ended.task_run_id, $1, \
                    1::smallint, 1::smallint, 0::bigint, \
                    ended.ended_at, NULL::bytea, NULL::text \
                ) \
         FROM ended \
     ), step_outcome AS ( \
-        INSERT INTO horsies.horsies_workflow_run_step_outcomes ( \
+        INSERT INTO perennial.perennial_workflow_run_step_outcomes ( \
             workflow_run_id, recorded_at, signal_seq, step_seq, \
             error_code_id, outcome_kind, retention_class_id, envelope \
         ) \
@@ -251,7 +251,7 @@ const FOLDED_END_TEMPLATE: &str = "\
         FROM ended \
         ON CONFLICT (workflow_run_id, step_seq, retention_class_id) DO NOTHING \
     ), succeeded_step AS ( \
-        UPDATE horsies.horsies_workflow_run_steps s \
+        UPDATE perennial.perennial_workflow_run_steps s \
         SET state = 4::smallint, \
             ended_at = ended.ended_at, \
             ended_rank = clocked.next_ended_rank, \
@@ -263,7 +263,7 @@ const FOLDED_END_TEMPLATE: &str = "\
         WHERE s.workflow_run_id = $1 AND s.step_seq = $11 AND s.retention_class_id = $2 \
           AND s.state = 3 \
     ), counted_run AS ( \
-        UPDATE horsies.horsies_workflow_runs r \
+        UPDATE perennial.perennial_workflow_runs r \
         SET open_steps = greatest(r.open_steps - 1, 0), \
             next_ended_rank = r.next_ended_rank + 1 \
         FROM ended \
@@ -275,7 +275,7 @@ const FOLDED_END_TEMPLATE: &str = "\
         ended.ended_at AS ended_at, \
         clocked.next_ended_rank AS ended_rank, \
         CASE WHEN ended.task_run_id IS NOT NULL \
-             THEN horsies.horsies_owe_notice('task_done', ended.task_run_id::text) \
+             THEN perennial.perennial_owe_notice('task_done', ended.task_run_id::text) \
         END AS notice_owed \
     FROM iso \
     LEFT JOIN clocked ON true \
@@ -286,24 +286,24 @@ fn prototype_folded_end_sql(leaves: &InlineRunLeaves) -> String {
     let _covered: CoveredWorkflowRange = leaves.covered;
     FOLDED_END_TEMPLATE
         .replace(
-            "horsies.horsies_workflow_run_step_outcomes",
-            &format!("horsies.{}", leaves.outcomes),
+            "perennial.perennial_workflow_run_step_outcomes",
+            &format!("perennial.{}", leaves.outcomes),
         )
         .replace(
-            "horsies.horsies_workflow_run_steps",
-            &format!("horsies.{}", leaves.steps),
+            "perennial.perennial_workflow_run_steps",
+            &format!("perennial.{}", leaves.steps),
         )
         .replace(
-            "horsies.horsies_workflow_runs",
-            &format!("horsies.{}", leaves.run),
+            "perennial.perennial_workflow_runs",
+            &format!("perennial.{}", leaves.run),
         )
         .replace(
-            "horsies.horsies_task_run_ends",
-            &format!("horsies.{}", leaves.ends),
+            "perennial.perennial_task_run_ends",
+            &format!("perennial.{}", leaves.ends),
         )
         .replace(
-            "horsies.horsies_task_run_superseded_attempts",
-            &format!("horsies.{}", leaves.superseded),
+            "perennial.perennial_task_run_superseded_attempts",
+            &format!("perennial.{}", leaves.superseded),
         )
 }
 
@@ -382,8 +382,8 @@ async fn run_folded_end_on(
 async fn read_inline_task_facts(client: &Client) -> (DateTime<Utc>, i32, i32) {
     let row = client
         .query_one(
-            "SELECT horsies.horsies_clock_timestamp(), n.task_name_id, n.options_id \
-             FROM horsies.horsies_task_names n WHERE n.name = 'work.inline'",
+            "SELECT perennial.perennial_clock_timestamp(), n.task_name_id, n.options_id \
+             FROM perennial.perennial_task_names n WHERE n.name = 'work.inline'",
             &[],
         )
         .await
@@ -482,18 +482,18 @@ async fn read_end_row_counts(
     let row = client
         .query_one(
             "SELECT \
-                 (SELECT count(*) FROM horsies.horsies_task_run_ends \
+                 (SELECT count(*) FROM perennial.perennial_task_run_ends \
                   WHERE task_run_id = $2), \
-                 (SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes \
+                 (SELECT count(*) FROM perennial.perennial_workflow_run_step_outcomes \
                   WHERE workflow_run_id = $1 AND step_seq = $3), \
-                 (SELECT count(*) FROM horsies.horsies_feed_pending \
+                 (SELECT count(*) FROM perennial.perennial_feed_pending \
                   WHERE substring(events FROM 1 FOR 2) = int2send(2::smallint) \
                     AND substring(events FROM 3 FOR 16) = uuid_send($2)), \
-                 (SELECT count(*) FROM horsies.horsies_notice_outbox \
+                 (SELECT count(*) FROM perennial.perennial_notice_outbox \
                   WHERE channel = 'task_done' AND payload = $2::text), \
                  s.state, s.ended_rank, r.open_steps, r.next_ended_rank \
-             FROM horsies.horsies_workflow_runs r \
-             JOIN horsies.horsies_workflow_run_steps s \
+             FROM perennial.perennial_workflow_runs r \
+             JOIN perennial.perennial_workflow_run_steps s \
                ON s.workflow_run_id = r.id AND s.step_seq = $3 \
              WHERE r.id = $1",
             &[&workflow_run_id, &task_run_id, &step_seq],
@@ -570,7 +570,7 @@ mod target_counts {
                             .events()
                             .into_iter()
                             .skip(events_before)
-                            .filter(|event| event.target == "horsies.sql")
+                            .filter(|event| event.target == "perennial.sql")
                             .filter_map(|event| event.field("statement").map(str::to_owned))
                             .collect();
                         in_body.lock().expect("metrics").push(StepMetrics {
@@ -599,7 +599,7 @@ mod target_counts {
         let task_run_id = mint_step_task_run_id(run, run, step_seq).expect("mint step task run id");
         client
             .query_one(
-                "SELECT count(DISTINCT xact_id) FROM horsies.horsies_feed_pending \
+                "SELECT count(DISTINCT xact_id) FROM perennial.perennial_feed_pending \
                  WHERE substring(events FROM 3 FOR 16) = uuid_send($1)",
                 &[&task_run_id],
             )
@@ -690,7 +690,7 @@ mod target_counts {
         direct.close();
     }
 
-    /// Target SQL shape: the inline end does not call `horsies_end_task_run_batch`,
+    /// Target SQL shape: the inline end does not call `perennial_end_task_run_batch`,
     /// and both begin and end insert directly into their task-family leaf tables
     /// instead of the partitioned parents.
     #[tokio::test]
@@ -720,14 +720,14 @@ mod target_counts {
             .expect("end SQL logged");
 
         assert!(
-            !end_sql.contains("horsies_end_task_run_batch"),
-            "inline end still calls horsies_end_task_run_batch: {end_sql}"
+            !end_sql.contains("perennial_end_task_run_batch"),
+            "inline end still calls perennial_end_task_run_batch: {end_sql}"
         );
         let begin_plan = plan_in_a_core_session(&client, begin_sql).await;
         let begin_rels = relations_of(&begin_plan);
         assert!(
             begin_rels.contains(&leaves.task_runs.as_str())
-                && !begin_rels.contains(&"horsies_task_runs"),
+                && !begin_rels.contains(&"perennial_task_runs"),
             "begin must insert into task_runs leaf {}, not parent: {begin_rels:?}",
             leaves.task_runs
         );
@@ -735,7 +735,7 @@ mod target_counts {
         let end_rels = relations_of(&end_plan);
         assert!(
             end_rels.contains(&leaves.ends.as_str())
-                && !end_rels.contains(&"horsies_task_run_ends"),
+                && !end_rels.contains(&"perennial_task_run_ends"),
             "end must insert into ends leaf {}, not parent: {end_rels:?}",
             leaves.ends
         );
@@ -743,7 +743,7 @@ mod target_counts {
     }
 
     /// Target plan-cache memory on one kept connection after succeeding inline
-    /// steps: zero `CachedPlan` contexts from `horsies_end_task_run_batch`
+    /// steps: zero `CachedPlan` contexts from `perennial_end_task_run_batch`
     /// (`pg_backend_memory_contexts`), and prints exact kept/used bytes so
     /// before and after cuts compare directly.
     #[tokio::test]
@@ -761,7 +761,7 @@ mod target_counts {
         let mut conn = checkout_batch(&direct, &LOCK_RUN_CHECKOUT, deadline)
             .await
             .expect("checkout same kept connection");
-        let end_fn_pattern = "%horsies_end_task_run_batch%";
+        let end_fn_pattern = "%perennial_end_task_run_batch%";
         let end_cte_pattern = "WITH inp AS (%";
         let rows = query_unnamed_on(
             &mut conn,
@@ -864,7 +864,7 @@ mod proof_1_waiter_look {
     async fn waiter_rows_for_target(client: &Client, target_id: Uuid) -> i64 {
         client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_run_change_waiters WHERE target_id = $1",
+                "SELECT count(*) FROM perennial.perennial_run_change_waiters WHERE target_id = $1",
                 &[&target_id],
             )
             .await
@@ -940,7 +940,7 @@ mod proof_1_waiter_look {
         let row =
             h.db.client()
                 .query_one(
-                    "SELECT id, retention_class_id FROM horsies.horsies_task_runs \
+                    "SELECT id, retention_class_id FROM perennial.perennial_task_runs \
                  WHERE workflow_run_id = $1 AND invocation = 2",
                     &[&owner_run],
                 )
@@ -1122,7 +1122,7 @@ mod proof_1_waiter_look {
     async fn count_wait_answers(client: &Client, waiter_run: Uuid) -> i64 {
         client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_wait_answers \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_wait_answers \
                  WHERE workflow_run_id = $1",
                 &[&waiter_run],
             )
@@ -1134,7 +1134,7 @@ mod proof_1_waiter_look {
     async fn count_change_inbox_items(client: &Client, waiter_run: Uuid) -> i64 {
         client
             .query_one(
-                "SELECT count(*) FROM horsies.horsies_workflow_run_inbox \
+                "SELECT count(*) FROM perennial.perennial_workflow_run_inbox \
                  WHERE workflow_run_id = $1 AND kind = 5",
                 &[&waiter_run],
             )
@@ -1318,7 +1318,7 @@ mod proof_1_waiter_look {
         let row =
             h.db.client()
                 .query_one(
-                    "SELECT id, retention_class_id FROM horsies.horsies_task_runs \
+                    "SELECT id, retention_class_id FROM perennial.perennial_task_runs \
                  WHERE workflow_run_id = $1 AND invocation = 3",
                     &[&owner_run],
                 )
@@ -1511,8 +1511,8 @@ mod proof_2_lock_order {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_attempt_queue \
-                 SET state = 3, begun_at = greatest(horsies.horsies_now(), claimed_at) \
+                "UPDATE perennial.perennial_attempt_queue \
+                 SET state = 3, begun_at = greatest(perennial.perennial_now(), claimed_at) \
                  WHERE task_run_id = $1",
                 &[&item.task_run_id],
             )
@@ -1531,7 +1531,7 @@ mod proof_2_lock_order {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
                  SET wake_up_state = 1, wake_up_worker_id = NULL, \
                      wake_up_began_at = NULL, wake_up_span_id = NULL \
                  WHERE id = $1",
@@ -1543,7 +1543,7 @@ mod proof_2_lock_order {
             .db
             .client()
             .execute(
-                "UPDATE horsies.horsies_wake_up_queue \
+                "UPDATE perennial.perennial_wake_up_queue \
                  SET state = 1, worker_id = NULL, claimed_at = NULL, \
                      claim_generation = NULL, queue_stripe = NULL, cluster_stripe = NULL \
                  WHERE workflow_run_id = $1",
@@ -1593,7 +1593,7 @@ mod proof_2_lock_order {
     ) {
         let ranks: Vec<(i32, Option<i32>)> = client
             .query(
-                "SELECT step_seq, ended_rank FROM horsies.horsies_workflow_run_steps \
+                "SELECT step_seq, ended_rank FROM perennial.perennial_workflow_run_steps \
                  WHERE workflow_run_id = $1 ORDER BY step_seq",
                 &[&run],
             )
@@ -1605,7 +1605,7 @@ mod proof_2_lock_order {
         assert_eq!(ranks, expected_ranks);
         let run_row = client
             .query_one(
-                "SELECT open_steps, next_ended_rank FROM horsies.horsies_workflow_runs \
+                "SELECT open_steps, next_ended_rank FROM perennial.perennial_workflow_runs \
                  WHERE id = $1",
                 &[&run],
             )
@@ -1679,7 +1679,7 @@ mod proof_2_lock_order {
         let let_go_after: DateTime<Utc> = fx
             .db
             .client()
-            .query_one("SELECT horsies.horsies_clock_timestamp()", &[])
+            .query_one("SELECT perennial.perennial_clock_timestamp()", &[])
             .await
             .expect("clock")
             .get(0);
@@ -1722,7 +1722,7 @@ mod proof_2_lock_order {
             .get(0);
         let _x_lock = holder
             .execute(
-                "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+                "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
                 &[&LOCK_NS_WORKFLOW_RUN, &run],
             )
             .await
@@ -1775,7 +1775,7 @@ mod proof_2_lock_order {
             .db
             .client()
             .query_one(
-                "SELECT state, state_change_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+                "SELECT state, state_change_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
                 &[&run],
             )
             .await
@@ -1794,7 +1794,7 @@ mod proof_2_lock_order {
         assert_state_preserved_across_folded_end(
             "pause",
             2,
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET state = 2::smallint, pause_reason = 1::smallint, \
                  pause_event_seq = 1::bigint, state_change_seq = state_change_seq + 1 \
              WHERE id = $1 RETURNING state_change_seq",
@@ -1803,9 +1803,9 @@ mod proof_2_lock_order {
         assert_state_preserved_across_folded_end(
             "cancel_ending",
             4,
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET state = 4::smallint, intended_end = 9::smallint, \
-                 ending_started_at = horsies.horsies_now(), ending_cause = 2::smallint, \
+                 ending_started_at = perennial.perennial_now(), ending_cause = 2::smallint, \
                  ending_task_policy = 2::smallint, state_change_seq = state_change_seq + 1 \
              WHERE id = $1 RETURNING state_change_seq",
         )
@@ -1826,7 +1826,7 @@ mod proof_2_lock_order {
         holder.batch_execute("BEGIN").await.expect("begin holder");
         let _stolen = holder
             .execute(
-                "UPDATE horsies.horsies_workflow_runs \
+                "UPDATE perennial.perennial_workflow_runs \
                  SET wake_up_generation = wake_up_generation + 1 WHERE id = $1",
                 &[&run],
             )
@@ -1834,7 +1834,7 @@ mod proof_2_lock_order {
             .expect("steal claim");
         let _sup = holder
             .execute(
-                "INSERT INTO horsies.horsies_task_run_superseded_attempts ( \
+                "INSERT INTO perennial.perennial_task_run_superseded_attempts ( \
                      task_run_id, claimed_at, began_at, ended_at, retry_due_at, \
                      claim_generation, worker_id, error_code_id, attempt, claims, \
                      ended_how, ended_by, retention_class_id \
@@ -1842,7 +1842,7 @@ mod proof_2_lock_order {
                           $3::timestamptz + interval '1 minute', \
                           $4, $5, c.error_code_id, 1::smallint, 1::smallint, \
                           22::smallint, 2::smallint, $6 \
-                 FROM horsies.horsies_error_codes c \
+                 FROM perennial.perennial_error_codes c \
                  WHERE c.code = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'",
                 &[
                     &call.task_run_id,
@@ -1982,13 +1982,13 @@ mod proof_2_lock_order {
         let plan = plan_in_a_core_session(&plan_client, &sql).await;
         let rels = relations_of(&plan);
         assert!(
-            rels.contains(&leaves.ends.as_str()) && !rels.contains(&"horsies_task_run_ends"),
+            rels.contains(&leaves.ends.as_str()) && !rels.contains(&"perennial_task_run_ends"),
             "folded end must write ends leaf {}: {rels:?}",
             leaves.ends
         );
         assert!(
             rels.contains(&leaves.superseded.as_str())
-                && !rels.contains(&"horsies_task_run_superseded_attempts"),
+                && !rels.contains(&"perennial_task_run_superseded_attempts"),
             "folded end must read superseded leaf {}: {rels:?}",
             leaves.superseded
         );
@@ -2034,7 +2034,7 @@ mod proof_3_lost_answer {
 
     /// Runs the resend flow after a cut: first tries the folded autocommit end
     /// statement; if `ON CONFLICT DO NOTHING` returned `ended_at = None`,
-    /// classifies through `horsies_end_task_run_batch` + `recorded_rank_in`.
+    /// classifies through `perennial_end_task_run_batch` + `recorded_rank_in`.
     async fn resend_folded_end_with_fallback(
         pool: &CorePool,
         leaves: &InlineRunLeaves,
@@ -2064,7 +2064,7 @@ mod proof_3_lost_answer {
             panic!("expected AlreadyApplied on resend, got {outcome:?}");
         };
         let rank_sql = format!(
-            "SELECT ended_rank FROM horsies.{} \
+            "SELECT ended_rank FROM perennial.{} \
              WHERE workflow_run_id = $1 AND step_seq = $2 AND retention_class_id = $3",
             leaves.steps
         );
@@ -2097,7 +2097,7 @@ mod proof_3_lost_answer {
         loop {
             let exists: bool = client
                 .query_one(
-                    "SELECT EXISTS (SELECT 1 FROM horsies.horsies_task_run_ends \
+                    "SELECT EXISTS (SELECT 1 FROM perennial.perennial_task_run_ends \
                      WHERE task_run_id = $1)",
                     &[&task_run_id],
                 )

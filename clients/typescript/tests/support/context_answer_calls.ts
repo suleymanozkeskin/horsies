@@ -12,12 +12,12 @@ import {
   defineDurableFunction,
   defineTask,
   h,
-} from "../../horsies/src/index.ts";
-import type { Pending, ValueCodec, WaitMember, WorkflowContext } from "../../horsies/src/index.ts";
-import type { NativeWireReply } from "../../horsies/src/engine/bridge.ts";
-import { HorsiesSuspendSignal, UnreadableRecordSignal } from "../../horsies/src/engine/context.ts";
-import { makeQuarantineIdFromParts } from "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect } from "../../horsies/src/engine/results.ts";
+} from "../../perennial/src/index.ts";
+import type { Pending, ValueCodec, WaitMember, WorkflowContext } from "../../perennial/src/index.ts";
+import type { NativeWireReply } from "../../perennial/src/engine/bridge.ts";
+import { PerennialSuspendSignal, UnreadableRecordSignal } from "../../perennial/src/engine/context.ts";
+import { makeQuarantineIdFromParts } from "../../perennial/src/engine/ids.ts";
+import { PerennialDefect } from "../../perennial/src/engine/results.ts";
 import { contextOver } from "./fake_durable_core.ts";
 import { neutral } from "./neutral_outcomes.ts";
 import type { Json } from "./neutral_outcomes.ts";
@@ -317,7 +317,7 @@ export async function outcomeOfBody(call: ContextCall, reply: NativeWireReply): 
   try {
     return neutral(await call.body(ctx));
   } catch (error) {
-    if (error instanceof HorsiesSuspendSignal) {
+    if (error instanceof PerennialSuspendSignal) {
       return { kind: "SUSPENDED" };
     }
 
@@ -325,7 +325,7 @@ export async function outcomeOfBody(call: ContextCall, reply: NativeWireReply): 
       return { kind: "UNREADABLE_RECORD", record: error.record };
     }
 
-    if (error instanceof HorsiesDefect) {
+    if (error instanceof PerennialDefect) {
       return { kind: "DEFECT" };
     }
 

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, BoundedWaitAnswer, ChangeOf, Cluster, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, NoError, ReplyAnswer,
     RunStop, Signal, StopRequestAnswer, Task, TaskSpec, Worker, WorkflowContext,
@@ -64,9 +64,9 @@ pub struct Done {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, horsies::HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, perennial::PerennialError, Serialize, Deserialize)]
 pub enum NoOffer {
-    #[horsies(code = "NO_OFFER")]
+    #[perennial(code = "NO_OFFER")]
     NoOffer { item: String },
 }
 
@@ -85,15 +85,15 @@ fn stopped(attempt: &Attempt) -> bool {
     matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_))
 }
 
-fn price_retry() -> horsies::Retry<NoError> {
-    horsies::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
+fn price_retry() -> perennial::Retry<NoError> {
+    perennial::Retry::fixed(2, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
 macro_rules! gated_stage {
     ($module:ident, $struct:ident, name = $name:literal, stage = $stage:literal, $execution:expr, retry = $retry:expr) => {
         pub struct $struct;
 
-        #[horsies::task]
+        #[perennial::task]
         impl Task for $struct {
             const NAME: &'static str = $name;
             type Input = Label;
@@ -153,12 +153,12 @@ macro_rules! async_program {
                 name = "sig04_hold",
                 stage = "hold",
                 $execution,
-                retry = horsies::Retry::none()
+                retry = perennial::Retry::none()
             );
 
             pub struct Seller;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Seller {
                 const NAME: &'static str = "sig04_seller";
                 const VERSION: u16 = 1;
@@ -208,7 +208,7 @@ macro_rules! async_program {
 
             pub struct Buyer;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for Buyer {
                 const NAME: &'static str = "sig04_buyer";
                 const VERSION: u16 = 1;
@@ -312,21 +312,21 @@ pub fn buyer_call(mode: Mode, input: Label) -> DurableFunctionCall<Label, Offer,
 
 pub type SellerRef = DurableRunRef<SellerIn, Sold, NoError>;
 pub type BuyerRef = DurableRunRef<Label, Offer, NoOffer>;
-pub type PriceRef = horsies::TaskRunRef<Label, Done, NoError>;
-pub type HoldRef = horsies::TaskRunRef<Label, Done, NoError>;
+pub type PriceRef = perennial::TaskRunRef<Label, Done, NoError>;
+pub type HoldRef = perennial::TaskRunRef<Label, Done, NoError>;
 
-pub fn seller_ref(id: horsies::WorkflowRunId) -> SellerRef {
+pub fn seller_ref(id: perennial::WorkflowRunId) -> SellerRef {
     isolated::Seller::ref_of(id)
 }
 
-pub fn buyer_ref(id: horsies::WorkflowRunId) -> BuyerRef {
+pub fn buyer_ref(id: perennial::WorkflowRunId) -> BuyerRef {
     isolated::Buyer::ref_of(id)
 }
 
-pub fn price_ref(id: horsies::TaskRunId) -> PriceRef {
+pub fn price_ref(id: perennial::TaskRunId) -> PriceRef {
     isolated::Price::ref_of(id)
 }
 
-pub fn price_definition() -> horsies::DefinitionRef<PriceRef> {
+pub fn price_definition() -> perennial::DefinitionRef<PriceRef> {
     isolated::Price::definition()
 }

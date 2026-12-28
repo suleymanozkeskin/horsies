@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-import horsies
+import perennial
 from tests.flow_support import ok_task
 
 # The stacks of all threads go to stderr after 20 s, then the process ends with status 1.
@@ -32,12 +32,12 @@ class WatchedDropLoop(asyncio.SelectorEventLoop):
         super().__del__()
 
 
-created = horsies.AsyncHorsies.create(
-    horsies.Definitions(tasks=(ok_task,)),
-    database=horsies.Database(url=sys.argv[2]),
+created = perennial.AsyncPerennial.create(
+    perennial.Definitions(tasks=(ok_task,)),
+    database=perennial.Database(url=sys.argv[2]),
     worker=None,
 )
-assert isinstance(created, horsies.Ok), created
+assert isinstance(created, perennial.Ok), created
 app = created.value
 
 

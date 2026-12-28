@@ -20,7 +20,7 @@ import {
   h,
   implement,
   ok,
-} from "../../../horsies/src/index.ts";
+} from "../../../perennial/src/index.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 
 const BAD = defineError("TS_BUG_EJN_BAD", h.object({}));

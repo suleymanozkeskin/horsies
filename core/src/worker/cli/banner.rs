@@ -1,4 +1,4 @@
-//! Startup banner for the horsies worker.
+//! Startup banner for the Perennial worker.
 //!
 //! Prints a rich startup banner with ASCII art, version, configuration
 //! summary, and registered tasks list -- matching the Python library's
@@ -39,7 +39,7 @@ const HORSE_BRAILLE: &str = r"
 ⠄⡤⠦⠤⠤⢤⡤⠡⠤⠤⢤⠬⠤⠤⠤⢤⠅⠀⠤⣿⣷⠄⠎⢻⣤⡦⠄⠀⠤⢵⠄⠠⠤⠬⣾⠏⠁⠀⠥⡤⠄⠠⠬⢦⡤⠀⠠⠵⢤⠠
 ⠚⠒⠒⠒⡶⠚⠒⠒⠒⡰⠓⠒⠒⠒⢲⠓⠒⠒⠒⢻⠿⠀⠀⠚⢿⡷⠐⠒⠒⠚⡆⠒⠒⠒⠚⣖⠒⠒⠒⠚⢶⠒⠒⠒⠚⢶⠂⠐⠒⠛";
 
-/// Figlet-style "horsies" logo with version and tagline placeholders.
+/// Figlet-style "perennial" logo with version and tagline placeholders.
 const LOGO_TEXT: &str = r"
     __                    _
    / /_  ____  __________(_)__  _____

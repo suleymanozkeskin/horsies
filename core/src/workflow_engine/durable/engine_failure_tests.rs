@@ -79,7 +79,7 @@ struct RefusedWrite {
 impl RefusedWrite {
     const fn step(event: &'static str, when: &'static str) -> Self {
         Self {
-            table: "horsies_workflow_run_steps",
+            table: "perennial_workflow_run_steps",
             event,
             when,
         }
@@ -88,7 +88,7 @@ impl RefusedWrite {
     /// The record of a wake-up that ends with this seat end.
     const fn wake_up_end(when: &'static str) -> Self {
         Self {
-            table: "horsies_workflow_run_wake_ups",
+            table: "perennial_workflow_run_wake_ups",
             event: "INSERT",
             when,
         }
@@ -108,7 +108,7 @@ impl RefusedWrite {
                  LANGUAGE plpgsql AS $$ BEGIN \
                      RAISE EXCEPTION '{SERVER_TEXT}' USING ERRCODE = '{sqlstate}'; \
                  END $$; \
-                 CREATE TRIGGER test_refuse_write BEFORE {event} ON horsies.{table} \
+                 CREATE TRIGGER test_refuse_write BEFORE {event} ON perennial.{table} \
                      FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION public.test_refuse_write()"
             ))
             .await
@@ -119,7 +119,7 @@ impl RefusedWrite {
         fx.db
             .client()
             .batch_execute(&format!(
-                "DROP TRIGGER test_refuse_write ON horsies.{}",
+                "DROP TRIGGER test_refuse_write ON perennial.{}",
                 self.table
             ))
             .await
@@ -329,7 +329,7 @@ async fn move_the_clock(fx: &DurableFixture) {
         .db
         .client()
         .query_one(
-            &format!("SELECT horsies.horsies_test_clock_advance(interval '{PAST_THE_DELAY}')"),
+            &format!("SELECT perennial.perennial_test_clock_advance(interval '{PAST_THE_DELAY}')"),
             &[],
         )
         .await
@@ -516,9 +516,9 @@ impl Left {
             .client()
             .query_one(
                 "SELECT r.wake_up_crash_count, r.wake_up_placement, \
-                        ARRAY(SELECT w.ended_how FROM horsies.horsies_workflow_run_wake_ups w \
+                        ARRAY(SELECT w.ended_how FROM perennial.perennial_workflow_run_wake_ups w \
                               WHERE w.workflow_run_id = r.id ORDER BY w.wake_up_generation) \
-                 FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                 FROM perennial.perennial_workflow_runs r WHERE r.id = $1",
                 &[&run],
             )
             .await
@@ -648,7 +648,7 @@ async fn current_quarantine(fx: &DurableFixture, run: Uuid) -> QuarantineId {
         .db
         .client()
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_run_quarantines \
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_run_quarantines \
              WHERE workflow_run_id = $1",
             &[&run],
         )

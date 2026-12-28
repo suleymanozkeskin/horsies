@@ -147,7 +147,7 @@ def test_k7_a_live_shared_child_death_gives_the_shared_code_and_a_test_runtime_c
     shared children has them, and only when a child-death fault fired."""
     case, _ = load_live(86)
     fault = {'point': 'CHILD_PROCESS_DIES_IN_BODY', 'step_index': 0, 'armed_at_step': 0, 'fired_at_step': None, 'superseded': False}
-    lost = {'n': 1, 'end': 'ended_by_horsies', 'code': 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'}
+    lost = {'n': 1, 'end': 'ended_by_engine', 'code': 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'}
     observation: JsonObject = {'faults': [fault], 'works': {'r.s0': {'attempts': [lost]}, 'r.s1': {'attempts': [dict(lost)]}}}
     live = dataclasses.replace(case, mode='shared_async', runtime='live')
     assert crash_traceable(live, observation) == []
@@ -159,14 +159,14 @@ def test_k7_a_live_shared_child_death_gives_the_shared_code_and_a_test_runtime_c
 
 def test_m7_the_two_refusals_of_a_signal_to_a_run_that_is_ending_or_ended_are_two_words() -> None:
     """R14: `SignalRefusedWorkflowRunEnding` and `RunAlreadyEnded` are separate refusals; the driver gives them separate words."""
-    import horsies
+    import perennial
     from datetime import UTC, datetime
 
     from tests.e2e.generated.driver import _delivery_of  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test pins a private name of the library; no public name exposes it
 
-    subject = horsies.ReasonSubject(call=horsies.CallName.SIGNAL, target=None)
-    ending = horsies.NotSignaled(reason=horsies.SignalRefusedWorkflowRunEnding(subject=subject, detail='ending'))
-    ended = horsies.NotSignaled(reason=horsies.RunAlreadyEnded(end=next(iter(horsies.RunEndKind)), ended_at=datetime.now(UTC), subject=subject, detail='ended'))
+    subject = perennial.ReasonSubject(call=perennial.CallName.SIGNAL, target=None)
+    ending = perennial.NotSignaled(reason=perennial.SignalRefusedWorkflowRunEnding(subject=subject, detail='ending'))
+    ended = perennial.NotSignaled(reason=perennial.RunAlreadyEnded(end=next(iter(perennial.RunEndKind)), ended_at=datetime.now(UTC), subject=subject, detail='ended'))
     assert _delivery_of(ending) == 'run_ending'
     assert _delivery_of(ended) == 'run_ended'
 

@@ -9,12 +9,12 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use horsies::blocking;
-use horsies::{
+use perennial::blocking;
+use perennial::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, BoundedWaitAnswer, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, HorsiesError, MatchKeyRequired, NoError, Retry,
-    RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    DurableFunctionSpec, DurableRunRef, Execution, MatchKeyRequired, NoError, PerennialError,
+    Retry, RunStop, Signal, StepError, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,29 +106,29 @@ pub struct PaymentConfirmed {
 }
 
 /// The declared error of `reserve_stock`.
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ReserveError {
-    #[horsies(code = "INVENTORY_BUSY")]
+    #[perennial(code = "INVENTORY_BUSY")]
     InventoryBusy { order_id: String },
 }
 
 /// The declared error of `ship_order`.
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum ShipError {
-    #[horsies(code = "CARRIER_REJECTED")]
+    #[perennial(code = "CARRIER_REJECTED")]
     CarrierRejected { order_id: String },
 }
 
 /// The declared errors of `process_order`.
-#[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PerennialError, Serialize, Deserialize)]
 pub enum OrderError {
-    #[horsies(code = "PAYMENT_EXPIRED")]
+    #[perennial(code = "PAYMENT_EXPIRED")]
     PaymentExpired { order_id: String },
-    #[horsies(code = "SHIPPING_FAILED")]
+    #[perennial(code = "SHIPPING_FAILED")]
     ShippingFailed { order_id: String },
     /// The stock stayed busy through every attempt of `reserve_stock`. The scenario never reaches it: the busy
     /// inventory clears at the second attempt.
-    #[horsies(code = "RESERVATION_FAILED")]
+    #[perennial(code = "RESERVATION_FAILED")]
     ReservationFailed { order_id: String },
 }
 
@@ -143,7 +143,7 @@ macro_rules! async_program {
 
             pub struct ReserveStock;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ReserveStock {
                 const NAME: &'static str = "dur01_reserve_stock";
                 type Input = ReserveIn;
@@ -201,7 +201,7 @@ macro_rules! async_program {
 
             pub struct ShipOrder;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for ShipOrder {
                 const NAME: &'static str = "dur01_ship_order";
                 type Input = ShipIn;
@@ -233,7 +233,7 @@ macro_rules! async_program {
 
             pub struct ProcessOrder;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ProcessOrder {
                 const NAME: &'static str = "dur01_process_order";
                 const VERSION: u16 = 1;
@@ -309,7 +309,7 @@ macro_rules! async_program {
 
             pub struct OpenStep;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for OpenStep {
                 const NAME: &'static str = "dur01_open_step";
                 type Input = OrderKey;
@@ -325,7 +325,7 @@ macro_rules! async_program {
                     input: OrderKey,
                 ) -> Result<Released, AttemptStop<NoError>> {
                     use crate::ledger::{self, StoppableGateAnswer};
-                    use horsies::{StopCause, StopRequestAnswer};
+                    use perennial::{StopCause, StopRequestAnswer};
 
                     start_only("open_step", &input.order_id, &attempt).await;
                     let gate = format!("open_step:{}", input.order_id);
@@ -368,7 +368,7 @@ macro_rules! async_program {
 
             pub struct ErrAfterStart;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for ErrAfterStart {
                 const NAME: &'static str = "dur01_err_after_start";
                 const VERSION: u16 = 1;
@@ -440,7 +440,7 @@ pub mod shared_thread {
 
     pub struct ReserveStock;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ReserveStock {
         const NAME: &'static str = "dur01_reserve_stock";
         type Input = ReserveIn;
@@ -498,7 +498,7 @@ pub mod shared_thread {
 
     pub struct ShipOrder;
 
-    #[horsies::task]
+    #[perennial::task]
     impl BlockingTask for ShipOrder {
         const NAME: &'static str = "dur01_ship_order";
         type Input = ShipIn;
@@ -530,7 +530,7 @@ pub mod shared_thread {
 
     pub struct ProcessOrder;
 
-    #[horsies::workflow]
+    #[perennial::workflow]
     impl BlockingDurableFunction for ProcessOrder {
         const NAME: &'static str = "dur01_process_order";
         const VERSION: u16 = 1;
@@ -637,7 +637,7 @@ pub fn err_after_start_call(
 }
 
 /// The task run of the step that the `Err` return leaves open.
-pub fn open_step_ref(id: horsies::TaskRunId) -> TaskRunRef<OrderKey, Released, NoError> {
+pub fn open_step_ref(id: perennial::TaskRunId) -> TaskRunRef<OrderKey, Released, NoError> {
     shared_async::OpenStep::ref_of(id)
 }
 
@@ -662,26 +662,26 @@ pub type RefundTaskRef = TaskRunRef<OrderKey, Refunded, NoError>;
 pub type ShipTaskRef = TaskRunRef<ShipIn, Shipment, ShipError>;
 
 /// The definition of `ship_order`, for the read of a step of an order.
-pub fn ship_definition() -> horsies::DefinitionRef<ShipTaskRef> {
+pub fn ship_definition() -> perennial::DefinitionRef<ShipTaskRef> {
     isolated::ShipOrder::definition()
 }
 
-pub fn order_ref(id: horsies::WorkflowRunId) -> OrderRunRef {
+pub fn order_ref(id: perennial::WorkflowRunId) -> OrderRunRef {
     isolated::ProcessOrder::ref_of(id)
 }
 
-pub fn reserve_task_ref(id: horsies::TaskRunId) -> ReserveTaskRef {
+pub fn reserve_task_ref(id: perennial::TaskRunId) -> ReserveTaskRef {
     isolated::ReserveStock::ref_of(id)
 }
 
-pub fn release_task_ref(id: horsies::TaskRunId) -> ReleaseTaskRef {
+pub fn release_task_ref(id: perennial::TaskRunId) -> ReleaseTaskRef {
     isolated::ReleaseStock::ref_of(id)
 }
 
-pub fn refund_task_ref(id: horsies::TaskRunId) -> RefundTaskRef {
+pub fn refund_task_ref(id: perennial::TaskRunId) -> RefundTaskRef {
     isolated::RefundPayment::ref_of(id)
 }
 
-pub fn ship_task_ref(id: horsies::TaskRunId) -> ShipTaskRef {
+pub fn ship_task_ref(id: perennial::TaskRunId) -> ShipTaskRef {
     isolated::ShipOrder::ref_of(id)
 }

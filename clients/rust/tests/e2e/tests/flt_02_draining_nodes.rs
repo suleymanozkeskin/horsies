@@ -3,28 +3,28 @@
 
 use std::collections::BTreeMap;
 
-use horsies::{
+use perennial::{
     Client, CommandOutcome, NoError, Reason, ReasonCode, RunEndKind, StepFacts, TaskRunId,
     WaitError, WorkflowRunOpenCode, WorkflowRunState,
 };
-use horsies_e2e::flt_helpers::{
+use perennial_e2e::flt_helpers::{
     RECOVERED_WORK_BOUND, check_fresh_read, check_lost_once, is_lost_with_worker, start_run,
     wait_body_starts,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
-use horsies_e2e::invariants::{self, StepAddress, Waited, body_key, effect_set, task_id};
-use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::programs::draining_nodes::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
+use perennial_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use perennial_e2e::invariants::{self, StepAddress, Waited, body_key, effect_set, task_id};
+use perennial_e2e::liveness::STEP_BOUND;
+use perennial_e2e::programs::draining_nodes::{
     self as program, DEFAULT_LABEL, Done, DrainRef, Label, RETRIED_LABEL,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
 fn is_cancelled_by_operator(
-    end: &Result<Done, WaitError<NoError, horsies::sets::GraphRunEndReason>>,
+    end: &Result<Done, WaitError<NoError, perennial::sets::GraphRunEndReason>>,
 ) -> bool {
     match end {
         Err(WaitError::NotCompleted(not_completed)) => {
@@ -109,7 +109,7 @@ async fn scenario(mode: Mode) {
         match app
             .cancel(
                 run,
-                horsies::RunningSteps::LetRunningStepsFinish,
+                perennial::RunningSteps::LetRunningStepsFinish,
                 "flt02: let the node finish",
             )
             .await
@@ -160,7 +160,7 @@ async fn scenario(mode: Mode) {
             // guarantee: G4
             // guarantee: R32p
             assert!(
-                is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
+                is_lost_with_worker::<Done, NoError, perennial::sets::NodeEndReason>(outcome),
                 "{}: {retried_read:?}",
                 retried.id()
             )
@@ -182,7 +182,7 @@ async fn scenario(mode: Mode) {
         Some(outcome) => {
             // guarantee: R31p
             assert!(
-                is_lost_with_worker::<Done, NoError, horsies::sets::NodeEndReason>(outcome),
+                is_lost_with_worker::<Done, NoError, perennial::sets::NodeEndReason>(outcome),
                 "{default_read:?}"
             )
         }

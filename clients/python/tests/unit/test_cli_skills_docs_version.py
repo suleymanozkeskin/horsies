@@ -1,4 +1,4 @@
-"""The commands `horsies --version`, `horsies skills install` and `horsies get-docs`, run through `cli.main`."""
+"""The commands `perennial --version`, `perennial skills install` and `perennial get-docs`, run through `cli.main`."""
 
 from __future__ import annotations
 
@@ -6,17 +6,17 @@ from pathlib import Path
 
 import pytest
 
-import horsies
-from horsies.core import cli, docs_fetcher
-from horsies.core.docs_fetcher import DocsFetchError, DocsRef, MainBranch, ReleaseTag
-from horsies.core.skills_installer import SKILL_FOLDER_NAME, read_packaged_skill
+import perennial
+from perennial.core import cli, docs_fetcher
+from perennial.core.docs_fetcher import DocsFetchError, DocsRef, MainBranch, ReleaseTag
+from perennial.core.skills_installer import SKILL_FOLDER_NAME, read_packaged_skill
 
 SKILL_FILE_NAMES = {'SKILL.md', 'tasks.md', 'workflows.md', 'configs.md', 'monitoring.md'}
 
 
 def test_version_prints_the_package_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(['--version']) == cli.EXIT_OK
-    assert capsys.readouterr().out.strip() == f'horsies {horsies.__version__}'
+    assert capsys.readouterr().out.strip() == f'perennial {perennial.__version__}'
 
 
 def test_skills_install_writes_the_five_files_then_reports_current(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -31,7 +31,7 @@ def test_skills_install_writes_the_five_files_then_reports_current(tmp_path: Pat
 def test_skills_install_copies_the_packaged_bytes(tmp_path: Path) -> None:
     assert cli.main(['skills', 'install', '--target', str(tmp_path)]) == cli.EXIT_OK
     packaged = read_packaged_skill()
-    assert isinstance(packaged, horsies.Ok)
+    assert isinstance(packaged, perennial.Ok)
     for name, content in packaged.value.items():
         assert (tmp_path / SKILL_FOLDER_NAME / name).read_bytes() == content
 

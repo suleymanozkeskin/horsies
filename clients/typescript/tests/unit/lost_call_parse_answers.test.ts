@@ -6,9 +6,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { defineDurableFunction, defineGraph, defineTask, Duration, h, parseLostCall } from "../../horsies/src/index.ts";
-import { getAddon } from "../../horsies/src/engine/bridge.ts";
-import type { NativeLostCallRunsOutcome } from "../../horsies/src/engine/bridge.ts";
+import { defineDurableFunction, defineGraph, defineTask, Duration, h, parseLostCall } from "../../perennial/src/index.ts";
+import { getAddon } from "../../perennial/src/engine/bridge.ts";
+import type { NativeLostCallRunsOutcome } from "../../perennial/src/engine/bridge.ts";
 
 const RUN_UUID = "0192f6b0-0000-7000-8000-0000000000a1";
 const VALUES = { input: h.int(), output: h.int() };
@@ -108,6 +108,6 @@ describe("the parse of any stored lost call", () => {
   }
 
   it("an operation that the client does not know is a defect that names it", () => {
-    assert.throws(() => answerFor("TASK_COPY", OF_TASK, parseLostCall), { name: "HorsiesDefect", message: /TASK_COPY/u });
+    assert.throws(() => answerFor("TASK_COPY", OF_TASK, parseLostCall), { name: "PerennialDefect", message: /TASK_COPY/u });
   });
 });

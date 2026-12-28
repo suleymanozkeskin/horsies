@@ -63,7 +63,7 @@ pub(crate) fn caller_site(call: CallName) -> CallSite {
 }
 
 /// The answer of a call queued in the outbox of a separate app database: the
-/// caller's transaction owes no notice in `horsies_notice_outbox` (the relay
+/// caller's transaction owes no notice in `perennial_notice_outbox` (the relay
 /// of that database wakes by its own notice or poll).
 pub(crate) fn queued<A>(answer: A) -> CallerCommit<A> {
     CallerCommit::new(answer, OwedAtCommit::Nothing)
@@ -72,8 +72,8 @@ pub(crate) fn queued<A>(answer: A) -> CallerCommit<A> {
 /// What a task send in the caller's transaction answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerSendAnswer {
-    /// The call ran on the horsies database: written inline, or held.
-    Horsies(CallerSendOutcome),
+    /// The call ran on the Perennial database: written inline, or held.
+    Engine(CallerSendOutcome),
     /// The call is queued in the outbox of the separate app database.
     Queued { call: DeferredCallRecord },
 }
@@ -81,14 +81,14 @@ pub enum CallerSendAnswer {
 /// What a task send batch in the caller's transaction answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerBatchAnswer {
-    /// The call ran on the horsies database: written inline, or held.
-    Horsies(CallerBatchOutcome),
+    /// The call ran on the Perennial database: written inline, or held.
+    Engine(CallerBatchOutcome),
     /// The call is queued in the outbox of the separate app database.
     Queued { call: DeferredCallRecord },
 }
 
 /// What a task send in the caller's transaction carries, by where it is
-/// written. A prepared send is written on the horsies database (inline, or
+/// written. A prepared send is written on the Perennial database (inline, or
 /// held). A send on a separate app database is the outbox row in the names
 /// form, built at the call: it has no prepared send.
 #[derive(Debug, Clone)]
@@ -106,7 +106,7 @@ pub struct SendTaskInCaller {
 }
 
 impl SendTaskInCaller {
-    /// The send `send` in the caller's transaction on the horsies database.
+    /// The send `send` in the caller's transaction on the Perennial database.
     /// `app_database` is the name that a record of the held call holds.
     pub(crate) fn new(send: SendTask, app_database: AppDatabaseName) -> Self {
         Self {
@@ -166,7 +166,7 @@ impl SendTaskInCaller {
             self.origin,
         )
         .await
-        .map(|commit| commit.map(CallerSendAnswer::Horsies))
+        .map(|commit| commit.map(CallerSendAnswer::Engine))
         .map_err(|error| error.failure(&site))
     }
 }
@@ -224,7 +224,7 @@ impl CallerOperation for SendTaskInCaller {
                         self.origin,
                     )
                     .await
-                    .map(|commit| commit.map(CallerSendAnswer::Horsies))
+                    .map(|commit| commit.map(CallerSendAnswer::Engine))
                     .map_err(|error| error.failure(&site))
                 }
                 SendSource::Outbox(row) => (**row)
@@ -254,7 +254,7 @@ pub struct SendTaskBatchInCaller {
 }
 
 impl SendTaskBatchInCaller {
-    /// The batch `batch` in the caller's transaction on the horsies database.
+    /// The batch `batch` in the caller's transaction on the Perennial database.
     pub(crate) fn new(batch: SendTaskBatch, app_database: AppDatabaseName) -> Self {
         Self {
             source: BatchSource::Prepared(Box::new(batch)),
@@ -314,7 +314,7 @@ impl SendTaskBatchInCaller {
             self.origin,
         )
         .await
-        .map(|commit| commit.map(CallerBatchAnswer::Horsies))
+        .map(|commit| commit.map(CallerBatchAnswer::Engine))
         .map_err(|error| error.failure(&site))
     }
 }
@@ -367,7 +367,7 @@ impl CallerOperation for SendTaskBatchInCaller {
                         self.origin,
                     )
                     .await
-                    .map(|commit| commit.map(CallerBatchAnswer::Horsies))
+                    .map(|commit| commit.map(CallerBatchAnswer::Engine))
                     .map_err(|error| error.failure(&site))
                 }
                 BatchSource::Outbox(row) => (**row)

@@ -2,8 +2,8 @@
 //! `Schedule` value in `Definitions`; its call carries the task input.
 //!
 //! ```text
-//! cargo run -p horsies-examples --example schedules -- worker
-//! cargo run -p horsies-examples --example schedules -- demo
+//! cargo run -p perennial-examples --example schedules -- worker
+//! cargo run -p perennial-examples --example schedules -- demo
 //! ```
 //!
 //! `demo` runs the static check in code and prints the schedules.
@@ -12,15 +12,15 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use horsies::{
+use perennial::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Schedule,
     SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec,
 };
-use horsies_examples::{database_url, isolated_worker, main_of, DemoFuture};
+use perennial_examples::{database_url, isolated_worker, main_of, DemoFuture};
 
 pub struct RecordHeartbeat;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RecordHeartbeat {
     const NAME: &'static str = "record_heartbeat";
     type Input = String;
@@ -38,7 +38,7 @@ impl Task for RecordHeartbeat {
 
 pub struct CompactLogs;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CompactLogs {
     const NAME: &'static str = "compact_logs";
     type Input = u32;
@@ -96,7 +96,7 @@ fn build_app() -> Result<Client, String> {
 fn demo(_app: &Client) -> DemoFuture<'_> {
     Box::pin(async move {
         let definitions = definitions();
-        let passed = horsies::check(&definitions).map_err(|error| error.to_string())?;
+        let passed = perennial::check(&definitions).map_err(|error| error.to_string())?;
         println!("{passed}");
         println!(
             "{} sends record_heartbeat with \"scheduler\"",

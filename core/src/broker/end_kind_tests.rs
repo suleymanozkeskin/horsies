@@ -142,8 +142,8 @@ async fn end_row(h: &GraphTestHarness, task_run_id: Uuid) -> (i16, i16, Option<S
     let row = client
         .query_one(
             "SELECT e.outcome, e.ended_by, ec.code \
-             FROM horsies.horsies_task_run_ends e \
-             LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
+             FROM perennial.perennial_task_run_ends e \
+             LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
              WHERE e.task_run_id = $1",
             &[&task_run_id],
         )
@@ -156,7 +156,7 @@ async fn has_end_row(h: &GraphTestHarness, task_run_id: Uuid) -> bool {
     let client = crate::test_support::connect(h.db.url()).await;
     let count: i64 = client
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            "SELECT count(*) FROM perennial.perennial_task_run_ends WHERE task_run_id = $1",
             &[&task_run_id],
         )
         .await
@@ -432,7 +432,7 @@ async fn statements_of(h: &GraphTestHarness, items: &[EndTaskRunItem]) -> Vec<St
     capture
         .events()
         .iter()
-        .filter(|event: &&CapturedEvent| event.target == "horsies.sql")
+        .filter(|event: &&CapturedEvent| event.target == "perennial.sql")
         .filter_map(|event| event.field("statement").map(str::to_owned))
         .collect()
 }
@@ -555,21 +555,20 @@ const BLOCK_POLLS: u32 = 200;
 const BLOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 async fn take_lock(holder: &tokio_postgres::Client, lock: &HeldLock) {
-    let taken =
-        match lock {
-            HeldLock::WorkflowRun(run) => holder
-                .execute(
-                    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
-                    &[&WORKFLOW_LOCK_CLASS, run],
-                )
-                .await,
-            HeldLock::LimitKey { limit_id, digest } => holder
-                .execute(
-                    "SELECT pg_advisory_xact_lock($1, horsies.horsies_run_limit_lock_key($2, $3))",
-                    &[&LIMIT_KEY_LOCK_CLASS, limit_id, digest],
-                )
-                .await,
-        };
+    let taken = match lock {
+        HeldLock::WorkflowRun(run) => holder
+            .execute(
+                "SELECT pg_advisory_xact_lock($1, perennial.perennial_workflow_run_lock_key($2))",
+                &[&WORKFLOW_LOCK_CLASS, run],
+            )
+            .await,
+        HeldLock::LimitKey { limit_id, digest } => holder
+            .execute(
+                "SELECT pg_advisory_xact_lock($1, perennial.perennial_run_limit_lock_key($2, $3))",
+                &[&LIMIT_KEY_LOCK_CLASS, limit_id, digest],
+            )
+            .await,
+    };
     taken.expect("the holder takes its advisory lock");
 }
 
@@ -622,7 +621,7 @@ async fn assert_end_waits_for_the_lock_before_the_entry(
     assert!(blocked, "the end batch waits for the advisory lock");
     let entry = observer
         .query_one(
-            "SELECT task_run_id FROM horsies.horsies_attempt_queue \
+            "SELECT task_run_id FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1 FOR UPDATE NOWAIT",
             &[&task],
         )
@@ -643,7 +642,7 @@ async fn an_end_batch_takes_the_workflow_run_lock_before_it_locks_a_queue_entry(
     let client = crate::test_support::connect(h.db.url()).await;
     let run: Uuid = client
         .query_one(
-            "SELECT workflow_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT workflow_run_id FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&step],
         )
         .await
@@ -667,7 +666,7 @@ async fn an_end_batch_takes_the_limit_key_lock_before_it_locks_a_queue_entry() {
     let client = crate::test_support::connect(h.db.url()).await;
     let row = client
         .query_one(
-            "SELECT run_limit_id, limit_key_digest FROM horsies.horsies_attempt_queue \
+            "SELECT run_limit_id, limit_key_digest FROM perennial.perennial_attempt_queue \
              WHERE task_run_id = $1",
             &[&limited],
         )

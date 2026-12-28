@@ -1,8 +1,8 @@
-// N2: one arm cannot catch an answer and a failure together. No horsies type is a base over KEY_CONFLICT (an answer:
+// N2: one arm cannot catch an answer and a failure together. No Perennial type is a base over KEY_CONFLICT (an answer:
 // the key names another run) and NOT_SENT (a failure).
 //
 // Expected errors (each line carries its `expect:` marker):
-// - TS2305 "Module 'horsies' has no exported member 'Refusal'": the v9 base over answers and failures is gone.
+// - TS2305 "Module 'perennial-engine' has no exported member 'Refusal'": the v9 base over answers and failures is gone.
 // - TS2339 "Property 'reason' does not exist on type 'KeyConflict<...>'": an arm that joins KEY_CONFLICT and
 //   NOT_SENT cannot read the reason of a failure.
 // - TS2322 "Type 'KeyConflict<...>' is not assignable to type 'Reason'": the shared reason type holds no outcome.
@@ -10,8 +10,8 @@
 //   '... | KeyConflict<...> | ...' is not assignable to parameter of type 'NotSent<...> | MaybeKeyedSent<...>'": the failure
 //   outcomes of a send hold no answer.
 
-import { Duration, Once, type MaybeKeyedSent, type NotSent, type Reason } from "horsies";
-import type { Refusal } from "horsies"; // expect: TS2305
+import { Duration, Once, type MaybeKeyedSent, type NotSent, type Reason } from "perennial-engine";
+import type { Refusal } from "perennial-engine"; // expect: TS2305
 
 import { app, replyFor, reserveStock, type Order, type Reply } from "./fixture";
 

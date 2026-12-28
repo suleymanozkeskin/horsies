@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 import psycopg
 import pytest
-import horsies
+import perennial
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -73,39 +73,39 @@ EXPECTED_BODY_STARTS: Final = {
 
 
 async def signal_payment(
-    app: horsies.AsyncHorsies, prog: Program, run: horsies.AnyDurableRunRef, order_id: str
-) -> horsies.SignalAwaitingReply[PaymentAck]:
+    app: perennial.AsyncPerennial, prog: Program, run: perennial.AnyDurableRunRef, order_id: str
+) -> perennial.SignalAwaitingReply[PaymentAck]:
     """Signal PaymentConfirmed once the order waits for it (so it is delivered, never buffered); give the reply handle."""
-    await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for its payment')
+    await wait_for_open_step(app, run, perennial.StepKind.WAIT_FOR_FIRST, what=f'order {order_id} waiting for its payment')
     sent = await app.signal(run, PaymentConfirmed(payment_id=f'pay-{order_id}'), match_key=order_id)
     # guarantee: D01p
-    assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
+    assert isinstance(sent, perennial.Signaled), f'signal to {order_id}: {sent}'
     return sent.sent
 
 
-async def read_ack(app: horsies.AsyncHorsies, handle: horsies.SignalAwaitingReply[PaymentAck], order_id: str) -> PaymentAck:
+async def read_ack(app: perennial.AsyncPerennial, handle: perennial.SignalAwaitingReply[PaymentAck], order_id: str) -> PaymentAck:
     replied = await app.wait_reply(handle, max_wait=STEP_BOUND)
     # guarantee: D21p
-    assert isinstance(replied, horsies.Replied), f'order {order_id}: reply read {replied}'
+    assert isinstance(replied, perennial.Replied), f'order {order_id}: reply read {replied}'
     # guarantee: D22p
     assert isinstance(replied.value, PaymentAck), replied
     return replied.value
 
 
-def lost_attempt_is_recovered(facts: inv.AttemptTuple, worker: horsies.WorkerId, subject: str) -> None:
+def lost_attempt_is_recovered(facts: inv.AttemptTuple, worker: perennial.WorkerId, subject: str) -> None:
     """crash_traceable: the one attempt ended ATTEMPT_LOST_WITH_WORKER, ended by recovery, on the killed worker."""
     # guarantee: D05p
     assert len(facts) == 1, f'{subject}: {len(facts)} attempts, expected one: {facts}'
     attempt = facts[0]
     # guarantee: R14p
-    assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: {attempt}'
+    assert isinstance(attempt, perennial.AttemptEnded), f'{subject}: {attempt}'
     end = attempt.end
     # guarantee: D24p
-    assert isinstance(end, horsies.AttemptEndedByHorsies), f'{subject}: {end}'
+    assert isinstance(end, perennial.AttemptEndedByEngine), f'{subject}: {end}'
     # guarantee: D25p
-    assert end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {end}'
+    assert end.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {end}'
     # guarantee: D36p
-    assert end.ended_by is horsies.EndedBy.RECOVERY, f'{subject}: {end}'
+    assert end.ended_by is perennial.EndedBy.RECOVERY, f'{subject}: {end}'
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
@@ -124,7 +124,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         for order_id, order in ORDERS.items():
             started = await when_range_open(lambda order=order: app.start(prog.process_order, order))
             # guarantee: RR4
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             runs[order_id] = started.run
 
         # D is paid first: its cool-off ends while A and B are paid, so the kill finds D's ship body at its gate
@@ -140,13 +140,13 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
 
         async def cooling_off() -> bool | None:
             for order_id in ('A', 'B'):
-                if not await suspended_in_step_of_kind(app, runs[order_id], horsies.StepKind.SLEEP):
+                if not await suspended_in_step_of_kind(app, runs[order_id], perennial.StepKind.SLEEP):
                     return None
             return True
 
         await wait_until(cooling_off, bound=STEP_BOUND, what='A and B asleep in their cool-off')
-        a_wake_ups = inv.events_of(await inv.history(app, runs['A']), horsies.WakeUpEndedEvent)
-        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.RE_ARMED, a_wake_ups
+        a_wake_ups = inv.events_of(await inv.history(app, runs['A']), perennial.WakeUpEndedEvent)
+        assert a_wake_ups and a_wake_ups[-1].ended_how is perennial.WakeUpEndCode.RE_ARMED, a_wake_ups
         assert a_wake_ups[-1].ended_at <= datetime.now(timezone.utc), a_wake_ups[-1]
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         kill_time = datetime.now(timezone.utc)
@@ -166,18 +166,18 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         ends = {order_id: await wait_for_end(app, run, bound=RECOVERY_BOUND) for order_id, run in runs.items()}
 
         # The outcomes, from the scenario's specification.
-        assert ends['A'] == horsies.Completed(Shipment(order_id='A')), ends['A']
+        assert ends['A'] == perennial.Completed(Shipment(order_id='A')), ends['A']
         assert ends['B'] == ShippingFailed(order_id='B'), ends['B']
         assert ends['C'] == PaymentExpired(order_id='C'), ends['C']
         lost = ends['D']
-        assert isinstance(lost, horsies.NotCompleted) and isinstance(lost.reason, horsies.FailedOutcomeReturned), lost
-        assert lost.reason.code is horsies.BuiltInCode.FAILED_OUTCOME_RETURNED, lost
+        assert isinstance(lost, perennial.NotCompleted) and isinstance(lost.reason, perennial.FailedOutcomeReturned), lost
+        assert lost.reason.code is perennial.BuiltInCode.FAILED_OUTCOME_RETURNED, lost
         assert lost.reason.detail is not None and 'ATTEMPT_LOST_WITH_WORKER' in lost.reason.detail, lost.reason.detail
 
         # outcome_everywhere: wait, state, history end event, the step of each run, and a fresh app.
         expected_kinds = {
-            'A': horsies.RunEndKind.COMPLETED, 'B': horsies.RunEndKind.FAILED, 'C': horsies.RunEndKind.FAILED,
-            'D': horsies.RunEndKind.FAILED,
+            'A': perennial.RunEndKind.COMPLETED, 'B': perennial.RunEndKind.FAILED, 'C': perennial.RunEndKind.FAILED,
+            'D': perennial.RunEndKind.FAILED,
         }
         for order_id, run in runs.items():
             await inv.check_workflow_end(app, run, expected_kinds[order_id], ends[order_id])
@@ -187,7 +187,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         task_runs: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         task_steps: dict[str, list[int]] = {}
         for order_id, run in runs.items():
-            task_steps[order_id] = await step_numbers_of_kind(app, run, horsies.StepKind.TASK)
+            task_steps[order_id] = await step_numbers_of_kind(app, run, perennial.StepKind.TASK)
         assert [len(task_steps[o]) for o in ORDERS] == [2, 4, 2, 4], task_steps  # A: reserve, ship; B: + release, refund
         # A: reserve, ship. B: reserve, ship, release, refund. C: reserve, release. D: reserve, ship, release, refund.
         layout = {
@@ -220,10 +220,10 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         # crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
         lost_attempt_is_recovered(await inv.attempts(app, task_runs[('ship', 'D')]), killed_worker, 'ship D')
         step = await app.step(runs['D'], task_steps['D'][1], prog.ship_order)
-        assert isinstance(step, horsies.Found), step
+        assert isinstance(step, perennial.Found), step
         cause = step.value.outcome
-        assert isinstance(cause, horsies.NotCompleted) and isinstance(cause.reason, horsies.BuiltInFailure), cause
-        assert cause.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
+        assert isinstance(cause, perennial.NotCompleted) and isinstance(cause.reason, perennial.BuiltInFailure), cause
+        assert cause.reason.code is perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
         lost_wake_ups = {order_id: await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False) for order_id, run in runs.items()}
         assert lost_wake_ups['A'] == 0, (
             f"A's wake-up ended RE_ARMED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
@@ -233,40 +233,40 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         reserve_a = await inv.attempts(app, task_runs[('reserve', 'A')])
         assert len(reserve_a) == 2, reserve_a
         first_attempt, second_attempt = reserve_a
-        assert isinstance(first_attempt, horsies.AttemptEnded) and isinstance(first_attempt.end, horsies.AttemptFailed), first_attempt
+        assert isinstance(first_attempt, perennial.AttemptEnded) and isinstance(first_attempt.end, perennial.AttemptFailed), first_attempt
         assert first_attempt.end.error.code == 'INVENTORY_BUSY', first_attempt
-        assert isinstance(second_attempt, horsies.AttemptEnded) and isinstance(second_attempt.end, horsies.AttemptCompleted), second_attempt
+        assert isinstance(second_attempt, perennial.AttemptEnded) and isinstance(second_attempt.end, perennial.AttemptCompleted), second_attempt
 
         # A: the cool-off is one SLEEP step that ran at least COOL_OFF, and it ended after the recovery of the worker.
-        records = await step_record_times(app, runs['A'], horsies.StepKind.SLEEP)
-        started_at = [at for at, state in records if state is horsies.StepStateCode.STARTED]
-        succeeded_at = [at for at, state in records if state is horsies.StepStateCode.SUCCEEDED]
+        records = await step_record_times(app, runs['A'], perennial.StepKind.SLEEP)
+        started_at = [at for at, state in records if state is perennial.StepStateCode.STARTED]
+        succeeded_at = [at for at, state in records if state is perennial.StepStateCode.SUCCEEDED]
         assert len(started_at) == 1 and len(succeeded_at) == 1, records
         assert succeeded_at[0] - started_at[0] >= COOL_OFF, f'A slept {succeeded_at[0] - started_at[0]}, the cool-off is {COOL_OFF}'
         assert succeeded_at[0] >= kill_time, (succeeded_at[0], kill_time)
         assert succeeded_at[0] >= replacement_started_at, (succeeded_at[0], replacement_started_at)
-        assert not await open_step_of_kind(app, runs['A'], horsies.StepKind.SLEEP)
+        assert not await open_step_of_kind(app, runs['A'], perennial.StepKind.SLEEP)
 
         # signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
         for order_id in ('A', 'B', 'D'):
-            await inv.check_signals_once(app, runs[order_id], [(horsies.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
+            await inv.check_signals_once(app, runs[order_id], [(perennial.SignalDelivery.DELIVERED, inv.SignalResolution.CONSUMED)])
             ack = await read_ack(app, handles[order_id], order_id)
             events = await inv.history(app, runs[order_id])
-            accepted_at = next(at for at, e in events if isinstance(e, horsies.SignalAcceptedEvent))
-            ended_at = next(at for at, e in events if isinstance(e, horsies.WorkflowRunEndedEvent))
+            accepted_at = next(at for at, e in events if isinstance(e, perennial.SignalAcceptedEvent))
+            ended_at = next(at for at, e in events if isinstance(e, perennial.WorkflowRunEndedEvent))
             assert accepted_at <= ack.recorded_at <= ended_at, (order_id, accepted_at, ack, ended_at)
-            assert len(inv.events_of(events, horsies.SignalConsumedEvent)) == 1, events
-            assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == [], events
+            assert len(inv.events_of(events, perennial.SignalConsumedEvent)) == 1, events
+            assert inv.events_of(events, perennial.SignalNotConsumedAtEndEvent) == [], events
         await inv.check_signals_once(app, runs['C'], [])
 
         # lineage and no_stuck_run.
         for run in runs.values():
-            await inv.check_origin(app, run, horsies.SentByCaller())
+            await inv.check_origin(app, run, perennial.SentByCaller())
         for (body, order_id), task_run in task_runs.items():
             state = await app.state(task_run)
-            assert isinstance(state, horsies.Found), state
+            assert isinstance(state, perennial.Found), state
             number = task_steps[order_id][[b for b, _ in layout[order_id]].index(body)]
-            assert state.value.origin == horsies.SentByRun(run_id=runs[order_id].id, step=number), (body, order_id, state.value.origin)
+            assert state.value.origin == perennial.SentByRun(run_id=runs[order_id].id, step=number), (body, order_id, state.value.origin)
         await inv.check_no_stuck_run(app)
 
 
@@ -277,15 +277,15 @@ with three test files at a time: the test has the lock 2.8 s before it."""
 
 
 async def _end_of_wait_and_consumed_signal(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind
+    app: perennial.AsyncPerennial, run: perennial.AnyWorkflowRunRef, kind: perennial.StepKind
 ) -> tuple[int, int]:
     """The positions in the history of the end of the first wait of `kind` and of the one consumed signal."""
     events = [event for _, event in await inv.history(app, run)]
     ended = [
         i for i, e in enumerate(events)
-        if isinstance(e, horsies.StepRecordedEvent) and e.kind is kind and e.state is horsies.StepStateCode.SUCCEEDED
+        if isinstance(e, perennial.StepRecordedEvent) and e.kind is kind and e.state is perennial.StepStateCode.SUCCEEDED
     ]
-    consumed = [i for i, e in enumerate(events) if isinstance(e, horsies.SignalConsumedEvent)]
+    consumed = [i for i, e in enumerate(events) if isinstance(e, perennial.SignalConsumedEvent)]
     assert ended and len(consumed) == 1, (ended, consumed)
     return ended[0], consumed[0]
 
@@ -299,16 +299,16 @@ async def test_dur_01_a_member_end_wins_over_a_signal_in_the_same_window(scenari
     prog = win.program()
     url = scenario.url
     windows = {
-        'child': (prog.child_vs_signal, horsies.StepKind.WAIT_FOR_FIRST),
-        'step': (prog.step_vs_signal, horsies.StepKind.WAIT_FOR_FIRST),
-        'all': (prog.all_vs_signal, horsies.StepKind.WAIT_FOR_ALL),
+        'child': (prog.child_vs_signal, perennial.StepKind.WAIT_FOR_FIRST),
+        'step': (prog.step_vs_signal, perennial.StepKind.WAIT_FOR_FIRST),
+        'all': (prog.all_vs_signal, perennial.StepKind.WAIT_FOR_ALL),
     }
     worker = scenario.workers.start(WINDOW_APP, name='w1')
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         for label, (waiting, kind) in windows.items():
             started = await when_range_open(lambda w=waiting, i=Label(label=label): app.start(w, i))
-            assert isinstance(started, horsies.Started), started
+            assert isinstance(started, perennial.Started), started
             run = started.run
             # The begin of the member needs the lock too: it has passed when the body stands at its gate.
             await wait_body_started(url, win.GATE_PREFIX, {label}, what=f'{label}: the member standing at its gate')
@@ -320,23 +320,23 @@ async def test_dur_01_a_member_end_wins_over_a_signal_in_the_same_window(scenari
             sent = await signalling
             # guarantee: R14p
             # guarantee: D24p
-            assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is horsies.SignalDelivery.BUFFERED, f'{label}: {sent}'
+            assert isinstance(sent, perennial.Signaled) and sent.sent.delivery is perennial.SignalDelivery.BUFFERED, f'{label}: {sent}'
             end = await wait_for_end(app, run, bound=STEP_BOUND)
             # guarantee: R14p
             # guarantee: D24p
-            assert end == horsies.Completed(win.ended_by_member(label)), f'{label}: {end}'
+            assert end == perennial.Completed(win.ended_by_member(label)), f'{label}: {end}'
             ended, consumed = await _end_of_wait_and_consumed_signal(app, run, kind)
             # guarantee: D24p
             assert ended < consumed, f'{label}: the signal was consumed at {consumed}, the wait ended at {ended}'
-            await inv.check_signals_once(app, run, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)])
+            await inv.check_signals_once(app, run, [(perennial.SignalDelivery.BUFFERED, inv.SignalResolution.CONSUMED)])
         await inv.check_no_stuck_run(app)
 
 
-def _due_of_wait(url: str, run: horsies.AnyWorkflowRunRef) -> datetime:
+def _due_of_wait(url: str, run: perennial.AnyWorkflowRunRef) -> datetime:
     """The time of the wait for first of `run` (step kind 13)."""
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s::uuid AND kind = 13',
+            'SELECT due_at FROM perennial.perennial_workflow_run_steps WHERE workflow_run_id = %s::uuid AND kind = 13',
             (uuid_of(run),),
         ).fetchone()
     assert row is not None, f'{run.id} has no wait'
@@ -356,9 +356,9 @@ async def test_dur_01_a_timer_wins_a_tie_with_a_signal(scenario: Scenario) -> No
         await live_worker_id(app, worker.pid)
         timer = win.TimerIn(label='tie', timeout_ms=int(TIE_TIMEOUT.total_seconds() * 1000))
         started = await when_range_open(lambda: app.start(prog.timer_vs_signal, timer))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
-        await wait_for_step_at_rest(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='the open wait with a time')
+        await wait_for_step_at_rest(app, run, perennial.StepKind.WAIT_FOR_FIRST, what='the open wait with a time')
         due = _due_of_wait(url, run)
         async with run_lock_held(url, run) as lock:
             locked_at = await database_time(app)
@@ -369,16 +369,16 @@ async def test_dur_01_a_timer_wins_a_tie_with_a_signal(scenario: Scenario) -> No
             second = await lock.queue(app.signal(run, win.Nudge(value='second')), what='the second signal behind it')
         buffered, refused = await first, await second
         # guarantee: D24p
-        assert isinstance(buffered, horsies.Signaled) and buffered.sent.delivery is horsies.SignalDelivery.BUFFERED, buffered
+        assert isinstance(buffered, perennial.Signaled) and buffered.sent.delivery is perennial.SignalDelivery.BUFFERED, buffered
         # guarantee: D24p
-        assert isinstance(refused, horsies.NotSignaled) and isinstance(
-            refused.reason, horsies.SignalBufferFull
+        assert isinstance(refused, perennial.NotSignaled) and isinstance(
+            refused.reason, perennial.SignalBufferFull
         ), f'the full buffer took a second signal: {refused}'
         end = await wait_for_end(app, run, bound=STEP_BOUND)
         # guarantee: D24p
-        assert end == horsies.Completed(win.TIMED_OUT), end
+        assert end == perennial.Completed(win.TIMED_OUT), end
         await inv.check_signals_once(
-            app, run, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)]
+            app, run, [(perennial.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)]
         )
         await inv.check_no_stuck_run(app)
 
@@ -396,20 +396,20 @@ async def test_dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began
         await wait_body_starts(scenario.url, 'hold', 'h', 1)
         run = await start_run(app, prog.run_quick, qc.ClaimIn(key='q'))
         step = await task_step_run(app, run, 1, prog.quick)
-        claimed_status = await task_status_within(app, step, horsies.TaskRunStateCode.CLAIMED, bound=STEP_BOUND)
-        assert claimed_status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.CLAIMED), claimed_status
+        claimed_status = await task_status_within(app, step, perennial.TaskRunStateCode.CLAIMED, bound=STEP_BOUND)
+        assert claimed_status == perennial.TaskRunOpen(code=perennial.TaskRunStateCode.CLAIMED), claimed_status
         (claimed,) = await inv.attempts(app, step)
-        assert isinstance(claimed, horsies.AttemptOpen) and claimed.began_at is None, claimed
+        assert isinstance(claimed, perennial.AttemptOpen) and claimed.began_at is None, claimed
 
         # The peer recovers the work of the killed worker and takes none of it, so the step keeps the state that the
         # recovery gives it.
         peer = scenario.workers.start(f'{CLAIM_APPS}:app_peer', name='peer')
         await live_worker_id(app, peer.pid)
         holder.kill_tree()
-        status = await task_status_within(app, step, horsies.TaskRunStateCode.WAITING, bound=STEP_BOUND)
+        status = await task_status_within(app, step, perennial.TaskRunStateCode.WAITING, bound=STEP_BOUND)
         # guarantee: D05p
-        assert status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), status
-        assert await worker_state(app, holder_id) is horsies.WorkerStateCode.DECLARED_DEAD
+        assert status == perennial.TaskRunOpen(code=perennial.TaskRunStateCode.WAITING), status
+        assert await worker_state(app, holder_id) is perennial.WorkerStateCode.DECLARED_DEAD
         # guarantee: D05p
         assert await inv.attempts(app, step) == (), 'the claim of the killed worker is read as an attempt of the step'
 
@@ -417,12 +417,12 @@ async def test_dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began
         last_id = await live_worker_id(app, last.pid)
         ledger.open_gate(scenario.url, qc.hold_gate('h'))
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
-        assert end == horsies.Completed(qc.Claimed(key='q')), end
-        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        assert end == perennial.Completed(qc.Claimed(key='q')), end
+        await inv.check_workflow_end(app, run, perennial.RunEndKind.COMPLETED, end)
         (attempt,) = await inv.attempts(app, step)
         # guarantee: D05p
-        assert isinstance(attempt, horsies.AttemptEnded) and attempt.number == 1, attempt
-        assert isinstance(attempt.end, horsies.AttemptCompleted) and attempt.worker == last_id, attempt
+        assert isinstance(attempt, perennial.AttemptEnded) and attempt.number == 1, attempt
+        assert isinstance(attempt.end, perennial.AttemptCompleted) and attempt.worker == last_id, attempt
         assert [(s.key, s.attempt) for s in ledger.body_starts(scenario.url, 'quick')] == [('q', 1)]
 
 
@@ -436,7 +436,7 @@ async def test_dur_01_an_err_return_stops_the_open_steps_before_the_run_fails(sc
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.err_after_start, OrderRef(order_id='E1')))
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         run = started.run
 
         async def step_standing() -> bool | None:
@@ -448,7 +448,7 @@ async def test_dur_01_an_err_return_stops_the_open_steps_before_the_run_fails(sc
 
         await wait_until(step_standing, bound=STEP_BOUND, what='open_step standing at its gate')
         signaled = await app.signal(run, PaymentConfirmed(payment_id='pay-E1'), match_key='E1')
-        assert isinstance(signaled, horsies.Signaled), signaled
+        assert isinstance(signaled, perennial.Signaled), signaled
         end = await wait_for_end(app, run, bound=STEP_BOUND)
         # guarantee: D36p
         assert end == ShippingFailed(order_id='E1'), end
@@ -458,17 +458,17 @@ async def test_dur_01_an_err_return_stops_the_open_steps_before_the_run_fails(sc
         step_end = await wait_for_end(app, step_ref, bound=STEP_BOUND)
         # guarantee: D36p
         assert (
-            isinstance(step_end, horsies.NotCompleted)
-            and isinstance(step_end.reason, horsies.Cancelled)
-            and step_end.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING
+            isinstance(step_end, perennial.NotCompleted)
+            and isinstance(step_end.reason, perennial.Cancelled)
+            and step_end.reason.code is perennial.CancelCause.CANCELLED_BY_WORKFLOW_ENDING
         ), step_end
         effects = [(e.effect, e.key) for e in ledger.effects(scenario.url)]
         assert ('open_step', 'E1') not in effects, effects
-        assert ('open_step_stop', f'E1:{horsies.StopCause.WORKFLOW_RUN_ENDING.value}') in effects, effects
+        assert ('open_step_stop', f'E1:{perennial.StopCause.WORKFLOW_RUN_ENDING.value}') in effects, effects
         run_events = await inv.history(app, run)
-        run_ended_at = next(at for at, e in run_events if isinstance(e, horsies.WorkflowRunEndedEvent))
+        run_ended_at = next(at for at, e in run_events if isinstance(e, perennial.WorkflowRunEndedEvent))
         step_attempts = await inv.attempts(app, step_ref)
-        assert len(step_attempts) == 1 and isinstance(step_attempts[0], horsies.AttemptEnded), step_attempts
+        assert len(step_attempts) == 1 and isinstance(step_attempts[0], perennial.AttemptEnded), step_attempts
         # guarantee: D36p
         assert step_attempts[0].end.ended_at <= run_ended_at, (step_attempts[0].end.ended_at, run_ended_at)
         await inv.check_no_stuck_run(app)

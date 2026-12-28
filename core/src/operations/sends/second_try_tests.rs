@@ -424,15 +424,16 @@ fn started(item: &StartWorkflowItemOutcome, run: Uuid) -> bool {
 
 /// The workflow run `run` ends.
 async fn end_workflow_run(h: &GraphTestHarness, run: Uuid) {
-    let status: String =
-        h.db.client()
-            .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
-                &[&run, &h.workflow_class_id],
-            )
-            .await
-            .expect("end the workflow run")
-            .get(0);
+    let status: String = h
+        .db
+        .client()
+        .query_one(
+            "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
+            &[&run, &h.workflow_class_id],
+        )
+        .await
+        .expect("end the workflow run")
+        .get(0);
     assert_eq!(status, "ENDED");
 }
 

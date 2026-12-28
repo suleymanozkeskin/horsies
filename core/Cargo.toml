@@ -1,17 +1,17 @@
 [package]
-name = "horsies-core"
+name = "perennial-core"
 version.workspace = true
 edition = "2021"
-description = "Shared core of the horsies task queue and workflow engine, used by the horsies clients"
+description = "Shared core of the Perennial task queue and workflow engine, used by the Perennial clients"
 license = "MIT"
-repository = "https://github.com/suleymanozkeskin/horsies"
+repository = "https://github.com/suleymanozkeskin/perennial"
 readme = "README.md"
 keywords = ["task-queue", "workflow", "distributed", "postgresql", "async"]
 categories = ["asynchronous", "database"]
 autotests = false
 
 [lib]
-name = "horsies_core"
+name = "perennial_core"
 
 # The integration tests: one program (`tests/core_integration.rs`).
 [[test]]
@@ -34,10 +34,10 @@ arbitrary-precision = ["serde_json/arbitrary_precision"]
 pgbouncer-fixture-tests = []
 # Test code only; it adds nothing to the library. The tests of
 # tests/db_statement_layer.rs that need a server with a synchronous standby
-# that is not connected (HORSIES_TEST_DATABASE_URL_SYNC_STANDBY) run with it
+# that is not connected (PERENNIAL_TEST_DATABASE_URL_SYNC_STANDBY) run with it
 # on and are ignored with it off.
 sync-standby-fixture-tests = []
-# The HTTP server of a metrics endpoint: `horsies metrics` serves the fleet
+# The HTTP server of a metrics endpoint: `perennial metrics` serves the fleet
 # collector's `GET /metrics` with it (`telemetry::endpoint`,
 # the fleet collector of a later step). The server runs each connection
 # on hyper's HTTP/1 builder, which sets the header read timeout and the read
@@ -62,7 +62,7 @@ web = [
 [dependencies]
 # The `CodeCatalog` derive of the code enums and the `ManifestSchema` derive
 # of the manifest types.
-horsies-core-derive = { version = "0.9.0", path = "derive" }
+perennial-core-derive = { version = "0.9.0", path = "derive" }
 async-stream = { version = "0.3", optional = true }
 async-trait = { version = "0.1", optional = true }
 axum = { version = "0.8", optional = true }
@@ -136,7 +136,7 @@ libc = "0.2"
 workspace = true
 
 [dev-dependencies]
-horsies-check-rules = { path = "check-rules" }
+perennial-check-rules = { path = "check-rules" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util", "net", "io-util"] }
 serial_test = "3"
 futures = "0.3"

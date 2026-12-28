@@ -12,7 +12,7 @@ import {
   ok,
   Retention,
   WorkflowRunId,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 export const RESUME_SIGNAL = defineSignal({ name: "live_resume", payload: h.object({ note: h.string() }), bufferLimit: 4 });
 

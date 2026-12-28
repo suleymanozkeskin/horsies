@@ -8,10 +8,10 @@ from typing import Final
 
 import pytest
 
-import horsies
-from horsies._catalog import wire_context as wc
-from horsies._catalog.defaults import STORED_VALUE_MAXIMUM
-from horsies.core.durable import _carried_input, encoded_step_input
+import perennial
+from perennial._catalog import wire_context as wc
+from perennial._catalog.defaults import STORED_VALUE_MAXIMUM
+from perennial.core.durable import _carried_input, encoded_step_input
 
 _ONE_MIB: Final = 1024 * 1024
 _TOO_LARGE: Final = ['x' * _ONE_MIB] * (STORED_VALUE_MAXIMUM // _ONE_MIB)
@@ -33,7 +33,7 @@ def test_an_input_that_encodes_is_carried_as_its_json() -> None:
 
 
 def test_an_input_of_another_type_is_a_defect() -> None:
-    with pytest.raises(horsies.HorsiesDefect, match='the step input cannot be encoded'):
+    with pytest.raises(perennial.PerennialDefect, match='the step input cannot be encoded'):
         encoded_step_input([1], 'ctx.run_step', 'the step input', declared=list[str])
-    with pytest.raises(horsies.HorsiesDefect, match='the carried input cannot be encoded'):
+    with pytest.raises(perennial.PerennialDefect, match='the carried input cannot be encoded'):
         _carried_input([1], list[str])

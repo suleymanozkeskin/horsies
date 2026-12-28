@@ -63,10 +63,10 @@ pub fn retries_of_attempts(max_attempts: i64) -> Result<u32, RetryPolicyError> {
     }
 }
 
-/// Minimum `max_attempts` stored on `horsies_task_runs.max_attempts` (`Retry.none()` = 1).
+/// Minimum `max_attempts` stored on `perennial_task_runs.max_attempts` (`Retry.none()` = 1).
 pub const MIN_MAX_ATTEMPTS: i16 = 1;
 
-/// Maximum `max_attempts` stored on `horsies_task_runs.max_attempts` (`smallint` storage ceiling = 32,767).
+/// Maximum `max_attempts` stored on `perennial_task_runs.max_attempts` (`smallint` storage ceiling = 32,767).
 pub const MAX_MAX_ATTEMPTS: i16 = 32_767;
 
 /// Default jitter percentage for fixed-delay retry policies (`0` = deterministic delays).
@@ -414,7 +414,7 @@ impl TaskOptions {
     }
 
     /// The stored `task_options` text of this task, in Python's layout
-    /// (`clients/python/horsies/core/codec/task_options.py`, `serialize_task_options`), the
+    /// (`clients/python/perennial/core/codec/task_options.py`, `serialize_task_options`), the
     /// one layout the core reads at enqueue and at dispatch:
     ///
     /// ```json
@@ -448,7 +448,7 @@ impl TaskOptions {
 
     /// The stored `task_options` text of a send of this task with the
     /// deadline `good_until` (Python `serialize_task_options` of the send's
-    /// options, `clients/python/horsies/core/task_decorator.py`): the text of
+    /// options, `clients/python/perennial/core/task_decorator.py`): the text of
     /// [`Self::stored_options_text`] with `good_until` as Python's
     /// `isoformat()` writes an aware UTC time (`+00:00`, 6 fraction digits
     /// when the microsecond is not 0). The send also stores the deadline in
@@ -1015,7 +1015,7 @@ mod tests {
     #[test]
     fn stored_options_text_emits_timeout_micros_alone() {
         // timeout_micros must reach the wire even with no retry options set — the
-        // bug horsies PR #102 fixed (serializer dropped non-retry fields).
+        // bug Perennial PR #102 fixed (serializer dropped non-retry fields).
         let opts = TaskOptions {
             task_name: "my_task".to_owned(),
             queue: None,

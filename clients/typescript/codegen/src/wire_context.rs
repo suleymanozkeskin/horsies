@@ -3,11 +3,11 @@
 //! (`SEGMENT_STEPS_LEFT_SCHEMA`, `NEW_SEGMENT_SCHEMA`), and unanswered replies
 //! (`UnansweredReply`).
 
-use horsies_core::operations::wire::context::{
+use perennial_core::operations::wire::context::{
     ContextCallSchema, UnansweredReply, CALL_TAG, CONTEXT_CALL_SCHEMAS, NEW_SEGMENT_SCHEMA,
     SEGMENT_STEPS_LEFT_SCHEMA,
 };
-use horsies_core::operations::wire::shape::{WireShape, WireType};
+use perennial_core::operations::wire::shape::{WireShape, WireType};
 
 use crate::output::{catalog_file, GeneratedFile};
 use crate::ts_text::{

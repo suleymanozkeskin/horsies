@@ -9,22 +9,22 @@ tags: [rust, quickstart, workflow patterns, GraphBuilder, WorkflowContext, wait_
 
 A graph fixes its nodes when the run starts; it is the form for fan-out, pipelines and joins. A durable function is
 the form for control flow that depends on a result, a signal or a time. Both compile-check the body with
-`#[horsies::workflow]`.
+`#[perennial::workflow]`.
 
 ## Fan-Out and Join with a Graph
 
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError,
+use perennial::{
+    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, PerennialError,
     NoError, NodeOutcome, NodeOutcomeValue, StepError, Task, TaskSpec, outcomes_of,
 };
 use serde::{Deserialize, Serialize};
 
 pub struct CheckStock;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CheckStock {
     const NAME: &'static str = "check_stock";
     type Input = String;
@@ -45,15 +45,15 @@ pub struct SizesInput {
     pub sizes: Vec<NodeOutcomeValue<i64, NoError>>,
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum SumError {
-    #[horsies(code = "SIZE_NOT_KNOWN")]
+    #[perennial(code = "SIZE_NOT_KNOWN")]
     SizeNotKnown,
 }
 
 pub struct SumSizes;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SumSizes {
     const NAME: &'static str = "sum_sizes";
     type Input = SizesInput;
@@ -81,7 +81,7 @@ impl Task for SumSizes {
 
 pub struct TotalSizes;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl Graph for TotalSizes {
     const NAME: &'static str = "total_sizes";
     const VERSION: u16 = 1;
@@ -122,8 +122,8 @@ impl Graph for TotalSizes {
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+use perennial::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError, RunDeadline,
     RunStop, Signal, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
@@ -132,13 +132,13 @@ pub const PAID: Signal<String, ()> = Signal::new("paid", 5);
 
 pub struct CollectionFlow;
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum CollectionError {
-    #[horsies(code = "NOT_PAID")]
+    #[perennial(code = "NOT_PAID")]
     NotPaid { order_id: String },
 }
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for CollectionFlow {
     const NAME: &'static str = "collection_flow";
     const VERSION: u16 = 1;
@@ -165,9 +165,9 @@ impl DurableFunction for CollectionFlow {
 ```
 
 - `ctx.wait(member, until)` waits for one member or for the time bound. Its answer is `BoundedWaitAnswer::Member(x)` or `TimeReached`.
-- `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` waits for the first of 2 to 8 named members or for the time bound, and runs the arm of the member that came. See [Wait for the First of Several Members](/horsies/rust/concepts/workflows/workflow-api/#wait-for-the-first-of-several-members). `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { index, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
+- `wait_first!(ctx, until = bound, { name = member => .., timeout => .. })` waits for the first of 2 to 8 named members or for the time bound, and runs the arm of the member that came. See [Wait for the First of Several Members](/perennial/rust/concepts/workflows/workflow-api/#wait-for-the-first-of-several-members). `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { index, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
 - `ctx.start_step(call).await` starts a step with no wait. `ctx.wait_all((first, second)).await` waits for every member, 1 to 8; `ctx.wait_all_until((..), until).await` adds a time bound. `ctx.wait_all_list(vec).await` takes 1 to 10,000 `Pending` of one type.
-- `ctx.sleep(until).await` suspends with no worker seat. `until` is a `Duration` or an instant. `ctx.now().await`, `ctx.new_id().await` and `ctx.record(closure).await` are recorded so a replay gives the same value. The closure of `record` does no I/O and calls no horsies.
+- `ctx.sleep(until).await` suspends with no worker seat. `until` is a `Duration` or an instant. `ctx.now().await`, `ctx.new_id().await` and `ctx.record(closure).await` are recorded so a replay gives the same value. The closure of `record` does no I/O and calls no Perennial.
 - Every `ctx` call that makes a run or sends a signal is recorded and gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
 ## Parallel Steps
@@ -176,15 +176,15 @@ impl DurableFunction for CollectionFlow {
 ```rust
 use std::time::Duration;
 
-use horsies::{
-    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, HorsiesError, RunDeadline,
+use perennial::{
+    BoundedWaitAnswer, DurableFunction, DurableFunctionSpec, Execution, PerennialError, RunDeadline,
     RunStop, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
 pub struct ParallelFlow;
 
-#[horsies::workflow]
+#[perennial::workflow]
 impl DurableFunction for ParallelFlow {
     const NAME: &'static str = "parallel_flow";
     const VERSION: u16 = 1;
@@ -206,9 +206,9 @@ impl DurableFunction for ParallelFlow {
     }
 }
 
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+#[derive(Debug, Clone, PerennialError, Serialize, Deserialize)]
 pub enum TimeoutError {
-    #[horsies(code = "TOO_SLOW")]
+    #[perennial(code = "TOO_SLOW")]
     TooSlow,
 }
 ```
@@ -226,4 +226,4 @@ durable function): a blocking durable body suspends by unwinding.
 - Declare a `Patch::new("name")` constant, list it with `.patch(PATCH)` in the spec and branch on `ctx.patch_applies(PATCH).await` for a small change of an existing body.
 - `.end_hook(EndHook::task(Hook::definition(), Some(start_within)))` starts a task when a workflow run ends. A task hook input is `RunEndHookInput<Input, Output, Error>` (a graph: `GraphRunEndHookInput<Input, Output>`).
 
-See [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/horsies/rust/concepts/workflows/subworkflows/).
+See [Typed Node Builder](/perennial/rust/concepts/workflows/typed-node-builder/) and [Subworkflows](/perennial/rust/concepts/workflows/subworkflows/).

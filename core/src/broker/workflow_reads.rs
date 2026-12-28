@@ -4,7 +4,7 @@
 //!
 //! Critical query-plan invariants:
 //! - Every by-id query against a partitioned workflow fact leaf table
-//!   (`horsies_workflow_runs_<leaf>`, `horsies_workflow_run_events_<leaf>`)
+//!   (`perennial_workflow_runs_<leaf>`, `perennial_workflow_run_events_<leaf>`)
 //!   names BOTH primary-key columns (`(id, retention_class_id)` or
 //!   `(workflow_run_id, retention_class_id)`) so
 //!   `SET plan_cache_mode = force_generic_plan` always picks an Index Scan on
@@ -12,7 +12,7 @@
 //! - Multi-table by-id reads run inside a single `REPEATABLE READ` snapshot
 //!   with savepoint-guarded leaf probes so missing leaves (`42P01`) never abort
 //!   the outer snapshot.
-//! - On miss, `horsies_partition_ranges` is queried in a fresh post-probe
+//! - On miss, `perennial_partition_ranges` is queried in a fresh post-probe
 //!   snapshot so any concurrent purge (`purged_at IS NOT NULL`) or drop
 //!   (`state IN (3, 4, 5)` / `42P01`) monotonically produces
 //!   [`WorkflowAbsenceReason::RunDroppedByRetention`].
@@ -96,7 +96,7 @@ static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
          workflow_run_id, retention_class_id, state, due_at, arrives_at, \
          claimed_at, parked_at, claim_generation, limit_wait_seq, deadline, \
          route_id, worker_id, run_limit_id, priority \
-     FROM horsies.horsies_wake_up_queue \
+     FROM perennial.perennial_wake_up_queue \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
 );
@@ -104,7 +104,7 @@ static PROBE_WAKE_UP_QUEUE_BY_ID: TypedStatement = TypedStatement::new(
 static LOAD_WORKFLOW_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "workflow_reads_load_classes",
     "SELECT retention_class_id, kind, leaf_days \
-     FROM horsies.horsies_retention_classes \
+     FROM perennial.perennial_retention_classes \
      WHERE family = 2 \
        AND ($1::smallint IS NULL OR retention_class_id = $1) \
      ORDER BY retention_class_id ASC",
@@ -117,7 +117,7 @@ static PROBE_WORKFLOW_COVERING_RANGES: TypedStatement = TypedStatement::new(
         "SELECT ",
         range_absence_columns!(),
         " \
-     FROM horsies.horsies_retention_classes rc JOIN ",
+     FROM perennial.perennial_retention_classes rc JOIN ",
         range_of_id!("rc.retention_class_id", "$2"),
         " \
      WHERE rc.family = 2 \
@@ -140,8 +140,8 @@ static PROBE_WORKFLOW_KEY_ROW: TypedStatement = TypedStatement::new(
               ELSE NULL \
          END AS kept_until, \
          (keep IS NULL) AS is_forever, \
-         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND horsies.horsies_clock_timestamp() < expires_at)) AS still_active \
-     FROM horsies.horsies_idempotency_keys \
+         (state = 1 OR (state = 2 AND expires_at IS NOT NULL AND perennial.perennial_clock_timestamp() < expires_at)) AS still_active \
+     FROM perennial.perennial_idempotency_keys \
      WHERE key_digest = $1",
     &[ParameterType::Uuid],
 );
@@ -165,10 +165,10 @@ static LIST_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
          w.ended_at, \
          w.run_limit_id, \
          q.state AS wake_up_queue_state \
-     FROM horsies.horsies_workflow_runs w \
-     JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-     JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-     LEFT JOIN horsies.horsies_wake_up_queue q ON q.workflow_run_id = w.id \
+     FROM perennial.perennial_workflow_runs w \
+     JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+     JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
+     LEFT JOIN perennial.perennial_wake_up_queue q ON q.workflow_run_id = w.id \
      WHERE ($1::text IS NULL OR wf.name = $1) \
        AND ($2::smallint IS NULL OR wv.version = $2) \
        AND ($3::smallint IS NULL OR w.form = $3) \
@@ -195,15 +195,15 @@ static LIST_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
 
 static SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
     "workflow_reads_savepoint_leaf",
-    "SAVEPOINT horsies_wf_leaf_probe",
+    "SAVEPOINT perennial_wf_leaf_probe",
 );
 static RELEASE_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
     "workflow_reads_release_savepoint_leaf",
-    "RELEASE SAVEPOINT horsies_wf_leaf_probe",
+    "RELEASE SAVEPOINT perennial_wf_leaf_probe",
 );
 static ROLLBACK_SAVEPOINT_WF_LEAF_PROBE: SqlScript = SqlScript::new(
     "workflow_reads_rollback_savepoint_leaf",
-    "ROLLBACK TO SAVEPOINT horsies_wf_leaf_probe",
+    "ROLLBACK TO SAVEPOINT perennial_wf_leaf_probe",
 );
 
 // ---------------------------------------------------------------------------
@@ -245,7 +245,7 @@ pub enum WorkflowReadOutcome<T> {
     Absent(WorkflowAbsenceReason),
 }
 
-/// Live wake-up queue facts from `horsies_wake_up_queue`.
+/// Live wake-up queue facts from `perennial_wake_up_queue`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveWakeUpFacts {
     pub state: WakeUpQueueState,
@@ -262,7 +262,7 @@ pub struct LiveWakeUpFacts {
     pub priority: i16,
 }
 
-/// Stored workflow run record decoded from `horsies_workflow_runs_<leaf>`.
+/// Stored workflow run record decoded from `perennial_workflow_runs_<leaf>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunRecord {
     pub workflow_run_id: Uuid,
@@ -354,7 +354,7 @@ pub struct WorkflowRunRecord {
 pub enum WorkflowRunFailureCause {
     /// The run's code failed it with a code that it declared.
     Declared(DeclaredErrorCode),
-    /// The run failed with a code that horsies wrote.
+    /// The run failed with a code that Perennial wrote.
     BuiltIn(BuiltInCode),
     /// An operator failed the run.
     FailedByOperator,
@@ -403,13 +403,13 @@ pub struct WorkflowRunDetail {
 /// Selector for reading a single step of a workflow run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StepSelector {
-    /// Zero-based step index (`horsies_workflow_run_steps.step_seq`).
+    /// Zero-based step index (`perennial_workflow_run_steps.step_seq`).
     BySeq(i32),
     /// Graph node identifier resolved via the run's persisted canonical shape.
     ByNodeId(String),
 }
 
-/// Stored lifecycle state of one workflow step (`horsies_workflow_run_steps.state`).
+/// Stored lifecycle state of one workflow step (`perennial_workflow_run_steps.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i16)]
 pub enum WorkflowStepState {
@@ -450,7 +450,7 @@ impl WorkflowStepState {
     }
 }
 
-/// Stored step kind (`horsies_workflow_run_steps.kind`).
+/// Stored step kind (`perennial_workflow_run_steps.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i16)]
 pub enum WorkflowStepKind {
@@ -560,7 +560,7 @@ pub enum WorkflowStepOutcomeRead {
         signal_seq: i64,
         payload: Option<DecodedValue>,
     },
-    /// Step failed with a code that horsies wrote (a built-in code, or a
+    /// Step failed with a code that Perennial wrote (a built-in code, or a
     /// workflow failure cause other than an unmet end join).
     SystemFailure {
         code: StepFailureCode,
@@ -587,7 +587,7 @@ pub enum WorkflowStepOutcomeRead {
     },
 }
 
-/// The code of a step that horsies failed.
+/// The code of a step that Perennial failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepFailureCode {
     BuiltIn(BuiltInCode),
@@ -656,8 +656,8 @@ impl StepDefinitionRead {
     }
 }
 
-/// Complete step record read from `horsies_workflow_run_steps_<leaf>` and its
-/// optional outcome row in `horsies_workflow_run_step_outcomes_<leaf>`.
+/// Complete step record read from `perennial_workflow_run_steps_<leaf>` and its
+/// optional outcome row in `perennial_workflow_run_step_outcomes_<leaf>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowStepRecord {
     pub workflow_run_id: Uuid,
@@ -739,7 +739,7 @@ pub struct WorkflowRunInputRead {
     pub input: DecodedValue,
 }
 
-/// One event row read from `horsies_workflow_run_events_<leaf>`.
+/// One event row read from `perennial_workflow_run_events_<leaf>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowRunEventRecord {
     pub workflow_run_id: Uuid,
@@ -754,7 +754,7 @@ pub struct WorkflowRunEventRecord {
 }
 
 /// Outcome of looking up a workflow run by its idempotency key in
-/// `horsies_idempotency_keys` (`subject_kind = 2`).
+/// `perennial_idempotency_keys` (`subject_kind = 2`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyedWorkflowRunRead {
     /// Active key row exists (open, within finite keep window, or `Once.forever`).
@@ -987,7 +987,7 @@ impl WorkflowReadError {
 // Leaf-named SQL builders (ALWAYS predicate on BOTH primary-key columns)
 // ---------------------------------------------------------------------------
 
-/// Builds the leaf-named by-id query on `horsies_workflow_runs_<leaf>`.
+/// Builds the leaf-named by-id query on `perennial_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
     format!(
@@ -1012,78 +1012,78 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
              w.wake_up_state, w.wake_up_generation, w.wake_up_began_at, \
              w.wake_up_worker_id, w.wake_up_crash_count, w.wake_up_suspect_count, \
              w.wake_up_placement, w.result_or_error, w.state_change_seq \
-         FROM horsies.{leaf_name} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
-         LEFT JOIN horsies.horsies_workflow_versions pv \
+         FROM perennial.{leaf_name} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
+         LEFT JOIN perennial.perennial_workflow_versions pv \
            ON pv.workflow_version_id = w.pending_version_id \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
 
 /// Builds the leaf-named query of the definition name of a workflow run on
-/// `horsies_workflow_runs_<leaf>`. It names both PK columns and selects no
+/// `perennial_workflow_runs_<leaf>`. It names both PK columns and selects no
 /// value.
 pub(crate) fn build_workflow_run_definition_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT wf.name AS workflow_name, wv.version, w.form \
-         FROM horsies.{leaf_name} w \
-         JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
-         JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
+         FROM perennial.{leaf_name} w \
+         JOIN perennial.perennial_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
+         JOIN perennial.perennial_workflows wf ON wf.workflow_id = wv.workflow_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named input read query on `horsies_workflow_runs_<leaf>`.
+/// Builds the leaf-named input read query on `perennial_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_input_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT w.id, w.root_workflow_run_id, w.retention_class_id, w.input, w.origin, \
                 w.segment, sn.name AS schedule_name \
-         FROM horsies.{leaf_name} w \
-         LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
+         FROM perennial.{leaf_name} w \
+         LEFT JOIN perennial.perennial_schedule_names sn ON sn.schedule_name_id = w.schedule_name_id \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named existence probe on `horsies_workflow_runs_<leaf>`.
+/// Builds the leaf-named existence probe on `perennial_workflow_runs_<leaf>`.
 /// Names both PK columns `(id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_exists_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT w.id \
-         FROM horsies.{leaf_name} w \
+         FROM perennial.{leaf_name} w \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named events query on `horsies_workflow_run_events_<leaf>`.
+/// Builds the leaf-named events query on `perennial_workflow_run_events_<leaf>`.
 /// Names both PK columns `(workflow_run_id, retention_class_id)` for generic-plan safety.
 pub(crate) fn build_workflow_run_events_by_id_sql(leaf_name: &str) -> String {
     format!(
         "SELECT \
              e.workflow_run_id, e.seq, e.at, e.step_seq, e.kind, e.code, \
              e.retention_class_id, e.data, e.operator_reason \
-         FROM horsies.{leaf_name} e \
+         FROM perennial.{leaf_name} e \
          WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 \
          ORDER BY e.seq ASC"
     )
 }
 
-/// Builds the leaf-named metadata probe on `horsies_workflow_runs_<leaf>` used
+/// Builds the leaf-named metadata probe on `perennial_workflow_runs_<leaf>` used
 /// by step and shape reads. Names both PK columns `(id, retention_class_id)`.
 pub(crate) fn build_workflow_run_step_header_sql(leaf_name: &str) -> String {
     format!(
         "SELECT \
              w.id, w.root_workflow_run_id, w.retention_class_id, \
              w.form, w.build_stage, w.shape_id \
-         FROM horsies.{leaf_name} w \
+         FROM perennial.{leaf_name} w \
          WHERE w.id = $1 AND w.retention_class_id = $2"
     )
 }
 
-/// Builds the leaf-named single-step query on `horsies_workflow_run_steps_<leaf>`
-/// joined with `horsies_workflow_run_step_outcomes_<leaf>`. Names every PK column
+/// Builds the leaf-named single-step query on `perennial_workflow_run_steps_<leaf>`
+/// joined with `perennial_workflow_run_step_outcomes_<leaf>`. Names every PK column
 /// `(workflow_run_id, step_seq, retention_class_id)` on both leaves.
 pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &str) -> String {
     format!(
@@ -1094,12 +1094,12 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
              s.remaining_dependencies, s.succeeded_dependencies, s.failed_dependencies, \
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
-         FROM horsies.{steps_leaf} s \
-         LEFT JOIN horsies.{outcomes_leaf} o \
+         FROM perennial.{steps_leaf} s \
+         LEFT JOIN perennial.{outcomes_leaf} o \
            ON o.workflow_run_id = s.workflow_run_id \
           AND o.step_seq = s.step_seq \
           AND o.retention_class_id = s.retention_class_id \
-         LEFT JOIN horsies.horsies_error_codes ec \
+         LEFT JOIN perennial.perennial_error_codes ec \
            ON ec.error_code_id = o.error_code_id \
          WHERE s.workflow_run_id = $1 \
            AND s.step_seq = $2 \
@@ -1107,8 +1107,8 @@ pub(crate) fn build_workflow_step_by_seq_sql(steps_leaf: &str, outcomes_leaf: &s
     )
 }
 
-/// Builds the leaf-named query of the steps of a run in `horsies_workflow_run_steps_<leaf>`,
-/// each with its outcome in `horsies_workflow_run_step_outcomes_<leaf>`: the steps after
+/// Builds the leaf-named query of the steps of a run in `perennial_workflow_run_steps_<leaf>`,
+/// each with its outcome in `perennial_workflow_run_step_outcomes_<leaf>`: the steps after
 /// the step `$3`, in their order, at most `$4` (`NULL`: all). It reads the rows of that
 /// part only. The outcome of each step is a probe of its whole primary key (a `LATERAL`
 /// subquery with `OFFSET 0`): as a plain join, a plan of a leaf with no statistics can
@@ -1123,7 +1123,7 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
              o.outcome_kind, o.error_code_id, o.signal_seq, o.envelope, \
              ec.code AS error_code \
          FROM ( \
-             SELECT * FROM horsies.{steps_leaf} \
+             SELECT * FROM perennial.{steps_leaf} \
              WHERE workflow_run_id = $1 \
                AND retention_class_id = $2 \
                AND step_seq > $3 \
@@ -1132,24 +1132,24 @@ pub(crate) fn build_workflow_steps_by_run_sql(steps_leaf: &str, outcomes_leaf: &
          ) s \
          LEFT JOIN LATERAL ( \
              SELECT r.outcome_kind, r.error_code_id, r.signal_seq, r.envelope \
-             FROM horsies.{outcomes_leaf} r \
+             FROM perennial.{outcomes_leaf} r \
              WHERE r.workflow_run_id = s.workflow_run_id \
                AND r.step_seq = s.step_seq \
                AND r.retention_class_id = s.retention_class_id \
              OFFSET 0 \
          ) o ON true \
-         LEFT JOIN horsies.horsies_error_codes ec \
+         LEFT JOIN perennial.perennial_error_codes ec \
            ON ec.error_code_id = o.error_code_id \
          ORDER BY s.step_seq ASC"
     )
 }
 
-/// Builds the leaf-named signal payload query on `horsies_workflow_run_signals_<leaf>`.
+/// Builds the leaf-named signal payload query on `perennial_workflow_run_signals_<leaf>`.
 /// Names all three PK columns `(workflow_run_id, signal_seq, retention_class_id)`.
 pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
     format!(
         "SELECT payload \
-         FROM horsies.{signals_leaf} \
+         FROM perennial.{signals_leaf} \
          WHERE workflow_run_id = $1 \
            AND signal_seq = $2 \
            AND retention_class_id = $3"
@@ -1227,7 +1227,7 @@ pub(crate) async fn look_up_run_in(
     let mut matched: Option<(Row, i16)> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_by_id_sql(&leaf_name);
         match query_leaf_with_savepoint(
             tx,
@@ -1640,7 +1640,7 @@ async fn probe_classes_in(
     let mut found_class: Option<i16> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
         let probe = query_leaf_with_savepoint(
             tx,
@@ -1782,7 +1782,7 @@ pub async fn read_workflow_run_input(
     let mut matched: Option<Row> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_input_by_id_sql(&leaf_name);
         match query_leaf_with_savepoint(
             &mut tx,
@@ -1916,7 +1916,7 @@ pub async fn read_workflow_run_events(
     let mut matched_meta: Option<(i16, RetentionClassMeta)> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_exists_by_id_sql(&leaf_name);
         match query_leaf_with_savepoint(
             &mut tx,
@@ -1956,7 +1956,7 @@ pub async fn read_workflow_run_events(
 
     let mut events = Vec::new();
     let event_leaf = retention_leaf_name(
-        "horsies_workflow_run_events",
+        "perennial_workflow_run_events",
         workflow_run_id,
         matched_class_id,
         meta,
@@ -2020,7 +2020,7 @@ pub async fn read_workflow_step(
     let mut header_match: Option<(Row, i16, RetentionClassMeta)> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
         match query_leaf_with_savepoint(
             &mut tx,
@@ -2115,19 +2115,19 @@ pub async fn read_workflow_step(
     };
 
     let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
+        "perennial_workflow_run_steps",
         workflow_run_id,
         matched_class_id,
         meta,
     )?;
     let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         workflow_run_id,
         matched_class_id,
         meta,
     )?;
     let signals_leaf = retention_leaf_name(
-        "horsies_workflow_run_signals",
+        "perennial_workflow_run_signals",
         workflow_run_id,
         matched_class_id,
         meta,
@@ -2271,7 +2271,7 @@ pub async fn read_workflow_steps_in_range(
     let mut header_match: Option<(Row, i16, RetentionClassMeta)> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
         match query_leaf_with_savepoint(
             &mut tx,
@@ -2339,19 +2339,19 @@ pub async fn read_workflow_steps_in_range(
     };
 
     let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
+        "perennial_workflow_run_steps",
         workflow_run_id,
         matched_class_id,
         meta,
     )?;
     let outcomes_leaf = retention_leaf_name(
-        "horsies_workflow_run_step_outcomes",
+        "perennial_workflow_run_step_outcomes",
         workflow_run_id,
         matched_class_id,
         meta,
     )?;
     let signals_leaf = retention_leaf_name(
-        "horsies_workflow_run_signals",
+        "perennial_workflow_run_signals",
         workflow_run_id,
         matched_class_id,
         meta,
@@ -2458,7 +2458,7 @@ pub async fn read_graph_shape(
     let mut header_match: Option<Row> = None;
     for (class_id, meta) in &classes {
         let leaf_name =
-            retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_step_header_sql(&leaf_name);
         match query_leaf_with_savepoint(
             &mut tx,
@@ -2523,9 +2523,9 @@ pub async fn read_graph_shape(
 }
 
 /// Looks up a workflow run by its `(workflow_name, key)` idempotency key in
-/// `horsies_idempotency_keys` (`subject_kind = 2`).
+/// `perennial_idempotency_keys` (`subject_kind = 2`).
 ///
-/// Answers directly from `horsies_idempotency_keys` even after the run's fact
+/// Answers directly from `perennial_idempotency_keys` even after the run's fact
 /// partition has been dropped by retention; the version of the run comes from
 /// its row, so such an answer has none.
 pub async fn read_workflow_run_for_key(
@@ -2752,7 +2752,8 @@ async fn look_for_definition_in(
     let classes = load_workflow_classes_in(tx, log, class_hint, deadline).await?;
     let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
     for (class_id, meta) in &classes {
-        let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let leaf =
+            retention_leaf_name("perennial_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_definition_by_id_sql(&leaf);
         let probe = query_leaf_with_savepoint(
             tx,
@@ -3103,7 +3104,7 @@ async fn read_end_requested_at_in(
 ) -> Result<Option<DateTime<Utc>>, WorkflowReadError> {
     const STMT: &str = "workflow_reads_end_request";
     let sql = format!(
-        "SELECT arrived_at FROM horsies.{} \
+        "SELECT arrived_at FROM perennial.{} \
          WHERE workflow_run_id = $1 AND dedup_digest = $2 AND retention_class_id = $3",
         leaves.signals
     );
@@ -3412,7 +3413,7 @@ struct StepEndInputs<'a> {
 /// The typed outcome of a step from its state and its stored outcome.
 ///
 /// - A succeeded step keeps its value; a failed step is classified by the
-///   code of its stored error: a code that horsies wrote, a cancel or
+///   code of its stored error: a code that Perennial wrote, a cancel or
 ///   deadline cause of its work, an unmet end join, or a declared error.
 /// - A skipped step is a skipped node; a kept step is a kept child.
 /// - A cancelled step takes the cause of its work's end; a step with no
@@ -3729,7 +3730,7 @@ static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
     concat!(
         "SELECT ",
         range_absence_columns!(),
-        " FROM horsies.horsies_partition_ranges p \
+        " FROM perennial.perennial_partition_ranges p \
      WHERE p.retention_class_id = $1 AND p.lower_id <= $2 AND p.upper_id > $2"
     ),
     &[ParameterType::Int2, ParameterType::Uuid],
@@ -3737,7 +3738,7 @@ static PROBE_RANGES_OF_CLASS: TypedStatement = TypedStatement::new(
 
 static HOLD_LEAF: TypedStatement = TypedStatement::new(
     "workflow_reads_hold_leaf",
-    "SELECT horsies.horsies_hold_leaf($1) AS held",
+    "SELECT perennial.perennial_hold_leaf($1) AS held",
     &[ParameterType::Text],
 );
 
@@ -3749,8 +3750,8 @@ pub(crate) enum LeafPresence {
     Missing,
 }
 
-/// Holds the run leaf `leaf` of an id range (a leaf of `horsies_task_runs` or
-/// of `horsies_workflow_runs`) until `tx` ends, when it exists. The drop of
+/// Holds the run leaf `leaf` of an id range (a leaf of `perennial_task_runs` or
+/// of `perennial_workflow_runs`) until `tx` ends, when it exists. The drop of
 /// the range waits for `tx`, so no later statement of `tx` finds a leaf of the
 /// range gone. Waits for a drop that is open: the answer is then
 /// [`LeafPresence::Missing`], and `tx` goes on.
@@ -4722,14 +4723,14 @@ mod tests {
             other => panic!("expected Found graph detail, got {other:?}"),
         }
 
-        // End durable run with a plain-framed output payload via horsies_end_workflow_run.
+        // End durable run with a plain-framed output payload via perennial_end_workflow_run.
         let out_ctx = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(d_id));
         let stored_out = encode_stored_bytes(None, br#"{"ok":true}"#, &out_ctx, None).unwrap();
         let end_status: String = fx
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
                 &[&d_id, &fx.period_class_id, &stored_out],
             )
             .await
@@ -4789,12 +4790,12 @@ mod tests {
         let future_day = Utc::now() + chrono::TimeDelta::days(10);
         let covered = covered_workflow_range(&fx.pool, fx.period_class_id, future_day).await;
         let (lower_date, _) = aligned_range_for_date(future_day.date_naive(), covered.leaf_days);
-        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+        let runs_leaf = period_leaf_name("perennial_workflow_runs", fx.period_class_id, lower_date)
             .unwrap()
             .as_str()
             .to_owned();
         let events_leaf = period_leaf_name(
-            "horsies_workflow_run_events",
+            "perennial_workflow_run_events",
             fx.period_class_id,
             lower_date,
         )
@@ -4895,7 +4896,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET state = 2, closed_at = horsies.horsies_now() WHERE range_id = $1",
+                "UPDATE perennial.perennial_partition_ranges SET state = 2, closed_at = perennial.perennial_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -4917,7 +4918,7 @@ mod tests {
         fx.db
             .client()
             .execute(
-                "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() WHERE range_id = $1",
+                "UPDATE perennial.perennial_partition_ranges SET purged_at = perennial.perennial_now() WHERE range_id = $1",
                 &[&covered.range_id],
             )
             .await
@@ -4937,13 +4938,13 @@ mod tests {
 
         // 4. Physically drop the leaf table (SQLSTATE 42P01 inside savepoint!) -> RunDroppedByRetention cleanly.
         let (lower_date, _) = aligned_range_for_date(target_day.date_naive(), covered.leaf_days);
-        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+        let runs_leaf = period_leaf_name("perennial_workflow_runs", fx.period_class_id, lower_date)
             .unwrap()
             .as_str()
             .to_owned();
         fx.db
             .client()
-            .batch_execute(&format!("DROP TABLE horsies.{runs_leaf};"))
+            .batch_execute(&format!("DROP TABLE perennial.{runs_leaf};"))
             .await
             .unwrap();
 
@@ -5008,7 +5009,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint, NULL, NULL, 0, $3)",
                 &[&wf_id, &fx.period_class_id, &stored_out],
             )
             .await
@@ -5153,23 +5154,23 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&wf_id, &fx.period_class_id],
             )
             .await
             .unwrap();
         let (lower_date, _) = aligned_range_for_date(old_day.date_naive(), covered.leaf_days);
-        let runs_leaf = period_leaf_name("horsies_workflow_runs", fx.period_class_id, lower_date)
+        let runs_leaf = period_leaf_name("perennial_workflow_runs", fx.period_class_id, lower_date)
             .unwrap()
             .as_str()
             .to_owned();
         fx.db
             .client()
-            .batch_execute(&format!("DROP TABLE horsies.{runs_leaf};"))
+            .batch_execute(&format!("DROP TABLE perennial.{runs_leaf};"))
             .await
             .unwrap();
 
-        // Key read still answers directly from horsies_idempotency_keys even after leaf drop!
+        // Key read still answers directly from perennial_idempotency_keys even after leaf drop!
         assert_eq!(
             read_workflow_run_for_key(&fx.pool, StatementLog::Off, "reads.graph", "survives-drop")
                 .await
@@ -5242,7 +5243,7 @@ mod tests {
             .db
             .client()
             .query_one(
-                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                "SELECT write_status FROM perennial.perennial_end_workflow_run($1, $2, 7::smallint)",
                 &[&all_ids[0], &fx.period_class_id],
             )
             .await

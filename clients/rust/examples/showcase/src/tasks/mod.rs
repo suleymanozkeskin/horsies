@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use horsies::{Cap, Queue, Retry, PROCESS_LOSS_CODES};
+use perennial::{Cap, Queue, Retry, PROCESS_LOSS_CODES};
 
 use crate::domain::AcmeCode;
 use crate::store::{current_task_store, Store};

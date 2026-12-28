@@ -183,7 +183,7 @@ async fn a_repeat_of_a_buffered_signal_answers_its_stored_buffered_count() {
     let client = crate::test_support::connect(h.db.url()).await;
     let stored_count: Option<i16> = client
         .query_one(
-            "SELECT buffered_count FROM horsies.horsies_workflow_run_signals \
+            "SELECT buffered_count FROM perennial.perennial_workflow_run_signals \
              WHERE workflow_run_id = $1 AND signal_seq = $2",
             &[&run_id, &signal_seq],
         )
@@ -241,7 +241,7 @@ async fn a_repeat_of_a_signal_to_a_run_that_retention_dropped_answers_that_its_o
     let dropped = crate::test_support::connect(h.db.url())
         .await
         .execute(
-            "UPDATE horsies.horsies_partition_ranges \
+            "UPDATE perennial.perennial_partition_ranges \
              SET state = 4, closed_at = now(), dropped_at = now() \
              WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
             &[&h.workflow_class_id, &run_id],
@@ -263,7 +263,7 @@ async fn a_repeat_of_a_signal_to_a_run_that_was_lost_outside_retention_cannot_be
     let leaf = h.run_leaf_of(run_id).await;
     crate::test_support::connect(h.db.url())
         .await
-        .batch_execute(&format!("DROP TABLE horsies.\"{leaf}\""))
+        .batch_execute(&format!("DROP TABLE perennial.\"{leaf}\""))
         .await
         .expect("a person drops the partition");
     assert_a_repeat_cannot_know(&h, &on, run_id, RefusalCode::RunDroppedOutsideRetention).await;
@@ -478,7 +478,7 @@ fn the_bounds_of_a_signal_request_refuse_it_at_prepare_with_the_subject_of_the_c
         request_id: mint_workflow_id().expect("id"),
     };
     let mut reserved = base.clone();
-    reserved.signal_name = "horsies.end_request".to_owned();
+    reserved.signal_name = "perennial.end_request".to_owned();
     let mut long_key = base.clone();
     long_key.match_key = SignalMatchKey::Key("k".repeat(100_000));
     let mut bad_id = base;

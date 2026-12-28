@@ -54,11 +54,11 @@ async fn refuse_wake_ups(database: &TestDatabase) {
                  END IF; \
                  RETURN NEW; \
              END $body$; \
-             CREATE TRIGGER refuse_a_begin BEFORE UPDATE ON horsies.horsies_workflow_runs \
+             CREATE TRIGGER refuse_a_begin BEFORE UPDATE ON perennial.perennial_workflow_runs \
                  FOR EACH ROW \
                  WHEN (OLD.wake_up_state IS DISTINCT FROM 2 AND NEW.wake_up_state = 2) \
                  EXECUTE FUNCTION public.refuse_a_wake_up('public.refused_begins'); \
-             CREATE TRIGGER refuse_a_give_back BEFORE UPDATE ON horsies.horsies_wake_up_queue \
+             CREATE TRIGGER refuse_a_give_back BEFORE UPDATE ON perennial.perennial_wake_up_queue \
                  FOR EACH ROW WHEN (OLD.state = 2 AND NEW.state = 1) \
                  EXECUTE FUNCTION public.refuse_a_wake_up('public.refused_give_backs')",
         )
@@ -89,7 +89,7 @@ async fn wake_up_entry(database: &TestDatabase, run: Uuid) -> i16 {
     database
         .client()
         .query_one(
-            "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+            "SELECT state FROM perennial.perennial_wake_up_queue WHERE workflow_run_id = $1",
             &[&run],
         )
         .await
@@ -102,7 +102,7 @@ async fn attempt_entry(database: &TestDatabase, task: Uuid) -> Option<i16> {
     database
         .client()
         .query_opt(
-            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT state FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&task],
         )
         .await
@@ -117,7 +117,7 @@ async fn end_writes_that_wait(database: &TestDatabase) -> i64 {
         .query_one(
             "SELECT count(*) FROM pg_stat_activity \
              WHERE datname = current_database() AND wait_event_type = 'Lock' \
-               AND position('horsies_end_task_run' IN query) > 0",
+               AND position('perennial_end_task_run' IN query) > 0",
             &[],
         )
         .await
@@ -207,7 +207,7 @@ async fn a_served_worker_gives_a_kept_claim_back_while_its_claim_gate_is_closed(
     let class = registered_class(&served.database).await;
     let holder = served.database.connect().await;
     holder
-        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE")
+        .batch_execute("BEGIN; LOCK TABLE perennial.perennial_task_run_ends IN SHARE MODE")
         .await
         .expect("lock the table of the ends");
     let first = send_named_when_open(&served.pool, PAUSE_TASK, class, b"{}").await;

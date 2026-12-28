@@ -15,7 +15,7 @@ timestamped ticks every 200 ms:
 Proof comes strictly from external observables (zero log inspection):
 Toxiproxy proxy inspection, ``docker.inspect('postgres').paused``,
 ``/proc/<child_pid>/status``, tick gap timestamps, container exit codes, and
-public ``TaskHandle`` / ``horsies.monitoring`` APIs.
+public ``TaskHandle`` / ``perennial.monitoring`` APIs.
 """
 
 from __future__ import annotations

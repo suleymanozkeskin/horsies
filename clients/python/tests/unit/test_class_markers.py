@@ -1,10 +1,10 @@
-"""The marks that horsies sets on classes of the author, and the failure of a database step statement."""
+"""The marks that Perennial sets on classes of the author, and the failure of a database step statement."""
 
 from __future__ import annotations
 
 import pytest
 
-from horsies._class_markers import (
+from perennial._class_markers import (
     error_code_of,
     mark_error_code,
     mark_signal,
@@ -13,13 +13,13 @@ from horsies._class_markers import (
     signal_name_of,
 )
 # SAFETY: the test pins the behaviour of the private unwrap helper of the caller transaction; no public name exposes it
-from horsies.core.caller_tx import (
+from perennial.core.caller_tx import (
     DatabaseStatementFailed,
     StatementConnectionLost,
     StatementFailureCause,
     StatementRefusalCode,
     StatementRefusedByDatabase,
-    StatementRefusedByHorsies,
+    StatementRefusedByEngine,
     _unwrap_step_outcome,  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test reads the one function that makes the error
 )
 
@@ -66,22 +66,22 @@ def test_marks_are_read_back_and_a_subclass_reads_the_mark_of_its_base() -> None
         ({'kind': 'FAILED', 'failure': 'OUTCOME_UNKNOWN', 'message': 'boom'}, StatementConnectionLost(), 'boom'),
         (
             {'kind': 'REFUSED', 'refusal': 'TRANSACTION_ABORTED', 'message': 'boom'},
-            StatementRefusedByHorsies(StatementRefusalCode.TRANSACTION_ABORTED),
+            StatementRefusedByEngine(StatementRefusalCode.TRANSACTION_ABORTED),
             'TRANSACTION_ABORTED: boom',
         ),
         (
             {'kind': 'REFUSED', 'refusal': 'STEP_TIMEOUT_PASSED', 'message': 'boom'},
-            StatementRefusedByHorsies(StatementRefusalCode.STEP_TIMEOUT_PASSED),
+            StatementRefusedByEngine(StatementRefusalCode.STEP_TIMEOUT_PASSED),
             'STEP_TIMEOUT_PASSED: boom',
         ),
         (
             {'kind': 'REFUSED', 'refusal': 'WAKE_UP_STOPPED', 'message': 'boom'},
-            StatementRefusedByHorsies(StatementRefusalCode.WAKE_UP_STOPPED),
+            StatementRefusedByEngine(StatementRefusalCode.WAKE_UP_STOPPED),
             'WAKE_UP_STOPPED: boom',
         ),
         (
             {'kind': 'REFUSED', 'refusal': 'WORKFLOW_RUN_ENDING', 'message': 'boom'},
-            StatementRefusedByHorsies(StatementRefusalCode.WORKFLOW_RUN_ENDING),
+            StatementRefusedByEngine(StatementRefusalCode.WORKFLOW_RUN_ENDING),
             'WORKFLOW_RUN_ENDING: boom',
         ),
     ],

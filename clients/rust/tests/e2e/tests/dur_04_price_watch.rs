@@ -4,31 +4,31 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, Origin, PublishedReadAnswer,
     PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps, StartOutcome, StepError,
     StepFacts, StepKind, WorkflowRunEvent, WorkflowRunState,
     sets::{NodeEndFailure, NodeEndReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{wait_for_end, wait_for_open_step};
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::mix;
-use horsies_e2e::programs::price_watch::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{wait_for_end, wait_for_open_step};
+use perennial_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::mix;
+use perennial_e2e::programs::price_watch::{
     self as program, BULK, PERSIST_GATE, PeerOut, PersistIn, Persisted, QUOTE, QUOTE_COUNT,
     STORED_VALUE_LIMIT_BYTES, WATCH, WatchIn, args_key, band_key, quote_gate,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "s1";
 const OVERSIZE_SKU: &str = "big";
 
-async fn ended_steps_of_kind<W: horsies::WorkflowRef>(
-    app: &horsies::Client,
+async fn ended_steps_of_kind<W: perennial::WorkflowRef>(
+    app: &perennial::Client,
     run: &W,
     kind: StepKind,
 ) -> usize {
@@ -39,8 +39,8 @@ async fn ended_steps_of_kind<W: horsies::WorkflowRef>(
         .count()
 }
 
-async fn kinds_of_steps<W: horsies::WorkflowRef>(
-    app: &horsies::Client,
+async fn kinds_of_steps<W: perennial::WorkflowRef>(
+    app: &perennial::Client,
     run: &W,
 ) -> HashMap<StepKind, usize> {
     let mut counted = HashMap::new();
@@ -358,10 +358,10 @@ async fn scenario(mode: Mode) {
         AttemptFacts::Ended(ended) => {
             assert_eq!(ended.worker, killed_worker, "{ended:?}");
             match &ended.end {
-                AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                AttemptEnd::EndedByEngine { code, ended_by, .. } => {
                     assert_eq!(
                         *code,
-                        horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
+                        perennial::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker)
                     );
                     assert_eq!(*ended_by, EndedBy::Recovery);
                 }
@@ -463,8 +463,8 @@ async fn scenario_oversize(mode: Mode) -> String {
     }
     let gone = wait_for_end(&app, &big_run, STEP_BOUND).await;
     match gone {
-        Err(horsies::WaitError::NotCompleted(not_completed)) => match not_completed.reason {
-            horsies::sets::DurableRunEndReason::Cancelled(_) => {}
+        Err(perennial::WaitError::NotCompleted(not_completed)) => match not_completed.reason {
+            perennial::sets::DurableRunEndReason::Cancelled(_) => {}
             other => panic!("the oversize run reason: {other:?}"),
         },
         other => panic!("the oversize run did not end cancelled: {other:?}"),

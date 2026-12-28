@@ -8,7 +8,7 @@
 //!   `leaf_graph` (key `g-in-d`: durable > graph), waits for the three, and then runs the step `sync` once more (key
 //!   `region-b`).
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, ChildAtParentEnd, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
     GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, Retry, RunStop, Task, TaskRunRef,
@@ -76,7 +76,7 @@ macro_rules! async_program {
             use super::*;
 
             pub struct Sync;
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Sync {
                 const NAME: &'static str = "flt03_sync";
                 type Input = SyncIn;
@@ -105,7 +105,7 @@ macro_rules! async_program {
             }
 
             pub struct LeafGraph;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for LeafGraph {
                 const NAME: &'static str = "flt03_leaf_graph";
                 const VERSION: u16 = 1;
@@ -129,7 +129,7 @@ macro_rules! async_program {
             }
 
             pub struct LeafDurable;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for LeafDurable {
                 const NAME: &'static str = "flt03_leaf_durable";
                 const VERSION: u16 = 1;
@@ -153,7 +153,7 @@ macro_rules! async_program {
             }
 
             pub struct RegionDurable;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl DurableFunction for RegionDurable {
                 const NAME: &'static str = "flt03_region_durable";
                 const VERSION: u16 = 1;
@@ -213,7 +213,7 @@ macro_rules! async_program {
             }
 
             pub struct RegionSync;
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for RegionSync {
                 const NAME: &'static str = "flt03_region_sync";
                 const VERSION: u16 = 1;
@@ -326,27 +326,27 @@ pub type LeafDurableRef = DurableRunRef<SyncIn, Synced, NoError>;
 pub type RegionDurableRef = DurableRunRef<RegionIn, RegionDone, NoError>;
 pub type SyncTaskRef = TaskRunRef<SyncIn, Synced, NoError>;
 
-pub fn region_sync_ref(id: horsies::WorkflowRunId) -> RegionSyncRef {
+pub fn region_sync_ref(id: perennial::WorkflowRunId) -> RegionSyncRef {
     isolated::RegionSync::ref_of(id)
 }
-pub fn leaf_graph_ref(id: horsies::WorkflowRunId) -> LeafGraphRef {
+pub fn leaf_graph_ref(id: perennial::WorkflowRunId) -> LeafGraphRef {
     isolated::LeafGraph::ref_of(id)
 }
-pub fn leaf_durable_ref(id: horsies::WorkflowRunId) -> LeafDurableRef {
+pub fn leaf_durable_ref(id: perennial::WorkflowRunId) -> LeafDurableRef {
     isolated::LeafDurable::ref_of(id)
 }
-pub fn region_durable_ref(id: horsies::WorkflowRunId) -> RegionDurableRef {
+pub fn region_durable_ref(id: perennial::WorkflowRunId) -> RegionDurableRef {
     isolated::RegionDurable::ref_of(id)
 }
-pub fn sync_ref(id: horsies::TaskRunId) -> SyncTaskRef {
+pub fn sync_ref(id: perennial::TaskRunId) -> SyncTaskRef {
     isolated::Sync::ref_of(id)
 }
-pub fn sync_definition() -> horsies::DefinitionRef<SyncTaskRef> {
+pub fn sync_definition() -> perennial::DefinitionRef<SyncTaskRef> {
     isolated::Sync::definition()
 }
-pub fn leaf_graph_definition() -> horsies::DefinitionRef<LeafGraphRef> {
+pub fn leaf_graph_definition() -> perennial::DefinitionRef<LeafGraphRef> {
     isolated::LeafGraph::definition()
 }
-pub fn region_durable_definition() -> horsies::DefinitionRef<RegionDurableRef> {
+pub fn region_durable_definition() -> perennial::DefinitionRef<RegionDurableRef> {
     isolated::RegionDurable::definition()
 }

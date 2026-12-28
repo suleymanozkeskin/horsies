@@ -3,28 +3,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{
+use perennial::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, Origin, PageRequest, RunEndKind, RunFilter,
     RunId, RunSummary, StartOutcome, StepError, StepKind, TaskRunOpenCode, TaskRunState,
     WaitAnswer, WaitError,
     sets::{GraphRunEndReason, NodeEndReason},
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
-use horsies_e2e::invariants::{
+use perennial_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
+use perennial_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
+use perennial_e2e::invariants::{
     self, BodyKey, PAGE_SIZE, StepAddress, body_key, completed_text, effect_set, origin_text,
     workflow_id,
 };
-use horsies_e2e::ledger;
-use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
-use horsies_e2e::obs_ver_helpers::task_run_refs;
-use horsies_e2e::programs::digest::{
+use perennial_e2e::ledger;
+use perennial_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use perennial_e2e::obs_ver_helpers::task_run_refs;
+use perennial_e2e::programs::digest::{
     self as program, CleanedUp, DIGEST_GATE, DigestIn, Digested, EMAIL3_GATE, EMAILS, Emailed,
     HELD_EMAIL_DAY,
 };
-use horsies_e2e::scenario_per_mode;
-use horsies_e2e::selection::{Mode, Program, Selection};
-use horsies_e2e::wrk_txn_helpers::wait_for_task_end;
+use perennial_e2e::scenario_per_mode;
+use perennial_e2e::selection::{Mode, Program, Selection};
+use perennial_e2e::wrk_txn_helpers::wait_for_task_end;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAY: &str = "d1";
@@ -260,10 +260,10 @@ async fn scenario_detail(mode: Mode) -> String {
     assert_eq!(aggregate_attempts.len(), 1, "{aggregate_attempts:?}");
     match &aggregate_attempts[0] {
         AttemptFacts::Ended(ended) => match &ended.end {
-            AttemptEnd::EndedByHorsies { code, .. } => {
+            AttemptEnd::EndedByEngine { code, .. } => {
                 assert_eq!(
                     *code,
-                    horsies::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
+                    perennial::AttemptEndCode::BuiltIn(BuiltInCode::UnhandledException),
                     "{ended:?}"
                 )
             }
@@ -377,7 +377,7 @@ async fn scenario_detail(mode: Mode) -> String {
 async fn scenario(mode: Mode) {
     let detail = scenario_detail(mode).await;
     assert!(
-        detail.contains("HorsiesDefect"),
+        detail.contains("PerennialDefect"),
         "the aggregate failure detail: {detail}"
     );
 }
@@ -496,7 +496,7 @@ async fn sent_run_untouched(mode: Mode) {
     wait_until(
         async || {
             let open =
-                RunFilter::open_workflow_runs().states(&[horsies::OpenWorkflowRunState::Active]);
+                RunFilter::open_workflow_runs().states(&[perennial::OpenWorkflowRunState::Active]);
             if !list_runs(&app, open).await.is_empty() {
                 return None;
             }

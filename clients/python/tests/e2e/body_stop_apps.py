@@ -23,17 +23,17 @@ from typing import Any, Final, cast
 
 import pydantic
 
-import horsies
+import perennial
 
 from tests import environment
 from tests.e2e.task_behaviour_apps import append_line
 
 GRACE: Final[timedelta] = timedelta(milliseconds=500)
-WEEK: Final[horsies.Retention] = horsies.Retention.days(7)
-ONCE_MORE_AFTER_A_TIMEOUT: Final[horsies.Retry] = horsies.Retry.fixed(
+WEEK: Final[perennial.Retention] = perennial.Retention.days(7)
+ONCE_MORE_AFTER_A_TIMEOUT: Final[perennial.Retry] = perennial.Retry.fixed(
     max_attempts=2,
     delay=timedelta(seconds=1),
-    on=(horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK),
+    on=(perennial.BuiltInCode.TASK_TIMEOUT, perennial.BuiltInCode.TASK_STUCK),
 )
 
 
@@ -45,10 +45,10 @@ class Trace:
     seconds: float = 0.0
 
 
-def _shared(name: str, timeout_s: float, **options: Any) -> horsies.TaskDecorator:
-    return horsies.task(
+def _shared(name: str, timeout_s: float, **options: Any) -> perennial.TaskDecorator:
+    return perennial.task(
         name,
-        execution=horsies.Execution.SHARED,
+        execution=perennial.Execution.SHARED,
         timeout=timedelta(seconds=timeout_s),
         cancel_grace=GRACE,
         retention=WEEK,
@@ -56,8 +56,8 @@ def _shared(name: str, timeout_s: float, **options: Any) -> horsies.TaskDecorato
     )
 
 
-def _shared_thread(name: str, timeout_s: float) -> horsies.TaskDecorator:
-    return horsies.task(name, execution=horsies.Execution.SHARED, timeout=timedelta(seconds=timeout_s), retention=WEEK)
+def _shared_thread(name: str, timeout_s: float) -> perennial.TaskDecorator:
+    return perennial.task(name, execution=perennial.Execution.SHARED, timeout=timedelta(seconds=timeout_s), retention=WEEK)
 
 
 # --- a call in a thread that goes on after the cancel of its body, and a body whose loop was busy
@@ -72,28 +72,28 @@ def _write_lines(trace: Trace) -> None:
 
 
 @_shared('bs_awaits_a_call_in_a_thread', 1.0, retry=ONCE_MORE_AFTER_A_TIMEOUT)
-async def awaits_a_call_in_a_thread(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def awaits_a_call_in_a_thread(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """Attempt 1 awaits a blocking call that goes on after its cancel. Attempt 2 writes a line and ends."""
     append_line(trace.path, f'{attempt.number}:{time.time()}')
     if attempt.number == 1:
         await asyncio.to_thread(_write_lines, trace)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 @_shared('bs_leaves_a_call_in_a_thread', 30.0)
-async def leaves_a_call_in_a_thread(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def leaves_a_call_in_a_thread(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """Starts a blocking call in the default executor and returns while it runs."""
     _ = asyncio.get_running_loop().run_in_executor(None, _write_lines, trace)
     await asyncio.sleep(0.2)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 @_shared('bs_holds_the_loop', 30.0)
-async def holds_the_loop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def holds_the_loop(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """Blocks the event loop of its child for `trace.seconds`, below the limit of a blocked loop."""
     append_line(trace.path, 'holds')
     time.sleep(trace.seconds)  # noqa: ASYNC251 -- the program under test blocks the loop of its child on purpose
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 def _hold_the_thread(seconds: float) -> None:
@@ -105,12 +105,12 @@ async def _part_that_blocks(seconds: float) -> None:
 
 
 @_shared('bs_a_task_of_the_body_blocks_the_loop', 60.0)
-async def a_task_of_the_body_blocks_the_loop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def a_task_of_the_body_blocks_the_loop(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """The body waits for an asyncio task that it started. The task blocks the event loop for `trace.seconds`."""
     append_line(trace.path, 'running')
     async with asyncio.TaskGroup() as group:
         _ = group.create_task(_part_that_blocks(trace.seconds))
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 def _hold_the_thread_once(trace: Trace) -> None:
@@ -120,62 +120,62 @@ def _hold_the_thread_once(trace: Trace) -> None:
         _hold_the_thread(trace.seconds)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'bs_a_durable_body_blocks_the_loop_once',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
     retention=WEEK,
 )
-async def a_durable_body_blocks_the_loop_once(ctx: horsies.AsyncWorkflowContext, trace: Trace) -> horsies.WorkflowResult[int]:
+async def a_durable_body_blocks_the_loop_once(ctx: perennial.AsyncWorkflowContext, trace: Trace) -> perennial.WorkflowResult[int]:
     """The first wake-up of the body blocks the event loop for `trace.seconds`. The next one ends the run."""
     _ = ctx
     _hold_the_thread_once(trace)
-    return horsies.Ok(1)
+    return perennial.Ok(1)
 
 
 @_shared('bs_inline_blocks_the_loop_once', 20.0)
-async def inline_blocks_the_loop_once(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def inline_blocks_the_loop_once(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     _hold_the_thread_once(trace)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'bs_an_inline_step_blocks_the_loop_once',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
     retention=WEEK,
 )
-async def an_inline_step_blocks_the_loop_once(ctx: horsies.AsyncWorkflowContext, trace: Trace) -> horsies.WorkflowResult[int]:
+async def an_inline_step_blocks_the_loop_once(ctx: perennial.AsyncWorkflowContext, trace: Trace) -> perennial.WorkflowResult[int]:
     """The inline step blocks the event loop for `trace.seconds`, inside the wake-up of this run."""
     match await ctx.run_inline_step(inline_blocks_the_loop_once, trace):
-        case horsies.Completed(number):
-            return horsies.Ok(number)
-        case horsies.NotCompleted() as failure:
+        case perennial.Completed(number):
+            return perennial.Ok(number)
+        case perennial.NotCompleted() as failure:
             return failure
 
 
 @_shared('bs_writes_at_its_start', 1.0)
-async def writes_at_its_start(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def writes_at_its_start(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     append_line(trace.path, f'started:{attempt.number}')
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
 # --- what a body reads of a stop request
 
 
-def _stop_cause_now(attempt: horsies.Attempt | horsies.AsyncAttempt) -> str | None:
+def _stop_cause_now(attempt: perennial.Attempt | perennial.AsyncAttempt) -> str | None:
     """The name of the stop cause that the attempt reads now, `None` with no stop request, or the text of the defect."""
     try:
         request = attempt.stop_request()
-    except horsies.HorsiesDefect as defect:  # kein-slop: ignore[no-swallowed-failure] -- the text is the fact that the test reads
+    except perennial.PerennialDefect as defect:  # kein-slop: ignore[no-swallowed-failure] -- the text is the fact that the test reads
         return f'defect: {defect}'
-    return request.cause.value if isinstance(request, horsies.StopRequested) else None
+    return request.cause.value if isinstance(request, perennial.StopRequested) else None
 
 
 @_shared_thread('bs_helper_thread_reads_the_stop', 60.0)
-def helper_thread_reads_the_stop(attempt: horsies.Attempt, trace: Trace) -> horsies.TaskResult[int]:
+def helper_thread_reads_the_stop(attempt: perennial.Attempt, trace: Trace) -> perennial.TaskResult[int]:
     """A thread that the body starts reads the stop request of the attempt until it sees one."""
 
     def watch() -> None:
@@ -191,31 +191,31 @@ def helper_thread_reads_the_stop(attempt: horsies.Attempt, trace: Trace) -> hors
     helper = threading.Thread(target=watch)
     helper.start()
     helper.join()
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-@horsies.task(
+@perennial.task(
     'bs_writes_each_stop_cause',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=60),
-    on_stop_request=horsies.OnStopRequest.LEAVE_TO_BODY,
+    on_stop_request=perennial.OnStopRequest.LEAVE_TO_BODY,
     retention=WEEK,
 )
-async def writes_each_stop_cause(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def writes_each_stop_cause(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """Writes each new stop cause that the attempt reads, until the cancel of its run or the end of `trace.seconds`."""
     append_line(trace.path, 'running')
     last: str | None = None
     until = time.monotonic() + trace.seconds
-    while time.monotonic() < until and last != horsies.StopCause.TASK_RUN_CANCEL.value:
+    while time.monotonic() < until and last != perennial.StopCause.TASK_RUN_CANCEL.value:
         cause = _stop_cause_now(attempt)
         if cause is not None and cause != last:
             last = cause
             append_line(trace.path, cause)
         await asyncio.sleep(0.02)
-    return horsies.Ok(attempt.number)
+    return perennial.Ok(attempt.number)
 
 
-async def _work_until_a_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def _work_until_a_stop(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     """Sleeps for `trace.seconds` in one piece beside a wait for the stop request, and writes the cause of the stop."""
     append_line(trace.path, 'waiting')
     work = asyncio.create_task(asyncio.sleep(trace.seconds))
@@ -223,25 +223,25 @@ async def _work_until_a_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> hor
     _ = await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
     if not stop.done():
         _ = stop.cancel()
-        return horsies.Ok(attempt.number)
+        return perennial.Ok(attempt.number)
     _ = work.cancel()
     append_line(trace.path, stop.result().cause.value)
     return stop.result()
 
 
 @_shared('bs_shared_waits_for_the_stop', 60.0)
-async def shared_waits_for_the_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def shared_waits_for_the_stop(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     return await _work_until_a_stop(attempt, trace)
 
 
-@horsies.task(
+@perennial.task(
     'bs_isolated_waits_for_the_stop',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=60),
     cancel_grace=GRACE,
     retention=WEEK,
 )
-async def isolated_waits_for_the_stop(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def isolated_waits_for_the_stop(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     return await _work_until_a_stop(attempt, trace)
 
 
@@ -249,34 +249,34 @@ LONG_GRACE: Final[timedelta] = timedelta(seconds=30)
 """A grace that a test notices: an attempt that waits for left work would end this much later."""
 
 
-async def _leave_a_wait_open(attempt: horsies.AsyncAttempt) -> horsies.TaskResult[int]:
+async def _leave_a_wait_open(attempt: perennial.AsyncAttempt) -> perennial.TaskResult[int]:
     """Starts a wait for the stop request, does not cancel it, and gives the id of its process."""
     wait = asyncio.create_task(attempt.wait_stop_request())
     await asyncio.sleep(0.1)
     assert not wait.done()
-    return horsies.Ok(os.getpid())
+    return perennial.Ok(os.getpid())
 
 
-@horsies.task(
+@perennial.task(
     'bs_shared_leaves_a_wait_open',
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     timeout=timedelta(seconds=60),
     cancel_grace=LONG_GRACE,
     retention=WEEK,
 )
-async def shared_leaves_a_wait_open(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def shared_leaves_a_wait_open(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     _ = trace
     return await _leave_a_wait_open(attempt)
 
 
-@horsies.task(
+@perennial.task(
     'bs_isolated_leaves_a_wait_open',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=60),
     cancel_grace=LONG_GRACE,
     retention=WEEK,
 )
-async def isolated_leaves_a_wait_open(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def isolated_leaves_a_wait_open(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     _ = trace
     return await _leave_a_wait_open(attempt)
 
@@ -300,57 +300,57 @@ class SlowToEncode(pydantic.BaseModel):
 
 
 @_shared('bs_returns_a_value_that_is_slow_to_encode', 1.0)
-async def returns_a_slow_value(attempt: horsies.AsyncAttempt, number: int) -> horsies.TaskResult[SlowToEncode]:
+async def returns_a_slow_value(attempt: perennial.AsyncAttempt, number: int) -> perennial.TaskResult[SlowToEncode]:
     _ = attempt
     await asyncio.sleep(RETURNS_AFTER_SECONDS)
-    return horsies.Ok(SlowToEncode(number=number))
+    return perennial.Ok(SlowToEncode(number=number))
 
 
 @_shared_thread('bs_thread_returns_a_value_that_is_slow_to_encode', 1.0)
-def thread_returns_a_slow_value(attempt: horsies.Attempt, number: int) -> horsies.TaskResult[SlowToEncode]:
+def thread_returns_a_slow_value(attempt: perennial.Attempt, number: int) -> perennial.TaskResult[SlowToEncode]:
     _ = attempt
     time.sleep(RETURNS_AFTER_SECONDS)
-    return horsies.Ok(SlowToEncode(number=number))
+    return perennial.Ok(SlowToEncode(number=number))
 
 
-@horsies.task(
+@perennial.task(
     'bs_isolated_returns_a_value_that_is_slow_to_encode',
-    execution=horsies.Execution.ISOLATED,
+    execution=perennial.Execution.ISOLATED,
     timeout=timedelta(seconds=1),
     cancel_grace=GRACE,
     retention=WEEK,
 )
-def isolated_returns_a_slow_value(attempt: horsies.Attempt, number: int) -> horsies.TaskResult[SlowToEncode]:
+def isolated_returns_a_slow_value(attempt: perennial.Attempt, number: int) -> perennial.TaskResult[SlowToEncode]:
     _ = attempt
     time.sleep(RETURNS_AFTER_SECONDS)
-    return horsies.Ok(SlowToEncode(number=number))
+    return perennial.Ok(SlowToEncode(number=number))
 
 
 # --- a body that ends the interpreter or stops the loop
 
 
 @_shared('bs_async_exit', 30.0)
-async def async_exit(attempt: horsies.AsyncAttempt, code: int) -> horsies.TaskResult[int]:
+async def async_exit(attempt: perennial.AsyncAttempt, code: int) -> perennial.TaskResult[int]:
     _ = attempt
     sys.exit(code)
 
 
 @_shared_thread('bs_thread_exit', 30.0)
-def thread_exit(attempt: horsies.Attempt, code: int) -> horsies.TaskResult[int]:
+def thread_exit(attempt: perennial.Attempt, code: int) -> perennial.TaskResult[int]:
     _ = attempt
     sys.exit(code)
 
 
 @_shared('bs_stops_the_loop', 30.0)
-async def stops_the_loop(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def stops_the_loop(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
     asyncio.get_running_loop().stop()
     await asyncio.sleep(0.2)
-    return horsies.Ok(value)
+    return perennial.Ok(value)
 
 
 @_shared('bs_leaves_a_task_that_exits', 30.0)
-async def leaves_a_task_that_exits(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
+async def leaves_a_task_that_exits(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[int]:
     _ = attempt
 
     async def exits() -> None:
@@ -359,15 +359,15 @@ async def leaves_a_task_that_exits(attempt: horsies.AsyncAttempt, value: int) ->
 
     left = asyncio.create_task(exits())
     await asyncio.sleep(0.3)
-    return horsies.Ok(value + int(left.done()))
+    return perennial.Ok(value + int(left.done()))
 
 
 @_shared('bs_neighbour', 30.0)
-async def neighbour(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
+async def neighbour(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[int]:
     _ = attempt
     append_line(trace.path, 'running')
     await asyncio.sleep(trace.seconds)
-    return horsies.Ok(os.getpid())
+    return perennial.Ok(os.getpid())
 
 
 # --- what a library reads of the asyncio tasks of a body
@@ -382,14 +382,14 @@ def _state_and_stack(task: asyncio.Task[Any] | None) -> str:
 
 
 @_shared('bs_reads_its_asyncio_tasks', 30.0)
-async def reads_its_asyncio_tasks(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[list[str]]:
+async def reads_its_asyncio_tasks(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[list[str]]:
     """The facts of the asyncio task of the body, and of one that the body started and that sleeps."""
     _ = (attempt, value)
     started = asyncio.create_task(asyncio.sleep(0.2))
     await asyncio.sleep(0)
     facts = [_state_and_stack(asyncio.current_task()), _state_and_stack(started)]
     await started
-    return horsies.Ok(facts)
+    return perennial.Ok(facts)
 
 
 # --- the last output of a child
@@ -404,23 +404,23 @@ def _leave_last_words(trace: Trace) -> None:
 
 
 @_shared('bs_leaves_last_words', 30.0)
-async def leaves_last_words(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[None]:
+async def leaves_last_words(attempt: perennial.AsyncAttempt, trace: Trace) -> perennial.TaskResult[None]:
     _ = attempt
-    return horsies.Ok(_leave_last_words(trace))
+    return perennial.Ok(_leave_last_words(trace))
 
 
 @_shared_thread('bs_thread_leaves_last_words', 30.0)
-def thread_leaves_last_words(attempt: horsies.Attempt, trace: Trace) -> horsies.TaskResult[None]:
+def thread_leaves_last_words(attempt: perennial.Attempt, trace: Trace) -> perennial.TaskResult[None]:
     _ = attempt
-    return horsies.Ok(_leave_last_words(trace))
+    return perennial.Ok(_leave_last_words(trace))
 
 
-@horsies.task(
-    'bs_isolated_leaves_last_words', execution=horsies.Execution.ISOLATED, timeout=timedelta(seconds=30), retention=WEEK
+@perennial.task(
+    'bs_isolated_leaves_last_words', execution=perennial.Execution.ISOLATED, timeout=timedelta(seconds=30), retention=WEEK
 )
-def isolated_leaves_last_words(attempt: horsies.Attempt, trace: Trace) -> horsies.TaskResult[None]:
+def isolated_leaves_last_words(attempt: perennial.Attempt, trace: Trace) -> perennial.TaskResult[None]:
     _ = attempt
-    return horsies.Ok(_leave_last_words(trace))
+    return perennial.Ok(_leave_last_words(trace))
 
 
 # --- a start hook that gives an awaitable
@@ -472,24 +472,24 @@ async def _names_of_the_traced_tasks() -> list[str]:
 
 
 @_shared('bs_names_its_traced_tasks', 30.0)
-async def names_its_traced_tasks(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[list[str]]:
+async def names_its_traced_tasks(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[list[str]]:
     _ = (attempt, value)
-    return horsies.Ok(await _names_of_the_traced_tasks())
+    return perennial.Ok(await _names_of_the_traced_tasks())
 
 
-@horsies.durable_function(
+@perennial.durable_function(
     'bs_a_durable_body_names_its_traced_tasks',
     version=1,
-    execution=horsies.Execution.SHARED,
+    execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=2),
     retention=WEEK,
 )
-async def a_durable_body_names_its_traced_tasks(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[list[str]]:
+async def a_durable_body_names_its_traced_tasks(ctx: perennial.AsyncWorkflowContext, value: int) -> perennial.WorkflowResult[list[str]]:
     """The names from an inline step: it runs inside the wake-up of this run."""
     match await ctx.run_inline_step(names_its_traced_tasks, value):
-        case horsies.Completed(names):
-            return horsies.Ok(names)
-        case horsies.NotCompleted() as failure:
+        case perennial.Completed(names):
+            return perennial.Ok(names)
+        case perennial.NotCompleted() as failure:
             return failure
 
 
@@ -511,12 +511,12 @@ def start_hook_that_raises() -> None:
 
 
 @_shared('bs_runs_on_the_loop_of_the_start_hook', 30.0)
-async def runs_on_the_loop_of_the_start_hook(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[bool]:
+async def runs_on_the_loop_of_the_start_hook(attempt: perennial.AsyncAttempt, value: int) -> perennial.TaskResult[bool]:
     _ = (attempt, value)
-    return horsies.Ok(_LOOPS_OF_THE_START_HOOK == [asyncio.get_running_loop()])
+    return perennial.Ok(_LOOPS_OF_THE_START_HOOK == [asyncio.get_running_loop()])
 
 
-STOP_DEFS = horsies.Definitions(
+STOP_DEFS = perennial.Definitions(
     tasks=(
         awaits_a_call_in_a_thread,
         leaves_a_call_in_a_thread,
@@ -553,20 +553,20 @@ STOP_DEFS = horsies.Definitions(
 )
 
 
-def _build(name: str, *, child_process_start: horsies.ChildProcessStart | None = None) -> horsies.AsyncHorsies:
-    worker = horsies.Worker(
+def _build(name: str, *, child_process_start: perennial.ChildProcessStart | None = None) -> perennial.AsyncPerennial:
+    worker = perennial.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=10)),
-        shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=10)),
-        isolated=horsies.IsolatedProcesses(count=1),
-        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
+        shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=4, max_drain_time=timedelta(seconds=10)),
+        shared_thread=perennial.SharedThreadProcesses(count=1, seats_per_process=2, max_drain_time=timedelta(seconds=10)),
+        isolated=perennial.IsolatedProcesses(count=1),
+        workflows=perennial.WorkflowPolicy(wake_up_crash_limit=3),
         child_process_start=child_process_start,
         shutdown_wait_limit=timedelta(seconds=30),
     )
-    created = horsies.AsyncHorsies.create(
-        STOP_DEFS, database=horsies.Database(url=environment.app_database_url()), worker=worker
+    created = perennial.AsyncPerennial.create(
+        STOP_DEFS, database=perennial.Database(url=environment.app_database_url()), worker=worker
     )
-    assert isinstance(created, horsies.Ok), created
+    assert isinstance(created, perennial.Ok), created
     return created.value
 
 
@@ -574,35 +574,35 @@ CHILD_LOAD_FAILURE_TEXT: Final[str] = 'the module of the new release is not on t
 
 
 def _runs_in_a_child() -> bool:
-    """Whether this process is a child of `horsies worker`, which runs the module `horsies.core.worker.child_main`."""
+    """Whether this process is a child of `perennial worker`, which runs the module `perennial.core.worker.child_main`."""
     return pathlib.Path(sys.argv[0]).stem == 'child_main'
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     match name:
         case 'stops_app':
             return _build('body-stops')
         case 'awaitable_hook_app':
             return _build(
                 'body-stops-hook',
-                child_process_start=horsies.ChildProcessStart(
+                child_process_start=perennial.ChildProcessStart(
                     start_hook_that_gives_an_awaitable, max_duration=timedelta(seconds=10)
                 ),
             )
         case 'tracing_hook_app':
             return _build(
                 'body-stops-tracing-hook',
-                child_process_start=horsies.ChildProcessStart(
+                child_process_start=perennial.ChildProcessStart(
                     start_hook_that_traces_each_task, max_duration=timedelta(seconds=10)
                 ),
             )
         case 'raising_hook_app':
-            horsies_logger = logging.getLogger('horsies')
-            horsies_logger.addHandler(SlowStderrHandler())
-            horsies_logger.propagate = False
+            perennial_logger = logging.getLogger('perennial')
+            perennial_logger.addHandler(SlowStderrHandler())
+            perennial_logger.propagate = False
             return _build(
                 'body-stops-raising-hook',
-                child_process_start=horsies.ChildProcessStart(start_hook_that_raises, max_duration=timedelta(seconds=10)),
+                child_process_start=perennial.ChildProcessStart(start_hook_that_raises, max_duration=timedelta(seconds=10)),
             )
         case 'app_that_fails_to_load_in_a_child':
             if _runs_in_a_child():

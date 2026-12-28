@@ -37,7 +37,7 @@ async fn refuse_the_begins_of(fx: &TaskSendFixture, client: &Client, task: &str,
              CREATE FUNCTION public.refuse_the_begin() RETURNS trigger \
              LANGUAGE plpgsql AS $$ BEGIN \
              RAISE EXCEPTION '{THE_REFUSAL}' USING ERRCODE = '{sqlstate}'; END $$; \
-             CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON horsies.horsies_attempt_queue \
+             CREATE TRIGGER refuse_the_begins BEFORE UPDATE ON perennial.perennial_attempt_queue \
              FOR EACH ROW WHEN (OLD.state = 2 AND NEW.state = 3 \
                  AND NEW.task_name_id = {task_name_id}) \
              EXECUTE FUNCTION public.refuse_the_begin()"
@@ -48,7 +48,7 @@ async fn refuse_the_begins_of(fx: &TaskSendFixture, client: &Client, task: &str,
 
 async fn allow_the_begins(client: &Client) {
     client
-        .batch_execute("DROP TRIGGER refuse_the_begins ON horsies.horsies_attempt_queue")
+        .batch_execute("DROP TRIGGER refuse_the_begins ON perennial.perennial_attempt_queue")
         .await
         .expect("allow the begins again");
 }
@@ -182,8 +182,8 @@ async fn release(fx: &TaskSendFixture, run: Uuid) {
     let client = crate::test_support::connect(fx.pool.url()).await;
     let released: String = client
         .query_one(
-            "SELECT horsies.horsies_release_attempt(task_run_id, worker_id, claim_generation) \
-             FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            "SELECT perennial.perennial_release_attempt(task_run_id, worker_id, claim_generation) \
+             FROM perennial.perennial_attempt_queue WHERE task_run_id = $1",
             &[&run],
         )
         .await

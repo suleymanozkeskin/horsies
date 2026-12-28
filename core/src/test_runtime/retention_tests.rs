@@ -106,13 +106,13 @@ async fn close_and_drop_the_leaves(runtime: &TestRuntime) -> bool {
 
 async fn rows_of(database: &TestDatabase, table: &str, run: Uuid) -> i64 {
     let column = match table {
-        "horsies_workflow_runs" => "id",
+        "perennial_workflow_runs" => "id",
         _ => "workflow_run_id",
     };
     database
         .client()
         .query_one(
-            &format!("SELECT count(*) FROM horsies.{table} WHERE {column} = $1"),
+            &format!("SELECT count(*) FROM perennial.{table} WHERE {column} = $1"),
             &[&run],
         )
         .await
@@ -135,7 +135,7 @@ async fn replay_after_fact_leaf_dropped() {
 
     assert!(close_and_drop_the_leaves(&runtime).await, "a leaf dropped");
     assert_eq!(
-        rows_of(&database, "horsies_workflow_runs", run).await,
+        rows_of(&database, "perennial_workflow_runs", run).await,
         0,
         "the run row went with its leaf"
     );
@@ -204,7 +204,7 @@ async fn sealed_segment_steps(database: &TestDatabase, run: Uuid) -> Vec<String>
         .client()
         .query(
             "SELECT (step_seq, kind, state, task_run_id, input_digest, ended_at, ended_rank)::text \
-             FROM horsies.horsies_workflow_run_steps \
+             FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND segment = 1 ORDER BY step_seq",
             &[&run],
         )
@@ -238,7 +238,7 @@ async fn sealed_segments_immutable_and_retained_with_run() {
     let second: i64 = database
         .client()
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+            "SELECT count(*) FROM perennial.perennial_workflow_run_steps \
              WHERE workflow_run_id = $1 AND segment = 2",
             &[&run],
         )
@@ -257,7 +257,7 @@ async fn sealed_segments_immutable_and_retained_with_run() {
     assert!(close_and_drop_the_leaves(&runtime).await, "a leaf dropped");
     assert!(sealed_segment_steps(&database, run).await.is_empty());
     assert_eq!(
-        rows_of(&database, "horsies_workflow_run_steps", run).await,
+        rows_of(&database, "perennial_workflow_run_steps", run).await,
         0
     );
     runtime.close().await.expect("close");

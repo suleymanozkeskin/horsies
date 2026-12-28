@@ -20,15 +20,15 @@
 
 use std::io::Write;
 
-use horsies_core::frame_protocol::ChildExitCode;
 use napi_derive::napi;
+use perennial_core::frame_protocol::ChildExitCode;
 
 use crate::child::exit::child_process_exit;
 
 /// The line of the end of a lost seat: the cause and the code. Pure.
 fn seat_loss_line(cause: &str) -> String {
     format!(
-        "horsies child: {cause}; the child process ends with exit code {} (SEAT_LOST) so that its \
+        "perennial child: {cause}; the child process ends with exit code {} (SEAT_LOST) so that its \
          runs end as lost",
         ChildExitCode::SeatLost.code(),
     )
@@ -38,7 +38,7 @@ fn seat_loss_line(cause: &str) -> String {
 /// code. Pure.
 fn seat_setup_refused_line(cause: &str) -> String {
     format!(
-        "horsies child: {cause}; the child process ends before it is ready with exit code {} \
+        "perennial child: {cause}; the child process ends before it is ready with exit code {} \
          (BAD_ARGUMENTS) because it declares thread tasks and cannot start their seats",
         ChildExitCode::BadArguments.code(),
     )

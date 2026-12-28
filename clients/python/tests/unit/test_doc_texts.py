@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
-SPEC_STUBS = PYTHON_ROOT.parents[1] / 'spec' / 'python' / 'horsies'
-PACKAGE = PYTHON_ROOT / 'horsies'
+SPEC_STUBS = PYTHON_ROOT.parents[1] / 'spec' / 'python' / 'perennial'
+PACKAGE = PYTHON_ROOT / 'perennial'
 TOOL = PYTHON_ROOT / 'tools' / 'doc_texts.py'
 # Engine tuning: the check compared 807 texts when this value was set. The margin lets a few public names go without
 # a change here; a check that compares nothing, or only a part of the client, fails.
@@ -38,7 +38,7 @@ def test_every_public_name_carries_the_text_of_the_spec() -> None:
 
 def _planted(tmp_path: Path, module: str, old: str, new: str) -> str:
     """The output of the check on a copy of the package with one edit."""
-    package = tmp_path / 'horsies'
+    package = tmp_path / 'perennial'
     shutil.copytree(PACKAGE, package, ignore=shutil.ignore_patterns('__pycache__', '*.so'))
     source = (package / module).read_text()
     assert source.count(old) == 1, old

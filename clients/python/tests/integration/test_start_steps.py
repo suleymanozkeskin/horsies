@@ -8,9 +8,9 @@ from typing import Any, cast
 
 import pytest
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.flow_support import FlowError, Num, open_runtime, run_idle, run_state_of, task_run_count
 from tests.task_support import WEEK, shared_task
 
@@ -23,73 +23,73 @@ ABOVE_ONE_CALL = 1_001
 
 
 @shared_task('start_steps_halve', retention=WEEK)
-async def halve(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int, FlowError]:
+async def halve(attempt: perennial.AsyncAttempt, value: Num) -> perennial.TaskResult[int, FlowError]:
     _ = attempt
-    return horsies.Err(FlowError(why=f'odd:{value.n}')) if value.n % 2 else horsies.Ok(value.n // 2)
+    return perennial.Err(FlowError(why=f'odd:{value.n}')) if value.n % 2 else perennial.Ok(value.n // 2)
 
 
-def _text_of(outcome: horsies.sets.StepOutcome[int, FlowError]) -> str:
+def _text_of(outcome: perennial.sets.StepOutcome[int, FlowError]) -> str:
     match outcome:
-        case horsies.Completed(value):
+        case perennial.Completed(value):
             return str(value)
         case FlowError(why=why):
             return why
-        case horsies.NotCompleted(reason=reason):
+        case perennial.NotCompleted(reason=reason):
             return type(reason).__name__
 
 
-@horsies.durable_function(
-    'start_steps_fan_out', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(halve,)
+@perennial.durable_function(
+    'start_steps_fan_out', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK, other_targets=(halve,)
 )
-async def fan_out(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[list[str]]:
+async def fan_out(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[list[str]]:
     """Halves the numbers below `count`; the last one gets a deadline that passed long ago."""
-    items = [horsies.StepItem(Num(n=n)) for n in range(count - 1)]
-    late = horsies.StepItem(Num(n=count), start_by=horsies.FirstAttempt(LONG_AGO))
+    items = [perennial.StepItem(Num(n=n)) for n in range(count - 1)]
+    late = perennial.StepItem(Num(n=count), start_by=perennial.FirstAttempt(LONG_AGO))
     pending = await ctx.start_steps(halve, [*items, late])
-    return horsies.Ok([_text_of(outcome) for outcome in await ctx.wait_all_list(pending)])
+    return perennial.Ok([_text_of(outcome) for outcome in await ctx.wait_all_list(pending)])
 
 
-@horsies.durable_function(
-    'start_steps_count', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK,
+@perennial.durable_function(
+    'start_steps_count', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK,
     max_steps_per_segment=2_000,
 )
-async def start_and_count(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.WorkflowResult[int]:
+async def start_and_count(ctx: perennial.AsyncWorkflowContext, count: int) -> perennial.WorkflowResult[int]:
     """Starts `count` steps, and ends with the count of their `Pending`."""
-    return horsies.Ok(len(await ctx.start_steps(halve, [horsies.StepItem(Num(n=n)) for n in range(count)])))
+    return perennial.Ok(len(await ctx.start_steps(halve, [perennial.StepItem(Num(n=n)) for n in range(count)])))
 
 
-@horsies.durable_function(
-    'start_steps_bad_item', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+@perennial.durable_function(
+    'start_steps_bad_item', version=1, execution=perennial.Execution.SHARED, deadline=HOUR, retention=WEEK
 )
-async def with_a_bad_item(ctx: horsies.AsyncWorkflowContext, value: None) -> horsies.WorkflowResult[int]:
+async def with_a_bad_item(ctx: perennial.AsyncWorkflowContext, value: None) -> perennial.WorkflowResult[int]:
     _ = value
     # SAFETY: the test gives an input of another type than the task declares; the call must refuse it.
-    bad = cast('horsies.StepItem[Num]', horsies.StepItem(cast('Any', 'no number')))
-    return horsies.Ok(len(await ctx.start_steps(halve, [horsies.StepItem(Num(n=1)), bad])))
+    bad = cast('perennial.StepItem[Num]', perennial.StepItem(cast('Any', 'no number')))
+    return perennial.Ok(len(await ctx.start_steps(halve, [perennial.StepItem(Num(n=1)), bad])))
 
 
-DEFINITIONS = horsies.Definitions(tasks=(halve,), workflows=(fan_out, start_and_count, with_a_bad_item))
+DEFINITIONS = perennial.Definitions(tasks=(halve,), workflows=(fan_out, start_and_count, with_a_bad_item))
 
 
 async def test_the_answers_stand_in_item_order_and_a_refused_item_stops_no_other(db_url: str) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(fan_out, 6)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
-    assert ended == horsies.Completed(['0', 'odd:1', '1', 'odd:3', '2', 'DeadlinePassed'])
+    assert ended == perennial.Completed(['0', 'odd:1', '1', 'odd:3', '2', 'DeadlinePassed'])
 
 
 async def test_a_list_above_the_items_of_one_call_starts_each_step_once(db_url: str) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(start_and_count, ABOVE_ONE_CALL)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
         task_runs = await task_run_count(db_url)
-    assert ended == horsies.Completed(ABOVE_ONE_CALL)
+    assert ended == perennial.Completed(ABOVE_ONE_CALL)
     assert task_runs == ABOVE_ONE_CALL
 
 
@@ -97,10 +97,10 @@ async def test_an_empty_list_is_an_invalid_call(db_url: str) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(start_and_count, 0)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         state = await run_state_of(runtime, started.run)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
     assert 'start_steps takes 1..=10000 items, got 0' in state.quarantine.detail, state
 
 
@@ -108,10 +108,10 @@ async def test_an_item_that_does_not_encode_starts_no_step_and_the_defect_names_
     runtime = await open_runtime(DEFINITIONS, db_url)
     async with runtime:
         started = await runtime.app.start(with_a_bad_item, None)
-        assert isinstance(started, horsies.Started), started
+        assert isinstance(started, perennial.Started), started
         await run_idle(runtime)
         state = await run_state_of(runtime, started.run)
         task_runs = await task_run_count(db_url)
-    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert isinstance(state, perennial.WorkflowRunQuarantined), state
     assert 'the input of item 1 cannot be encoded' in state.quarantine.detail, state
     assert task_runs == 0

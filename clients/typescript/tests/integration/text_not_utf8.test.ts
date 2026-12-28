@@ -21,7 +21,7 @@ import {
   h,
   implement,
   ok,
-} from "horsies";
+} from "perennial-engine";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -146,7 +146,7 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       await pg.connect();
 
       try {
-        const tasks = await pg.query("SELECT count(*)::int AS n FROM horsies.horsies_task_runs");
+        const tasks = await pg.query("SELECT count(*)::int AS n FROM perennial.perennial_task_runs");
 
         assert.equal(Number(tasks.rows[0]?.n), 0);
       } finally {

@@ -1,7 +1,7 @@
 from datetime import timedelta
 
-from horsies import (
-    AsyncHorsies,
+from perennial import (
+    AsyncPerennial,
     Completed,
     Database,
     Definitions,
@@ -64,12 +64,12 @@ def current_quarantine(status: WorkflowRunState) -> Quarantine | None:
 OUTCOME_WAIT = timedelta(milliseconds=100)
 
 
-def create_id_only_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-    return AsyncHorsies.create(Definitions(), database=Database(url=database_url))
+def create_id_only_app(database_url: str) -> Ok[AsyncPerennial] | Err[InvalidConfig]:
+    return AsyncPerennial.create(Definitions(), database=Database(url=database_url))
 
 
 async def resolve_workflow_run(
-    app: AsyncHorsies, run_id: WorkflowRunId
+    app: AsyncPerennial, run_id: WorkflowRunId
 ) -> Ok[tuple[EncodedWorkflowRef, WorkflowRunFacts]] | Err[InspectionRefusal]:
     """The typed ref and the state of the workflow run that `run_id` names, whatever its form."""
     match await app.workflow_run(run_id):
@@ -84,7 +84,7 @@ async def resolve_workflow_run(
             return Err(InspectionRefusal(run_id=run_id.to_text(), code=reason.code.value, detail=reason.detail))
 
 
-async def _read_input_view(app: AsyncHorsies, ref: EncodedWorkflowRef) -> StoredValueView:
+async def _read_input_view(app: AsyncPerennial, ref: EncodedWorkflowRef) -> StoredValueView:
     match await app.input(ref):
         case Found(encoded):
             return ReadableValue(text=encoded.text, size_bytes=encoded.size_bytes)
@@ -98,7 +98,7 @@ async def _read_input_view(app: AsyncHorsies, ref: EncodedWorkflowRef) -> Stored
             return UnreadableValue(reason=f"refused: {reason.code.value}")
 
 
-async def _summarize_outcome(app: AsyncHorsies, ref: EncodedWorkflowRef) -> str:
+async def _summarize_outcome(app: AsyncPerennial, ref: EncodedWorkflowRef) -> str:
     match await app.wait(ref, max_wait=OUTCOME_WAIT):
         case Completed(encoded):
             return f"COMPLETED ({encoded.size_bytes} bytes): {encoded.text}"
@@ -136,7 +136,7 @@ def _summarize_quarantine(state: WorkflowRunFacts) -> QuarantineSummary | None:
     )
 
 
-async def diagnose_ticket_run(app: AsyncHorsies, raw_run_id: str) -> DiagnosisResult:
+async def diagnose_ticket_run(app: AsyncPerennial, raw_run_id: str) -> DiagnosisResult:
     match WorkflowRunId.parse(raw_run_id):
         case Ok(wf_id):
             pass

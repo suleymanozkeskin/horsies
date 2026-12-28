@@ -1,6 +1,6 @@
 //! Scenario GRF-01 publish_as: a graph node publishes its output value with its node completion.
 
-use horsies::{
+use perennial::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphRunRef, GraphSpec, NoError, PublishedValue, Retry, Task, TaskRunRef, TaskSpec, Worker,
 };
@@ -29,7 +29,7 @@ macro_rules! async_program {
 
             pub struct Produce;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for Produce {
                 const NAME: &'static str = "grf01_publish_produce";
                 type Input = NodeIn;
@@ -54,7 +54,7 @@ macro_rules! async_program {
 
             pub struct AfterTask;
 
-            #[horsies::task]
+            #[perennial::task]
             impl Task for AfterTask {
                 const NAME: &'static str = "grf01_publish_after";
                 type Input = NodeIn;
@@ -74,7 +74,7 @@ macro_rules! async_program {
 
             pub struct PublishGraph;
 
-            #[horsies::workflow]
+            #[perennial::workflow]
             impl Graph for PublishGraph {
                 const NAME: &'static str = "grf01_publish_graph";
                 const VERSION: u16 = 1;
@@ -115,7 +115,7 @@ macro_rules! async_program {
                 PublishGraph::call(input)
             }
 
-            pub fn produce_definition() -> horsies::DefinitionRef<TaskRunRef<NodeIn, i64, NoError>>
+            pub fn produce_definition() -> perennial::DefinitionRef<TaskRunRef<NodeIn, i64, NoError>>
             {
                 Produce::definition()
             }
@@ -154,14 +154,14 @@ pub fn publish_graph_call(mode: Mode, input: NodeIn) -> GraphCall<NodeIn, i64> {
 
 pub type PublishGraphRef = GraphRunRef<NodeIn, i64>;
 
-pub fn publish_graph_ref(id: horsies::WorkflowRunId) -> PublishGraphRef {
+pub fn publish_graph_ref(id: perennial::WorkflowRunId) -> PublishGraphRef {
     isolated::PublishGraph::ref_of(id)
 }
 
-pub fn produce_ref(id: horsies::TaskRunId) -> TaskRunRef<NodeIn, i64, NoError> {
+pub fn produce_ref(id: perennial::TaskRunId) -> TaskRunRef<NodeIn, i64, NoError> {
     isolated::Produce::ref_of(id)
 }
 
-pub fn produce_definition() -> horsies::DefinitionRef<TaskRunRef<NodeIn, i64, NoError>> {
+pub fn produce_definition() -> perennial::DefinitionRef<TaskRunRef<NodeIn, i64, NoError>> {
     isolated::produce_definition()
 }

@@ -204,7 +204,7 @@ struct EngineField {
 
 #[derive(Serialize)]
 enum EngineVariant {
-    #[serde(rename = "__horsies_x")]
+    #[serde(rename = "__perennial_x")]
     One(u8),
 }
 
@@ -505,7 +505,7 @@ fn a_user_value_has_its_two_rules_in_the_order_of_the_text() {
         serde_json::json!([engine(), deep()]).to_string(),
         serde_json::json!([deep(), engine()]).to_string(),
         nested(MAX_VALUE_JSON_DEPTH).to_string(),
-        serde_json::json!({"a": {"__horsies_x": deep()}}).to_string(),
+        serde_json::json!({"a": {"__perennial_x": deep()}}).to_string(),
     ];
     for text in values {
         let expected = check_json_text_with(&text, TextRule::UserValue);
@@ -597,7 +597,7 @@ fn a_key_with_the_hash_of_another_key_is_no_repeat() {
 /// token, which every serde buffering path then rejects for a typed float.
 /// The flag applies to the whole build graph, so turning it on here would
 /// break `#[serde(flatten)]`, `#[serde(tag)]` and `#[serde(untagged)]`
-/// containers in consumer crates that horsies never sees. It stays behind
+/// containers in consumer crates that Perennial never sees. It stays behind
 /// the off-by-default `arbitrary-precision` feature.
 #[cfg(not(feature = "arbitrary-precision"))]
 #[test]
@@ -860,7 +860,7 @@ mod user_value_rules {
         #[derive(Serialize)]
         #[allow(non_snake_case, non_camel_case_types, dead_code)]
         enum Named {
-            __horsies_variant(u8),
+            __perennial_variant(u8),
             Tuple(u8, u8),
             Struct { __builtin_task_code__: u8 },
         }
@@ -872,7 +872,7 @@ mod user_value_rules {
             encoded(&Holds {
                 __h_task_result__: 1,
             }),
-            encoded(&Named::__horsies_variant(1)),
+            encoded(&Named::__perennial_variant(1)),
             encoded(&Named::Struct {
                 __builtin_task_code__: 1,
             }),

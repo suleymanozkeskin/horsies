@@ -1,15 +1,15 @@
 //! `JsValueCodec` and `JsStoredValueTypeCheck`: adapt synchronous JavaScript
-//! callbacks (via `JsCallback::call_sync`) to `horsies_core::values::ValueCodec`
-//! and `horsies_core::host::StoredValueTypeCheck`, wrapped in
-//! `horsies_core::host::with_host_callback_mark`.
+//! callbacks (via `JsCallback::call_sync`) to `perennial_core::values::ValueCodec`
+//! and `perennial_core::host::StoredValueTypeCheck`, wrapped in
+//! `perennial_core::host::with_host_callback_mark`.
 
 use std::sync::Arc;
 
-use horsies_core::check::CheckText;
-use horsies_core::host::{with_host_callback_mark, StoredValueTypeCheck, TypeMismatch};
-use horsies_core::values::{CodecContext, CodecRaised, ValueCodec};
 use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
 use napi_derive::napi;
+use perennial_core::check::CheckText;
+use perennial_core::host::{with_host_callback_mark, StoredValueTypeCheck, TypeMismatch};
+use perennial_core::values::{CodecContext, CodecRaised, ValueCodec};
 
 use crate::call::callback::{CallbackFailure, JsCallback};
 
@@ -29,7 +29,7 @@ pub struct NativeCodecAnswer {
     pub data: Option<Uint8Array>,
 }
 
-/// TypeScript `ValueCodec` adapter implementing `horsies_core::values::ValueCodec`.
+/// TypeScript `ValueCodec` adapter implementing `perennial_core::values::ValueCodec`.
 pub struct JsValueCodec {
     callback: JsCallback<NativeCodecArg, NativeCodecAnswer>,
 }

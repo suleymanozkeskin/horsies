@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { fileSystemCall, readDocFile, readDocRoot, readRoot, WALK_BOUNDS, walkFailedText } from "./pages.ts";
 
-const repository = realpathSync(mkdtempSync(join(tmpdir(), "horsies-docs-pages-test-")));
+const repository = realpathSync(mkdtempSync(join(tmpdir(), "perennial-docs-pages-test-")));
 
 afterAll(() => {
   rmSync(repository, { recursive: true, force: true });

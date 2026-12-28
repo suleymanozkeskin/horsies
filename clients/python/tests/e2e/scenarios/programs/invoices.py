@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
-import horsies
+import perennial
 
-import horsies.sets
+import perennial.sets
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BODY_TIMEOUT,
@@ -49,7 +49,7 @@ SEATS_PER_SHARED_PROCESS: Final = 8
 RATE_BUSY: Final = 'RATE_BUSY'
 
 
-class RateBusy(horsies.Error, code=RATE_BUSY):
+class RateBusy(perennial.Error, code=RATE_BUSY):
     invoice_id: str
 
 
@@ -94,9 +94,9 @@ class ManyIn:
 class ReviewIn:
     invoice_id: str
     merge_value: int
-    merge_outcome: horsies.sets.NodeOutcome[int, RateBusy]
-    failed: tuple[horsies.sets.NodeOutcome[int, RateBusy], ...]
-    tax_chain: horsies.sets.NodeOutcome[int, RateBusy]
+    merge_outcome: perennial.sets.NodeOutcome[int, RateBusy]
+    failed: tuple[perennial.sets.NodeOutcome[int, RateBusy], ...]
+    tax_chain: perennial.sets.NodeOutcome[int, RateBusy]
 
 
 @dataclass(frozen=True)
@@ -111,11 +111,11 @@ class ReviewReport:
 def end_label(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
     """The code of a node outcome as the review reports it."""
     match outcome:
-        case horsies.Completed():
+        case perennial.Completed():
             return 'COMPLETED'
         case RateBusy():
             return RATE_BUSY
-        case horsies.NotCompleted(reason=reason):
+        case perennial.NotCompleted(reason=reason):
             return str(reason.code)
         case _:
             return f'UNEXPECTED {type(outcome).__name__}'
@@ -124,16 +124,16 @@ def end_label(outcome: object) -> str:  # SAFETY: `outcome` is a value of any ty
 @dataclass(frozen=True)
 class Program:
     mode: Mode
-    definitions: horsies.Definitions
-    invoice_dag: horsies.Graph[InvoiceIn, ReviewReport]
-    solo_graph: horsies.Graph[InvoiceIn, int]
-    failing_chain: horsies.Graph[InvoiceIn, int]
-    chain_step: horsies.Task[ScalarIn, int, Any]
-    pair_step: horsies.Task[PairIn, int, Any]
-    many_step: horsies.Task[ManyIn, int, Any]
-    tax_raiser: horsies.Task[ScalarIn, int, Any]
-    rate_lookup: horsies.Task[ScalarIn, int, Any]
-    review_task: horsies.Task[ReviewIn, ReviewReport, Any]
+    definitions: perennial.Definitions
+    invoice_dag: perennial.Graph[InvoiceIn, ReviewReport]
+    solo_graph: perennial.Graph[InvoiceIn, int]
+    failing_chain: perennial.Graph[InvoiceIn, int]
+    chain_step: perennial.Task[ScalarIn, int, Any]
+    pair_step: perennial.Task[PairIn, int, Any]
+    many_step: perennial.Task[ManyIn, int, Any]
+    tax_raiser: perennial.Task[ScalarIn, int, Any]
+    rate_lookup: perennial.Task[ScalarIn, int, Any]
+    review_task: perennial.Task[ReviewIn, ReviewReport, Any]
 
 
 def key_of(invoice_id: str, label: str) -> str:
@@ -143,10 +143,10 @@ def key_of(invoice_id: str, label: str) -> str:
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    rate_retry = horsies.Retry.fixed(max_attempts=RATE_ATTEMPTS, delay=RETRY_DELAY, on=(RateBusy,))
+    rate_retry = perennial.Retry.fixed(max_attempts=RATE_ATTEMPTS, delay=RETRY_DELAY, on=(RateBusy,))
 
-    @horsies.task('grf01_chain_step', execution=execution, timeout=GATED_BODY_TIMEOUT)
-    async def chain_step(attempt: horsies.AsyncAttempt, value: ScalarIn) -> horsies.TaskResult[int, RateBusy]:
+    @perennial.task('grf01_chain_step', execution=execution, timeout=GATED_BODY_TIMEOUT)
+    async def chain_step(attempt: perennial.AsyncAttempt, value: ScalarIn) -> perennial.TaskResult[int, RateBusy]:
         key = key_of(value.invoice_id, value.label)
         await ledger.record_start_async('node', key, facts_of(attempt))
         if value.gated:
@@ -154,42 +154,42 @@ def program(mode: Mode) -> Program:
             if closed is not None:
                 raise RuntimeError(f'node {key}: the gate {closed.gate} was never opened')
         await ledger.apply_effect_async('node', key, facts_of(attempt))
-        return horsies.Ok(value.base + value.parent)
+        return perennial.Ok(value.base + value.parent)
 
-    @horsies.task('grf01_pair_step', execution=execution, timeout=BODY_TIMEOUT)
-    async def pair_step(attempt: horsies.AsyncAttempt, value: PairIn) -> horsies.TaskResult[int, RateBusy]:
+    @perennial.task('grf01_pair_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def pair_step(attempt: perennial.AsyncAttempt, value: PairIn) -> perennial.TaskResult[int, RateBusy]:
         key = key_of(value.invoice_id, value.label)
         await ledger.record_start_async('node', key, facts_of(attempt))
         await ledger.apply_effect_async('node', key, facts_of(attempt))
-        return horsies.Ok(value.base + value.left + value.right)
+        return perennial.Ok(value.base + value.left + value.right)
 
-    @horsies.task('grf01_many_step', execution=execution, timeout=BODY_TIMEOUT)
-    async def many_step(attempt: horsies.AsyncAttempt, value: ManyIn) -> horsies.TaskResult[int, RateBusy]:
+    @perennial.task('grf01_many_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def many_step(attempt: perennial.AsyncAttempt, value: ManyIn) -> perennial.TaskResult[int, RateBusy]:
         key = key_of(value.invoice_id, value.label)
         await ledger.record_start_async('node', key, facts_of(attempt))
         await ledger.apply_effect_async('node', key, facts_of(attempt))
-        return horsies.Ok(value.base + sum(value.upstream))
+        return perennial.Ok(value.base + sum(value.upstream))
 
-    @horsies.task('grf01_tax_raiser', execution=execution, timeout=BODY_TIMEOUT)
-    async def tax_raiser(attempt: horsies.AsyncAttempt, value: ScalarIn) -> horsies.TaskResult[int, RateBusy]:
+    @perennial.task('grf01_tax_raiser', execution=execution, timeout=BODY_TIMEOUT)
+    async def tax_raiser(attempt: perennial.AsyncAttempt, value: ScalarIn) -> perennial.TaskResult[int, RateBusy]:
         await ledger.record_start_async('node', key_of(value.invoice_id, value.label), facts_of(attempt))
         raise RuntimeError(f'tax service refused {value.invoice_id}')
 
-    @horsies.task('grf01_rate_lookup', execution=execution, timeout=BODY_TIMEOUT, retry=rate_retry)
-    async def rate_lookup(attempt: horsies.AsyncAttempt, value: ScalarIn) -> horsies.TaskResult[int, RateBusy]:
+    @perennial.task('grf01_rate_lookup', execution=execution, timeout=BODY_TIMEOUT, retry=rate_retry)
+    async def rate_lookup(attempt: perennial.AsyncAttempt, value: ScalarIn) -> perennial.TaskResult[int, RateBusy]:
         await ledger.record_start_async('node', key_of(value.invoice_id, value.label), facts_of(attempt))
-        return horsies.Err(RateBusy(invoice_id=value.invoice_id))
+        return perennial.Err(RateBusy(invoice_id=value.invoice_id))
 
-    @horsies.task('grf01_review', execution=execution, timeout=BODY_TIMEOUT)
-    async def review_task(attempt: horsies.AsyncAttempt, value: ReviewIn) -> horsies.TaskResult[ReviewReport, RateBusy]:
+    @perennial.task('grf01_review', execution=execution, timeout=BODY_TIMEOUT)
+    async def review_task(attempt: perennial.AsyncAttempt, value: ReviewIn) -> perennial.TaskResult[ReviewReport, RateBusy]:
         key = key_of(value.invoice_id, 'review')
         await ledger.record_start_async('node', key, facts_of(attempt))
         await ledger.apply_effect_async('node', key, facts_of(attempt))
-        return horsies.Ok(
+        return perennial.Ok(
             ReviewReport(
                 invoice_id=value.invoice_id,
                 merge_value=value.merge_value,
-                merge_completed=isinstance(value.merge_outcome, horsies.Completed),
+                merge_completed=isinstance(value.merge_outcome, perennial.Completed),
                 failed=tuple(end_label(o) for o in value.failed),
                 tax_chain=end_label(value.tax_chain),
             )
@@ -200,78 +200,78 @@ def program(mode: Mode) -> Program:
     ) -> ScalarIn:
         return ScalarIn(invoice_id=value.invoice_id, label=label, base=base, parent=parent, gated=gated)
 
-    @horsies.graph(
+    @perennial.graph(
         'grf01_invoice_dag', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
-    def invoice_dag(g: horsies.GraphBuilder, value: InvoiceIn) -> horsies.GraphEnd[ReviewReport]:
+    def invoice_dag(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[ReviewReport]:
         inv = value.invoice_id
         # A chain of three.
         fetch = g.task('fetch', chain_step, scalar(value, 'fetch', 1, 0, gated=True))
-        validate = g.task('validate', chain_step, scalar(value, 'validate', 10, fetch.value()), waits_for=horsies.AllOf(fetch))
-        enrich = g.task('enrich', chain_step, scalar(value, 'enrich', 100, validate.value()), waits_for=horsies.AllOf(validate))
+        validate = g.task('validate', chain_step, scalar(value, 'validate', 10, fetch.value()), waits_for=perennial.AllOf(fetch))
+        enrich = g.task('enrich', chain_step, scalar(value, 'enrich', 100, validate.value()), waits_for=perennial.AllOf(validate))
         # A fan-out of four from the end of the chain.
         line_a, line_b, line_c, line_d = (
-            g.task(f'line_{name}', chain_step, scalar(value, f'line_{name}', base, enrich.value()), waits_for=horsies.AllOf(enrich))
+            g.task(f'line_{name}', chain_step, scalar(value, f'line_{name}', base, enrich.value()), waits_for=perennial.AllOf(enrich))
             for name, base in (('a', 1000), ('b', 2000), ('c', 3000), ('d', 4000))
         )
         # A diamond: left and right from line_a, joined by merge, which reads both values.
-        left = g.task('left', chain_step, scalar(value, 'left', 5, line_a.value()), waits_for=horsies.AllOf(line_a))
-        right = g.task('right', chain_step, scalar(value, 'right', 6, line_a.value()), waits_for=horsies.AllOf(line_a))
+        left = g.task('left', chain_step, scalar(value, 'left', 5, line_a.value()), waits_for=perennial.AllOf(line_a))
+        right = g.task('right', chain_step, scalar(value, 'right', 6, line_a.value()), waits_for=perennial.AllOf(line_a))
         merge = g.task(
             'merge', pair_step, PairIn(invoice_id=inv, label='merge', base=7, left=left.value(), right=right.value()),
-            waits_for=horsies.AllOf(left, right),
+            waits_for=perennial.AllOf(left, right),
         )
         # A three-level DAG: l1_x and l1_y into l2; l2 and merge into l3.
-        l1_x = g.task('l1_x', chain_step, scalar(value, 'l1_x', 20, line_b.value()), waits_for=horsies.AllOf(line_b))
-        l1_y = g.task('l1_y', chain_step, scalar(value, 'l1_y', 30, line_c.value()), waits_for=horsies.AllOf(line_c))
+        l1_x = g.task('l1_x', chain_step, scalar(value, 'l1_x', 20, line_b.value()), waits_for=perennial.AllOf(line_b))
+        l1_y = g.task('l1_y', chain_step, scalar(value, 'l1_y', 30, line_c.value()), waits_for=perennial.AllOf(line_c))
         l2 = g.task(
-            'l2', many_step, ManyIn(invoice_id=inv, label='l2', base=40, upstream=horsies.values_of([l1_x, l1_y])),
-            waits_for=horsies.AllOf(l1_x, l1_y),
+            'l2', many_step, ManyIn(invoice_id=inv, label='l2', base=40, upstream=perennial.values_of([l1_x, l1_y])),
+            waits_for=perennial.AllOf(l1_x, l1_y),
         )
         l3 = g.task(
             'l3', pair_step, PairIn(invoice_id=inv, label='l3', base=50, left=l2.value(), right=merge.value()),
-            waits_for=horsies.AllOf(l2, merge),
+            waits_for=perennial.AllOf(l2, merge),
         )
         # A node that raises, and two nodes after it that are skipped one after the other.
-        bad_tax = g.task('bad_tax', tax_raiser, scalar(value, 'bad_tax', 0, line_d.value()), waits_for=horsies.AllOf(line_d))
-        post_tax = g.task('post_tax', chain_step, scalar(value, 'post_tax', 0, bad_tax.value()), waits_for=horsies.AllOf(bad_tax))
+        bad_tax = g.task('bad_tax', tax_raiser, scalar(value, 'bad_tax', 0, line_d.value()), waits_for=perennial.AllOf(line_d))
+        post_tax = g.task('post_tax', chain_step, scalar(value, 'post_tax', 0, bad_tax.value()), waits_for=perennial.AllOf(bad_tax))
         ledger_tax = g.task(
-            'ledger_tax', chain_step, scalar(value, 'ledger_tax', 0, post_tax.value()), waits_for=horsies.AllOf(post_tax)
+            'ledger_tax', chain_step, scalar(value, 'ledger_tax', 0, post_tax.value()), waits_for=perennial.AllOf(post_tax)
         )
         # A node that exhausts the attempts of its declared error.
-        rate = g.task('rate_lookup', rate_lookup, scalar(value, 'rate_lookup', 0, enrich.value()), waits_for=horsies.AllOf(enrich))
+        rate = g.task('rate_lookup', rate_lookup, scalar(value, 'rate_lookup', 0, enrich.value()), waits_for=perennial.AllOf(enrich))
         # The review reads a value and an outcome of one parent, and the outcomes of the failed and skipped nodes.
         review = g.task(
             'review', review_task,
             ReviewIn(
                 invoice_id=inv, merge_value=merge.value(), merge_outcome=merge.outcome(),
-                failed=horsies.outcomes_of([bad_tax, rate]), tax_chain=ledger_tax.outcome(),
+                failed=perennial.outcomes_of([bad_tax, rate]), tax_chain=ledger_tax.outcome(),
             ),
-            waits_for=horsies.AllOf(merge, bad_tax.ended(), rate.ended(), ledger_tax.ended()),
+            waits_for=perennial.AllOf(merge, bad_tax.ended(), rate.ended(), ledger_tax.ended()),
         )
-        return g.end(output=review, completes_when=horsies.AllOf(l3, review))
+        return g.end(output=review, completes_when=perennial.AllOf(l3, review))
 
-    @horsies.graph(
+    @perennial.graph(
         'grf01_solo_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
-    def solo_graph(g: horsies.GraphBuilder, value: InvoiceIn) -> horsies.GraphEnd[int]:
+    def solo_graph(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[int]:
         solo = g.task('solo', chain_step, scalar(value, 'solo', 7, 35))
-        return g.end(output=solo, completes_when=horsies.AllOf(solo))
+        return g.end(output=solo, completes_when=perennial.AllOf(solo))
 
-    @horsies.graph(
+    @perennial.graph(
         'grf01_failing_chain', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(InvoiceIn(invoice_id='check'),),
     )
-    def failing_chain(g: horsies.GraphBuilder, value: InvoiceIn) -> horsies.GraphEnd[int]:
+    def failing_chain(g: perennial.GraphBuilder, value: InvoiceIn) -> perennial.GraphEnd[int]:
         c1 = g.task('c1', chain_step, scalar(value, 'c1', 1, 0))
-        c2 = g.task('c2', tax_raiser, scalar(value, 'c2', 0, c1.value()), waits_for=horsies.AllOf(c1))
-        c3 = g.task('c3', chain_step, scalar(value, 'c3', 0, c2.value()), waits_for=horsies.AllOf(c2))
-        c4 = g.task('c4', chain_step, scalar(value, 'c4', 0, c3.value()), waits_for=horsies.AllOf(c3))
-        return g.end(output=c4, completes_when=horsies.AllOf(c4))
+        c2 = g.task('c2', tax_raiser, scalar(value, 'c2', 0, c1.value()), waits_for=perennial.AllOf(c1))
+        c3 = g.task('c3', chain_step, scalar(value, 'c3', 0, c2.value()), waits_for=perennial.AllOf(c2))
+        c4 = g.task('c4', chain_step, scalar(value, 'c4', 0, c3.value()), waits_for=perennial.AllOf(c3))
+        return g.end(output=c4, completes_when=perennial.AllOf(c4))
 
-    definitions = horsies.Definitions(
+    definitions = perennial.Definitions(
         tasks=(chain_step, pair_step, many_step, tax_raiser, rate_lookup, review_task),
         workflows=(invoice_dag, solo_graph, failing_chain),
     )
@@ -282,12 +282,12 @@ def program(mode: Mode) -> Program:
     )
 
 
-def _app(mode: Mode) -> horsies.AsyncHorsies:
+def _app(mode: Mode) -> perennial.AsyncPerennial:
     worker = mixed_worker(f'grf01-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
     return worker_app(program(mode).definitions, worker)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     """`app_<mode>`: the async worker app. Modes: isolated, shared_async."""
     for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC):
         if name == f'app_{mode.value}':

@@ -13,7 +13,7 @@ import {
   ok,
   Queue,
   Retention,
-} from "../../horsies/src/index.ts";
+} from "../../perennial/src/index.ts";
 
 const STEP_QUEUE = Queue("live_step_queue_work", { priority: 50 });
 

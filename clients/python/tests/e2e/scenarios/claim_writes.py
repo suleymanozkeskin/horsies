@@ -28,7 +28,7 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import TupleRow
 
-import horsies
+import perennial
 from tests.ss_support import uuid_of
 
 BODY_ENDED: Final = 19
@@ -46,7 +46,7 @@ class ClaimState(Enum):
 
 
 class WriteAnswer(Enum):
-    """The answer of horsies to a write under a claim."""
+    """The answer of Perennial to a write under a claim."""
 
     APPLIED = 'APPLIED'
     ALREADY_APPLIED = 'ALREADY_APPLIED'
@@ -124,19 +124,19 @@ class SeenRelease:
     after: QueueRow
 
 
-def attempt_claim(url: str, run: horsies.AnyTaskRunRef) -> AttemptClaim:
+def attempt_claim(url: str, run: perennial.AnyTaskRunRef) -> AttemptClaim:
     """The claim that holds the attempt of `run` now; a run whose attempt no worker holds fails."""
     claim = find_attempt_claim(url, run)
     assert claim is not None, f'no worker holds the attempt of {run.id}'
     return claim
 
 
-def find_attempt_claim(url: str, run: horsies.AnyTaskRunRef) -> AttemptClaim | None:
+def find_attempt_claim(url: str, run: perennial.AnyTaskRunRef) -> AttemptClaim | None:
     """The claim that holds the attempt of `run` now, or `None` while no worker holds it."""
     task_run_id = uuid_of(run)
     with psycopg.connect(url, autocommit=True) as connection:
         row = connection.execute(
-            'SELECT retention_class_id, state, worker_id, claim_generation, attempt FROM horsies.horsies_attempt_queue'
+            'SELECT retention_class_id, state, worker_id, claim_generation, attempt FROM perennial.perennial_attempt_queue'
             ' WHERE task_run_id = %s AND state IN (2, 3)',
             (task_run_id,),
         ).fetchone()
@@ -148,13 +148,13 @@ def find_attempt_claim(url: str, run: horsies.AnyTaskRunRef) -> AttemptClaim | N
     )
 
 
-def wake_up_claim(url: str, run: horsies.AnyWorkflowRunRef) -> WakeUpClaim:
+def wake_up_claim(url: str, run: perennial.AnyWorkflowRunRef) -> WakeUpClaim:
     """The claim that holds the begun wake-up of `run` now."""
     workflow_run_id = uuid_of(run)
     row = _one_row(
         url,
-        'SELECT r.retention_class_id, q.worker_id, q.claim_generation FROM horsies.horsies_wake_up_queue q'
-        ' JOIN horsies.horsies_workflow_runs r ON r.id = q.workflow_run_id'
+        'SELECT r.retention_class_id, q.worker_id, q.claim_generation FROM perennial.perennial_wake_up_queue q'
+        ' JOIN perennial.perennial_workflow_runs r ON r.id = q.workflow_run_id'
         ' WHERE q.workflow_run_id = %s AND q.state = 2 AND r.wake_up_state = 2',
         (workflow_run_id,),
         what=f'the claim of the wake-up of {run.id}',
@@ -169,7 +169,7 @@ def inline_attempt(url: str, wake_up: WakeUpClaim, number: int) -> InlineAttempt
     row = _one_row(
         url,
         'SELECT s.task_run_id, t.task_name_id, s.inline_attempt_claimed_at, s.inline_attempt_began_at'
-        ' FROM horsies.horsies_workflow_run_steps s JOIN horsies.horsies_task_runs t ON t.id = s.task_run_id'
+        ' FROM perennial.perennial_workflow_run_steps s JOIN perennial.perennial_task_runs t ON t.id = s.task_run_id'
         ' WHERE s.workflow_run_id = %s AND s.inline_attempt_claim_generation = %s',
         (wake_up.workflow_run_id, wake_up.claim_generation),
         what=f'the inline step that wake-up {wake_up.claim_generation} of {wake_up.workflow_run_id} runs',
@@ -185,7 +185,7 @@ def end_attempt(url: str, claim: AttemptClaim) -> WriteAnswer:
     """The end of a queued attempt whose body returned with success, sent under `claim`."""
     return _answer(
         url,
-        'SELECT write_status FROM horsies.horsies_end_task_run_batch(p_task_run_ids => ARRAY[%s::uuid],'
+        'SELECT write_status FROM perennial.perennial_end_task_run_batch(p_task_run_ids => ARRAY[%s::uuid],'
         ' p_retention_class_ids => ARRAY[%s::smallint], p_ended_bys => ARRAY[1::smallint],'
         ' p_outcomes => ARRAY[1::smallint], p_worker_ids => ARRAY[%s::integer],'
         ' p_claim_generations => ARRAY[%s::bigint], p_attempts => ARRAY[%s::smallint],'
@@ -201,7 +201,7 @@ def end_inline_attempt(url: str, attempt: InlineAttempt) -> WriteAnswer:
     """The end of an inline step attempt whose body returned with success, sent with the facts of `attempt`."""
     return _answer(
         url,
-        'SELECT write_status FROM horsies.horsies_end_task_run_batch(p_task_run_ids => ARRAY[%s::uuid],'
+        'SELECT write_status FROM perennial.perennial_end_task_run_batch(p_task_run_ids => ARRAY[%s::uuid],'
         ' p_retention_class_ids => ARRAY[%s::smallint], p_ended_bys => ARRAY[1::smallint],'
         ' p_outcomes => ARRAY[1::smallint], p_worker_ids => ARRAY[%s::integer],'
         ' p_claim_generations => ARRAY[%s::bigint], p_attempts => ARRAY[%s::smallint],'
@@ -221,24 +221,24 @@ def end_wake_up(url: str, claim: WakeUpClaim) -> WriteAnswer:
     """The end of a wake-up whose run waits, sent under `claim`."""
     return _answer(
         url,
-        'SELECT horsies.horsies_release_wake_up(%s::uuid, %s::smallint, %s::integer, %s::bigint, %s::smallint)',
+        'SELECT perennial.perennial_release_wake_up(%s::uuid, %s::smallint, %s::integer, %s::bigint, %s::smallint)',
         (claim.workflow_run_id, claim.retention_class_id, claim.worker_id, claim.claim_generation, SUSPENDED),
     )
 
 
 def release_function(url: str) -> str:
     """The SQL function with which a worker gives back a claim that reached no child process. A core that has no
-    `horsies_release_unreached_attempt` uses `horsies_release_attempt`."""
+    `perennial_release_unreached_attempt` uses `perennial_release_attempt`."""
     (has_newer,) = _one_row(
-        url, "SELECT to_regproc('horsies.horsies_release_unreached_attempt') IS NOT NULL", (), what='the release function'
+        url, "SELECT to_regproc('perennial.perennial_release_unreached_attempt') IS NOT NULL", (), what='the release function'
     )
-    return 'horsies_release_unreached_attempt' if has_newer else 'horsies_release_attempt'
+    return 'perennial_release_unreached_attempt' if has_newer else 'perennial_release_attempt'
 
 
 def release_attempt(url: str, claim: AttemptClaim) -> SeenRelease:
     """The release of a claim that reached no child process, with no delay, sent under `claim`. One transaction holds the
     queue row from the first read to the second one, so no other write comes between them."""
-    release = sql.SQL('SELECT horsies.{}(%s::uuid, %s::integer, %s::bigint, NULL)').format(
+    release = sql.SQL('SELECT perennial.{}(%s::uuid, %s::integer, %s::bigint, NULL)').format(
         sql.Identifier(release_function(url))
     )
     with psycopg.connect(url) as connection:
@@ -253,7 +253,7 @@ def _held_queue_row(connection: psycopg.Connection[TupleRow], task_run_id: uuid.
     """The queue row of `task_run_id`, locked until the transaction of `connection` ends."""
     row = connection.execute(
         'SELECT state, worker_id, claim_generation, claimed_at, begun_at, due_at, attempt, claims'
-        ' FROM horsies.horsies_attempt_queue WHERE task_run_id = %s FOR UPDATE',
+        ' FROM perennial.perennial_attempt_queue WHERE task_run_id = %s FOR UPDATE',
         (task_run_id,),
     ).fetchone()
     assert row is not None, f'the queue holds no row of {task_run_id}'

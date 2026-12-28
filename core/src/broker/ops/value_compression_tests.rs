@@ -9,7 +9,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 /// `table.column`. The columns of the partitions are among them.
 const COLUMNS_WITHOUT_LZ4: &str = "SELECT c.relname || '.' || a.attname \
      FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid \
-     WHERE c.relnamespace = 'horsies'::regnamespace AND c.relkind IN ('r', 'p') \
+     WHERE c.relnamespace = 'perennial'::regnamespace AND c.relkind IN ('r', 'p') \
        AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = 'bytea'::regtype \
        AND a.attcompression::text <> 'l' \
      ORDER BY 1";
@@ -17,7 +17,7 @@ const COLUMNS_WITHOUT_LZ4: &str = "SELECT c.relname || '.' || a.attname \
 /// The partitions of the schema that have a `bytea` column.
 const PARTITIONS_WITH_VALUES: &str = "SELECT count(DISTINCT c.oid) \
      FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid \
-     WHERE c.relnamespace = 'horsies'::regnamespace AND c.relispartition \
+     WHERE c.relnamespace = 'perennial'::regnamespace AND c.relispartition \
        AND a.attnum > 0 AND a.atttypid = 'bytea'::regtype";
 
 const SERVER_HAS_LZ4: &str = "SELECT 'lz4' = ANY (enumvals) FROM pg_settings \
@@ -30,7 +30,7 @@ async fn each_value_column_of_each_table_and_partition_has_lz4_when_the_server_h
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
     let first_feed_leaf = client
-        .query_one("SELECT horsies.horsies_feed_make_leaf(1000, 1)", &[])
+        .query_one("SELECT perennial.perennial_feed_make_leaf(1000, 1)", &[])
         .await
         .expect("a leaf of the feed");
     let _made_or_ahead: Option<i64> = first_feed_leaf.get(0);
@@ -74,7 +74,7 @@ async fn a_column_without_the_setting_on_a_server_with_lz4_is_counted() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "ALTER TABLE horsies.horsies_task_runs ALTER COLUMN input SET COMPRESSION pglz",
+            "ALTER TABLE perennial.perennial_task_runs ALTER COLUMN input SET COMPRESSION pglz",
         )
         .await
         .expect("pglz is in every server");

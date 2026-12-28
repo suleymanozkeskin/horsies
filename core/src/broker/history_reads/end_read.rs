@@ -110,10 +110,10 @@ pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> 
              e.result, e.error_data, \
              tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
          FROM (SELECT 1) AS one_row \
-         LEFT JOIN horsies.{runs_leaf} t ON t.id = $1 AND t.retention_class_id = $2 \
-         LEFT JOIN horsies.{ends_leaf} e ON e.task_run_id = $1 AND e.retention_class_id = $2 \
-         LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
-         LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id"
+         LEFT JOIN perennial.{runs_leaf} t ON t.id = $1 AND t.retention_class_id = $2 \
+         LEFT JOIN perennial.{ends_leaf} e ON e.task_run_id = $1 AND e.retention_class_id = $2 \
+         LEFT JOIN perennial.perennial_error_codes ec ON ec.error_code_id = e.error_code_id \
+         LEFT JOIN perennial.perennial_task_names tn ON tn.task_name_id = t.task_name_id"
     )
 }
 
@@ -409,8 +409,8 @@ async fn probe_class(
     meta: RetentionClassMeta,
 ) -> Result<ClassProbe, TaskReadError> {
     let task_run_id = request.task_run_id;
-    let ends_leaf = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
-    let runs_leaf = retention_leaf_name("horsies_task_runs", task_run_id, class_id, meta)?;
+    let ends_leaf = retention_leaf_name("perennial_task_run_ends", task_run_id, class_id, meta)?;
+    let runs_leaf = retention_leaf_name("perennial_task_runs", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_probe_sql(&ends_leaf, &runs_leaf);
     let rows = match query_unnamed_on(
         conn,

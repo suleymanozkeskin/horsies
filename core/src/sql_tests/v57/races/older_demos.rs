@@ -38,7 +38,7 @@ const STEP_PRIORITY: i16 = 7;
 
 /// A step that a graph slice starts on a (route, priority) pair that no send
 /// wrote is claimed: the slice writes the pair with the step's task run. A
-/// claim reads the pairs of `horsies_route_priorities`, so an entry on a
+/// claim reads the pairs of `perennial_route_priorities`, so an entry on a
 /// pair that is not there would wait for ever.
 #[tokio::test]
 async fn a_step_task_run_on_a_route_priority_pair_that_no_send_wrote_is_claimed_by_the_next_claim()
@@ -54,7 +54,7 @@ async fn a_step_task_run_on_a_route_priority_pair_that_no_send_wrote_is_claimed_
         })
     });
     let observer = h.db.connect().await;
-    let pairs = "SELECT count(*) FROM horsies.horsies_route_priorities WHERE priority = $1";
+    let pairs = "SELECT count(*) FROM perennial.perennial_route_priorities WHERE priority = $1";
     let before: i64 = observer
         .query_one(pairs, &[&STEP_PRIORITY])
         .await
@@ -75,7 +75,7 @@ async fn a_step_task_run_on_a_route_priority_pair_that_no_send_wrote_is_claimed_
         .expect("the claim takes the step on its new pair");
     let owner: Uuid = observer
         .query_one(
-            "SELECT workflow_run_id FROM horsies.horsies_task_runs WHERE id = $1",
+            "SELECT workflow_run_id FROM perennial.perennial_task_runs WHERE id = $1",
             &[&claimed.claimed.task_run_id],
         )
         .await
@@ -152,8 +152,8 @@ async fn limit_key_lock(observer: &tokio_postgres::Client, name: &str) -> i32 {
     let digest = whole_limit_key_digest(name);
     observer
         .query_one(
-            "SELECT horsies.horsies_run_limit_lock_key(run_limit_id, $2) \
-             FROM horsies.horsies_run_limits WHERE name = $1",
+            "SELECT perennial.perennial_run_limit_lock_key(run_limit_id, $2) \
+             FROM perennial.perennial_run_limits WHERE name = $1",
             &[&name, &digest],
         )
         .await
@@ -256,34 +256,34 @@ async fn two_slices_that_start_limited_steps_in_opposite_order_take_the_keys_in_
 const STALL_LOCK_NAMESPACE: i32 = 7;
 const STALL_LOCK_KEY: i32 = 7;
 
-/// Replaces `horsies_now()` with a volatile clock (the planner then does not
+/// Replaces `perennial_now()` with a volatile clock (the planner then does not
 /// call it while it plans, so the stall is at the execution of the statement)
 /// that waits for a shared advisory
 /// lock at its one armed call (the call whose sequence value equals the
 /// target), so a statement stops after it took its snapshot and before it
 /// reaches the rows that it claims. Installed after the test clock.
 const INSTALL_STALLING_CLOCK_SQL: &str = "\
-CREATE SEQUENCE horsies.horsies_test_stall_calls; \
-CREATE TABLE horsies.horsies_test_stall_target (target bigint NOT NULL); \
-INSERT INTO horsies.horsies_test_stall_target VALUES (0); \
-CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz LANGUAGE plpgsql VOLATILE AS $$ \
+CREATE SEQUENCE perennial.perennial_test_stall_calls; \
+CREATE TABLE perennial.perennial_test_stall_target (target bigint NOT NULL); \
+INSERT INTO perennial.perennial_test_stall_target VALUES (0); \
+CREATE OR REPLACE FUNCTION perennial.perennial_now() RETURNS timestamptz LANGUAGE plpgsql VOLATILE AS $$ \
 BEGIN \
-    IF current_query() LIKE '%horsies_claim_generation%' THEN \
-        IF nextval('horsies.horsies_test_stall_calls') = (SELECT target FROM horsies.horsies_test_stall_target) THEN \
+    IF current_query() LIKE '%perennial_claim_generation%' THEN \
+        IF nextval('perennial.perennial_test_stall_calls') = (SELECT target FROM perennial.perennial_test_stall_target) THEN \
             PERFORM pg_advisory_lock_shared(7, 7); \
             PERFORM pg_advisory_unlock_shared(7, 7); \
         END IF; \
     END IF; \
-    RETURN now() + (SELECT offset_by FROM horsies.horsies_test_clock); \
+    RETURN now() + (SELECT offset_by FROM perennial.perennial_test_clock); \
 END $$;";
 
-/// Arms the clock: the next call of `horsies_now()` inside a wake-up claim
+/// Arms the clock: the next call of `perennial_now()` inside a wake-up claim
 /// statement stalls. The claim statement reads the clock for the entries that
 /// are due before it locks a row, and takes the generation after that lock:
 /// the stall holds the statement before both.
 const ARM_STALLING_CLOCK_SQL: &str = "\
-SELECT setval('horsies.horsies_test_stall_calls', 1000); \
-UPDATE horsies.horsies_test_stall_target SET target = 1001";
+SELECT setval('perennial.perennial_test_stall_calls', 1000); \
+UPDATE perennial.perennial_test_stall_target SET target = 1001";
 
 /// Begins the claimed wake-up `claimed` of `run` as the worker of the harness.
 async fn begin_claimed_wake_up(
@@ -346,7 +346,7 @@ async fn claim_begin_and_release_while_the_other_claim_stalls(
     // stalled statement: make it due before that start.
     let _backdated = observer
         .execute(
-            "UPDATE horsies.horsies_wake_up_queue \
+            "UPDATE perennial.perennial_wake_up_queue \
              SET due_at = due_at - interval '1 hour' WHERE workflow_run_id = $1",
             &[&run],
         )
@@ -437,9 +437,9 @@ async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_it
     let observer = h.db.connect().await;
     let _updated = observer
         .execute(
-            "UPDATE horsies.horsies_workflow_runs \
+            "UPDATE perennial.perennial_workflow_runs \
              SET wake_up_crash_count = $2, wake_up_suspect_count = 2, wake_up_placement = 2, \
-                 wake_up_generation = nextval('horsies.horsies_claim_generation') \
+                 wake_up_generation = nextval('perennial.perennial_claim_generation') \
              WHERE id = $1",
             &[&run, &CRASH_LIMIT],
         )
@@ -455,7 +455,7 @@ async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_it
     );
     let event_seq: i64 = observer
         .query_one(
-            "SELECT quarantine_event_seq FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT quarantine_event_seq FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&run],
         )
         .await
@@ -472,9 +472,9 @@ async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_it
         .query_one(
             "SELECT cr.execution_mode, r.wake_up_placement, r.wake_up_suspect_count, \
                     r.wake_up_crash_count \
-             FROM horsies.horsies_wake_up_queue q \
-             JOIN horsies.horsies_claim_routes cr ON cr.route_id = q.route_id \
-             JOIN horsies.horsies_workflow_runs r ON r.id = q.workflow_run_id \
+             FROM perennial.perennial_wake_up_queue q \
+             JOIN perennial.perennial_claim_routes cr ON cr.route_id = q.route_id \
+             JOIN perennial.perennial_workflow_runs r ON r.id = q.workflow_run_id \
              WHERE q.workflow_run_id = $1",
             &[&run],
         )

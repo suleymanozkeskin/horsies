@@ -1,15 +1,15 @@
 [package]
-name = "horsies-negative-cases"
+name = "perennial-negative-cases"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false
-description = "Negative cases of the horsies API v10 Rust crate: each feature turns on one case that cargo check must refuse. With no feature, the crate is the control and must pass."
+description = "Negative cases of the Perennial API v10 Rust crate: each feature turns on one case that cargo check must refuse. With no feature, the crate is the control and must pass."
 
 [workspace]
 
 [dependencies]
-horsies = { path = "../../rust/horsies" }
+perennial-engine = { path = "../../rust/perennial" }
 serde = { path = "../../rust/stubs/serde", features = ["derive"] }
 chrono = { path = "../../rust/stubs/chrono" }
 chrono-tz = { path = "../../rust/stubs/chrono-tz" }
@@ -183,8 +183,8 @@ unkeyed_signal_sent_with_a_match_key = []
 keyed_signal_waited_for_with_no_match_key = []
 unkeyed_signal_waited_for_with_a_match_key = []
 caller_transaction_has_no_verb = []
-unkeyed_start_is_not_held_on_the_horsies_database = []
+unkeyed_start_is_not_held_on_the_perennial_database = []
 keyed_start_is_never_written_now = []
-unkeyed_send_is_not_held_on_the_horsies_database = []
+unkeyed_send_is_not_held_on_the_perennial_database = []
 app_database_writes_no_call_now = []
 run_of_an_attempt_is_an_id = []

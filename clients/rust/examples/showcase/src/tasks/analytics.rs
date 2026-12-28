@@ -1,7 +1,7 @@
 //! Reporting tasks that the schedules and the maintenance workflows send:
 //! rollups, sweeps, audits, the catalog import and the export drill.
 
-use horsies::{Attempt, AttemptStop, Execution, Task, TaskSpec};
+use perennial::{Attempt, AttemptStop, Execution, Task, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
@@ -25,7 +25,7 @@ pub struct SalesRollupInput {
 /// Roll the sales of one window up.
 pub struct SalesRollupTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for SalesRollupTask {
     const NAME: &'static str = "sales_rollup";
     type Input = SalesRollupInput;
@@ -61,7 +61,7 @@ pub struct AbandonedCartSweepInput {
 /// Count the carts that were left longer than `older_than_minutes`.
 pub struct AbandonedCartSweepTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for AbandonedCartSweepTask {
     const NAME: &'static str = "abandoned_cart_sweep";
     type Input = AbandonedCartSweepInput;
@@ -102,7 +102,7 @@ pub struct RegionalRollupInput {
 /// Roll the sales of one region up.
 pub struct RegionalRollupTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RegionalRollupTask {
     const NAME: &'static str = "regional_rollup";
     type Input = RegionalRollupInput;
@@ -138,7 +138,7 @@ pub struct RetentionAuditInput {
 /// Count the rows that retention can prune after `older_than_days`.
 pub struct RetentionAuditTask;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for RetentionAuditTask {
     const NAME: &'static str = "retention_audit";
     type Input = RetentionAuditInput;
@@ -174,7 +174,7 @@ pub struct CatalogImportChunkInput {
 /// Import one chunk of a catalog import.
 pub struct CatalogImportChunk;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for CatalogImportChunk {
     const NAME: &'static str = "catalog_import_chunk";
     type Input = CatalogImportChunkInput;
@@ -215,7 +215,7 @@ pub struct FlakyExportInput {
 /// process loss codes.
 pub struct FlakyExport;
 
-#[horsies::task]
+#[perennial::task]
 impl Task for FlakyExport {
     const NAME: &'static str = "flaky_export";
     type Input = FlakyExportInput;

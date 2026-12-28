@@ -16,11 +16,11 @@ A run with no caller trace starts a new trace. Its public `trace_id` stays empty
 
 | Span | Name | Kind | Parent |
 |------|------|------|--------|
-| Run | `horsies.workflow.<workflow name>` | `INTERNAL` | The caller span or the parent step span. A run with no caller trace has no parent |
-| Wake-up | `horsies.wake_up.<workflow name>` | `INTERNAL` | The run span |
-| Step | `horsies.step.<step kind>` | `INTERNAL` | The wake-up span that opened the step |
-| Wait | `horsies.wait.<wait kind>` | `INTERNAL` | The wake-up span that opened the wait |
-| Attempt | `horsies.task.<task name>` | `CONSUMER` | The caller span or the parent step span, from the task row carrier |
+| Run | `perennial.workflow.<workflow name>` | `INTERNAL` | The caller span or the parent step span. A run with no caller trace has no parent |
+| Wake-up | `perennial.wake_up.<workflow name>` | `INTERNAL` | The run span |
+| Step | `perennial.step.<step kind>` | `INTERNAL` | The wake-up span that opened the step |
+| Wait | `perennial.wait.<wait kind>` | `INTERNAL` | The wake-up span that opened the wait |
+| Attempt | `perennial.task.<task name>` | `CONSUMER` | The caller span or the parent step span, from the task row carrier |
 
 Every wake-up of a run has one wake-up span. A later wake-up uses the run span as its parent, also on another worker.
 
@@ -38,32 +38,32 @@ An inline or database step has no separate attempt span. Its step span covers it
 
 Span attributes carry names, ids, codes and times only. They carry no user payload.
 
-An id attribute holds the text form of the id of the API, the same text as `to_text()` of the id and as the [log fields](/horsies/observability/logs/): `horsies.workflow.id` and `horsies.workflow.root_id` read `wr_...`, `horsies.task.id` reads `tr_...`, and `horsies.worker.id` reads `wk_...`.
+An id attribute holds the text form of the id of the API, the same text as `to_text()` of the id and as the [log fields](/perennial/observability/logs/): `perennial.workflow.id` and `perennial.workflow.root_id` read `wr_...`, `perennial.task.id` reads `tr_...`, and `perennial.worker.id` reads `wk_...`.
 
-Run span attributes: `horsies.workflow.id`, `horsies.workflow.name`, `horsies.workflow.form`, `horsies.workflow.version`, `horsies.workflow.root_id`, `horsies.workflow.depth`, `horsies.workflow.origin`, `horsies.workflow.end`.
+Run span attributes: `perennial.workflow.id`, `perennial.workflow.name`, `perennial.workflow.form`, `perennial.workflow.version`, `perennial.workflow.root_id`, `perennial.workflow.depth`, `perennial.workflow.origin`, `perennial.workflow.end`.
 
-`horsies.workflow.version` holds the registry row id of the workflow version, not the version that the definition declares. `horsies.workflow.origin` is an integer: 1 caller start, 2 schedule fire, 3 child start, 4 rerun, 5 durable start, 6 end hook, 7 started by a task run.
+`perennial.workflow.version` holds the registry row id of the workflow version, not the version that the definition declares. `perennial.workflow.origin` is an integer: 1 caller start, 2 schedule fire, 3 child start, 4 rerun, 5 durable start, 6 end hook, 7 started by a task run.
 
-Wake-up span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.wake_up.generation`, `horsies.worker.id`, `horsies.wake_up.end`, `horsies.wake_up.steps_recorded`.
+Wake-up span attributes: `perennial.workflow.id`, `perennial.workflow.root_id`, `perennial.wake_up.generation`, `perennial.worker.id`, `perennial.wake_up.end`, `perennial.wake_up.steps_recorded`.
 
-Step span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.step.kind`, `horsies.step.end`.
+Step span attributes: `perennial.workflow.id`, `perennial.workflow.root_id`, `perennial.step.seq`, `perennial.step.kind`, `perennial.step.end`.
 
-Wait span attributes: `horsies.workflow.id`, `horsies.workflow.root_id`, `horsies.step.seq`, `horsies.wait.kind`, `horsies.wait.outcome`.
+Wait span attributes: `perennial.workflow.id`, `perennial.workflow.root_id`, `perennial.step.seq`, `perennial.wait.kind`, `perennial.wait.outcome`.
 
-Attempt span attributes: `horsies.task.id`, `horsies.task.name`, `horsies.queue.name`, `horsies.attempt`, `horsies.worker.id`, `horsies.execution`, `horsies.seat_end`, `horsies.attempt.end`, `error.type`, and `horsies.workflow.id`, `horsies.step.seq`, `horsies.workflow.root_id` when the task belongs to a workflow node. `horsies.step.seq` counts from 1: it is the step number of `app.steps`, of the log field `step_seq` and of the step span above the attempt span.
+Attempt span attributes: `perennial.task.id`, `perennial.task.name`, `perennial.queue.name`, `perennial.attempt`, `perennial.worker.id`, `perennial.execution`, `perennial.seat_end`, `perennial.attempt.end`, `error.type`, and `perennial.workflow.id`, `perennial.step.seq`, `perennial.workflow.root_id` when the task belongs to a workflow node. `perennial.step.seq` counts from 1: it is the step number of `app.steps`, of the log field `step_seq` and of the step span above the attempt span.
 
 A failed, cancelled or expired run, wake-up, step or wait has status `ERROR` with its end code. It has the attribute `error.type` with the same code.
 
-`horsies.seat_end` is on a span that the worker ends itself. `horsies.attempt.end` is on a span that the child ends: `returned`, `failed`, `timed_out`, `stopped_at_drain`, `cancelled` or `claim_lost`. `error.type` is on an attempt span only when the attempt ended in an error.
+`perennial.seat_end` is on a span that the worker ends itself. `perennial.attempt.end` is on a span that the child ends: `returned`, `failed`, `timed_out`, `stopped_at_drain`, `cancelled` or `claim_lost`. `error.type` is on an attempt span only when the attempt ended in an error.
 
 Signal span events carry no signal payload, match key or sender text:
 
 | Event | Span | Attributes |
 |-------|------|------------|
-| `horsies.signal.accepted` | Run | `horsies.signal.name`, `horsies.signal.seq`, `horsies.signal.delivery` |
-| `horsies.signal.consumed` | Run | `horsies.signal.name`, `horsies.signal.seq`, `horsies.step.seq` |
-| `horsies.signal.not_consumed` | Run | `horsies.signal.name`, `horsies.signal.seq` |
-| `horsies.signal.consumed` | Wait | `horsies.signal.name`, `horsies.signal.seq`, `horsies.step.seq` |
+| `perennial.signal.accepted` | Run | `perennial.signal.name`, `perennial.signal.seq`, `perennial.signal.delivery` |
+| `perennial.signal.consumed` | Run | `perennial.signal.name`, `perennial.signal.seq`, `perennial.step.seq` |
+| `perennial.signal.not_consumed` | Run | `perennial.signal.name`, `perennial.signal.seq` |
+| `perennial.signal.consumed` | Wait | `perennial.signal.name`, `perennial.signal.seq`, `perennial.step.seq` |
 
 One span carries at most 128 events. When a run has more signal events than this bound, the span keeps the first 128 and logs one warning. The signal facts stay in the database.
 
@@ -80,4 +80,4 @@ One span carries at most 128 events. When a run has more signal events than this
 
 The core makes the attempt span. It is not the active span of the OpenTelemetry API in the task body: a span that your body starts begins a trace of its own.
 
-The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A trace never stops a call. When the carrier is above 4,096 bytes, or when the propagator raises, the call goes on with no trace. The core logs the first carrier above the bound of each process as a warning: with the logger `horsies.core` in Python and TypeScript, and with the target `horsies_core::telemetry::trace_carrier` in Rust. For a propagator that raises, the Python client logs the error with the logger `horsies`, and the TypeScript client gives a process warning of the type `HorsiesWarning`, at the first failure and then once for each 1,000 failures.
+The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A trace never stops a call. When the carrier is above 4,096 bytes, or when the propagator raises, the call goes on with no trace. The core logs the first carrier above the bound of each process as a warning: with the logger `perennial.core` in Python and TypeScript, and with the target `perennial_core::telemetry::trace_carrier` in Rust. For a propagator that raises, the Python client logs the error with the logger `perennial`, and the TypeScript client gives a process warning of the type `PerennialWarning`, at the first failure and then once for each 1,000 failures.

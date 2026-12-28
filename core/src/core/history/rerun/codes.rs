@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// The failure code of a rerun: in a transaction of the client's own
 /// handle, or in a transaction that the caller owns.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::CodeCatalog,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, perennial_core_derive::CodeCatalog,
 )]
 #[code_catalog(module = "history", values = "equal_text")]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

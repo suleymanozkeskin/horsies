@@ -7,7 +7,7 @@ import functools
 import sys
 from dataclasses import dataclass
 
-import horsies
+import perennial
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, mixed_worker, worker_app
 
 
@@ -24,23 +24,23 @@ class Facts:
 
 @dataclass(frozen=True)
 class Program:
-    definitions: horsies.Definitions
-    options_probe: horsies.Task[ProbeIn, Facts, None]
+    definitions: perennial.Definitions
+    options_probe: perennial.Task[ProbeIn, Facts, None]
 
 
 @functools.cache
 def program() -> Program:
-    @horsies.task('wrk01_options_probe', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT)
-    async def options_probe(attempt: horsies.AsyncAttempt, value: ProbeIn) -> horsies.TaskResult[Facts]:
+    @perennial.task('wrk01_options_probe', execution=perennial.Execution.SHARED, timeout=BODY_TIMEOUT)
+    async def options_probe(attempt: perennial.AsyncAttempt, value: ProbeIn) -> perennial.TaskResult[Facts]:
         _ = (attempt, value)
         warning = 'default' if 'default' in sys.warnoptions else ''
-        return horsies.Ok(Facts(dev_mode=bool(sys.flags.dev_mode), warning=warning))
+        return perennial.Ok(Facts(dev_mode=bool(sys.flags.dev_mode), warning=warning))
 
-    definitions = horsies.Definitions(tasks=(options_probe,))
+    definitions = perennial.Definitions(tasks=(options_probe,))
     return Program(definitions=definitions, options_probe=options_probe)
 
 
-def __getattr__(name: str) -> horsies.AsyncHorsies:
+def __getattr__(name: str) -> perennial.AsyncPerennial:
     if name == 'app_shared_async':
         worker = mixed_worker('wrk01-options-probe', isolated=2, shared_seats=4)
         return worker_app(program().definitions, worker)

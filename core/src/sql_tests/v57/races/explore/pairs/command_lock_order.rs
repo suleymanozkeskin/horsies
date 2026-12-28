@@ -483,7 +483,7 @@ async fn target_failures(
     let mut failed = Vec::new();
     let state: i16 = observer
         .query_one(
-            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            "SELECT state FROM perennial.perennial_workflow_runs WHERE id = $1",
             &[&target],
         )
         .await
@@ -496,7 +496,7 @@ async fn target_failures(
     }
     let commands: i64 = observer
         .query_one(
-            "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
+            "SELECT count(*) FROM perennial.perennial_operator_commands WHERE subject_id = $1",
             &[&target],
         )
         .await

@@ -49,7 +49,7 @@ fn watched_isolated(
     (pool, board)
 }
 
-/// The `horsies.worker.children.replaced` series of `watched`: the kind and
+/// The `perennial.worker.children.replaced` series of `watched`: the kind and
 /// reason texts, and the count of each.
 fn replacements(watched: &WatchedTelemetry) -> Vec<(Vec<String>, u64)> {
     counts(watched, MetricId::ChildrenReplaced)

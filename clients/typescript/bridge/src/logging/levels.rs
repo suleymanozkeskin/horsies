@@ -51,13 +51,13 @@ impl RecordLevel {
     }
 
     /// The level of the line of the core for a record of this level. Pure.
-    pub const fn line_level(self) -> horsies_core::telemetry::logs::LogLevel {
+    pub const fn line_level(self) -> perennial_core::telemetry::logs::LogLevel {
         match self {
-            Self::Trace => horsies_core::telemetry::logs::LogLevel::Trace,
-            Self::Debug => horsies_core::telemetry::logs::LogLevel::Debug,
-            Self::Info => horsies_core::telemetry::logs::LogLevel::Info,
-            Self::Warning => horsies_core::telemetry::logs::LogLevel::Warning,
-            Self::Error => horsies_core::telemetry::logs::LogLevel::Error,
+            Self::Trace => perennial_core::telemetry::logs::LogLevel::Trace,
+            Self::Debug => perennial_core::telemetry::logs::LogLevel::Debug,
+            Self::Info => perennial_core::telemetry::logs::LogLevel::Info,
+            Self::Warning => perennial_core::telemetry::logs::LogLevel::Warning,
+            Self::Error => perennial_core::telemetry::logs::LogLevel::Error,
         }
     }
 

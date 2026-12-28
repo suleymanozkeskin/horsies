@@ -1,4 +1,4 @@
-import type { Instant } from "horsies";
+import type { Instant } from "perennial-engine";
 
 export interface DisputeRequest {
   readonly disputeId: string;

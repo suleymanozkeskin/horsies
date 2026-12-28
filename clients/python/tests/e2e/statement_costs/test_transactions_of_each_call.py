@@ -1,6 +1,6 @@
 """The transactions that each call makes on a live worker, counted exactly on the wire.
 
-Each case names one kind of transaction of one call, and the least number that the promises of horsies need for it. The
+Each case names one kind of transaction of one call, and the least number that the promises of Perennial need for it. The
 count is the difference between a run with 11 units and a run with 1 unit, divided by 10, so the start and the end of
 the run are not in it. No case uses a time.
 
@@ -63,9 +63,9 @@ class Kind(Enum):
             case Kind.CLAIM_ROUND:
                 return process == 'parent' and first.startswith('WITH w AS MATERIALIZED ( SELECT worker_id')
             case Kind.ATTEMPT_BEGIN:
-                return process == 'parent' and 'UPDATE horsies.horsies_attempt_queue e SET state = 3' in text
+                return process == 'parent' and 'UPDATE perennial.perennial_attempt_queue e SET state = 3' in text
             case Kind.ATTEMPT_END:
-                return process == 'parent' and 'FROM horsies.horsies_end_task_run_batch' in text
+                return process == 'parent' and 'FROM perennial.perennial_end_task_run_batch' in text
             case Kind.WAKE_UP_BEGIN:
                 return process == 'parent' and first.startswith('SELECT begin_status, began_at, run_state')
             case Kind.ENGINE_COMMIT:
@@ -83,9 +83,9 @@ class Kind(Enum):
                 parts = (Kind.CLAIM_ROUND, Kind.ATTEMPT_BEGIN, Kind.ATTEMPT_END, Kind.WAKE_UP_BEGIN, Kind.ENGINE_COMMIT)
                 return any(part.matches(process, statements) for part in parts)
             case Kind.NOTICE_DRAIN:
-                return 'horsies.horsies_send_owed_notices(' in first
+                return 'perennial.perennial_send_owed_notices(' in first
             case Kind.FEED_ORDER:
-                return process == 'parent' and 'horsies.horsies_feed_sequence(' in text
+                return process == 'parent' and 'perennial.perennial_feed_sequence(' in text
 
 
 @dataclass(frozen=True)
@@ -219,8 +219,8 @@ def _marked(case: Case) -> ParameterSet:
     ('statement', 'kind'),
     [
         (STEP_END_STATEMENT + "(current_setting('transaction_isolation') = 'read committed') AS ok)", Kind.ENGINE_COMMIT),
-        ('SELECT r.state FROM horsies.horsies_workflow_runs_LEAF r WHERE r.id = $1', Kind.SINGLE_READ),
-        ('SELECT count(*) FROM horsies.horsies_send_owed_notices($1)', Kind.NOTICE_DRAIN),
+        ('SELECT r.state FROM perennial.perennial_workflow_runs_LEAF r WHERE r.id = $1', Kind.SINGLE_READ),
+        ('SELECT count(*) FROM perennial.perennial_send_owed_notices($1)', Kind.NOTICE_DRAIN),
     ],
 )
 def test_a_statement_alone_in_its_transaction_has_one_kind(statement: str, kind: Kind) -> None:
