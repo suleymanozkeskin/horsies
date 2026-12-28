@@ -578,22 +578,27 @@ fn exit_facts_of_verdict(verdict: &WakeUpProbationVerdict) -> WakeUpExitFacts {
 /// The failure that the release statement records for `verdict`, with its
 /// `exit`. It names no route: the release gives the next wake-up the route of
 /// the run's version now, which a version move can have changed since this
-/// wake-up began. The dead child reported no step count. Pure.
+/// wake-up began. The dead child reported no step count.
+///
+/// The record holds the exit only for an end whose row rule allows it
+/// ([`SeatEndCode::allows_exit_facts`]): a database call that did not end cost the
+/// child, and that exit says nothing of the run. Pure.
 fn failure_of_verdict(
     verdict: &WakeUpProbationVerdict,
     exit: WakeUpExitFacts,
 ) -> WakeUpFailureKind {
+    let exit = verdict.seat_end.allows_exit_facts().then_some(exit);
     match verdict.blamed {
         true => WakeUpFailureKind::BlamedCrash {
             ended_how: verdict.seat_end,
-            exit: Some(exit),
+            exit,
             steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
             next_route_id: None,
         },
         false => WakeUpFailureKind::UnblamedSeatEnd {
             ended_how: verdict.seat_end,
-            exit: Some(exit),
+            exit,
             steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
             next_route_id: None,
@@ -698,6 +703,46 @@ pub(super) mod route_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::ChildProcessExitKind;
+    use crate::core::lifecycle::ExitFacts;
+
+    /// The record of a wake-up whose database call did not end is not blamed and
+    /// holds no exit facts; the one of a wake-up whose code did not stop holds both.
+    #[test]
+    fn the_end_of_a_stuck_database_call_is_unblamed_and_has_no_exit_facts() {
+        let killed = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).expect("a signal");
+        let verdict = |seat_end: SeatEndCode| WakeUpProbationVerdict {
+            workflow_run_id: Uuid::from_u128(1),
+            seat_end,
+            exit_facts: killed,
+            blamed: seat_end.is_blamed(),
+            routing: WakeUpProbationRouting::DeclaredRoute {
+                next_suspect_count: 0,
+                next_placement: 1,
+            },
+            requires_fresh_process: false,
+        };
+        let failure_of = |seat_end: SeatEndCode| {
+            let verdict = verdict(seat_end);
+            failure_of_verdict(&verdict, exit_facts_of_verdict(&verdict))
+        };
+        assert!(matches!(
+            failure_of(SeatEndCode::TimeLimitInDatabaseCall),
+            WakeUpFailureKind::UnblamedSeatEnd {
+                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                exit: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            failure_of(SeatEndCode::StuckChildKilled),
+            WakeUpFailureKind::BlamedCrash {
+                ended_how: SeatEndCode::StuckChildKilled,
+                exit: Some(_),
+                ..
+            }
+        ));
+    }
 
     /// A clean end that a child could not commit is written as a yield; a
     /// failure end keeps its blame.

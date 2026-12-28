@@ -63,7 +63,7 @@ use crate::worker::executor::protocol::{
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildExit, ChildLost, FrameWait, LossCause, SendFailure,
 };
-use crate::worker::probation::ChildExitTrigger;
+use crate::worker::probation::{ChildExitTrigger, WakeUpStuck};
 
 /// The time past the time limit and the cancel grace of a wake-up that the
 /// worker waits for its report: the child's last transaction may wait for a
@@ -134,9 +134,9 @@ impl IsolatedWakeUp {
         lost: &ChildLost,
         at_exit: OccupantAtExit,
     ) -> WakeUpEnd {
-        let is_stuck = match at_exit {
-            OccupantAtExit::Running => false,
-            OccupantAtExit::Stuck => true,
+        let stuck = match at_exit {
+            OccupantAtExit::Running => WakeUpStuck::NotStuck,
+            OccupantAtExit::Stuck(held_in) => held_in,
         };
         let exit = ChildExitReport::new(
             ExecutionMode::Isolated,
@@ -145,8 +145,8 @@ impl IsolatedWakeUp {
             Vec::new(),
             vec![WakeUpSlotOccupant {
                 workflow_run_id: self.workflow_run_id,
-                is_stuck,
-                own_time_limit_passed: is_stuck,
+                stuck,
+                own_time_limit_passed: stuck.is_stuck(),
             }],
             lost,
         );
@@ -227,8 +227,8 @@ pub(super) enum OccupantAtExit {
     /// It ran with no report of a stuck body.
     Running,
     /// It did not stop within its cancel grace (its own report, or the
-    /// worker's bound of its time limit passed).
-    Stuck,
+    /// worker's bound of its time limit passed). The state says what held it.
+    Stuck(WakeUpStuck),
 }
 
 /// Holds the wake-up, sends its frame, waits for its end and answers it.
@@ -462,7 +462,7 @@ async fn end_of(
                 "the child sent no end of the wake-up within its time limit, its cancel grace and \
                  the report margin; the child is killed and the wake-up is stuck"
             );
-            kill_stuck(channel, answer).await
+            kill_stuck(channel, WakeUpStuck::InCodeOfTheRun, answer).await
         }
         WakeUpWait::DrainDeadline => {
             let lost = lost_after_kill(channel).await;
@@ -571,7 +571,7 @@ async fn stuck_by_child(
         phase = stuck.phase.as_str(),
         "the wake-up did not stop within its cancel grace; its child is killed"
     );
-    kill_stuck(channel, answer).await
+    kill_stuck(channel, WakeUpStuck::reported_in(stuck.phase), answer).await
 }
 
 /// The child sent `frame` out of turn while it ran the wake-up `key`: a
@@ -603,16 +603,20 @@ fn is_of(key: WakeUpFenceKey, workflow_run_id: Uuid, claim_generation: i64) -> b
     key.workflow_run_id == workflow_run_id && key.claim_generation == claim_generation
 }
 
-/// Kills the child of a stuck wake-up and answers the wake-up as the stuck
-/// occupant of the exit, a certain culprit. The child is replaced for the
+/// Kills the child of a wake-up that `held_in` held, and answers the wake-up as
+/// the stuck occupant of the exit. The child is replaced for the
 /// stuck wake-up ([`ReplaceReason::WakeUpStuck`]).
-async fn kill_stuck(channel: &mut ChildChannel, answer: &mut WakeUpSeatAnswer) -> AfterRun {
+async fn kill_stuck(
+    channel: &mut ChildChannel,
+    held_in: WakeUpStuck,
+    answer: &mut WakeUpSeatAnswer,
+) -> AfterRun {
     let lost = lost_after_kill(channel).await;
     answer.end_at_loss(
         channel,
         lost,
         LossTrigger::StuckOccupant,
-        OccupantAtExit::Stuck,
+        OccupantAtExit::Stuck(held_in),
     );
     AfterRun::ChildGone {
         finished: TasksFinished::NoTask,

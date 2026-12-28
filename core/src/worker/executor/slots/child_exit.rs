@@ -37,7 +37,7 @@ use crate::catalog::ChildProcessExitKind;
 use crate::core::lifecycle::ExitFacts;
 use crate::worker::executor::protocol::{BlockedWhere, FailureDetail};
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
-use crate::worker::probation::{AttemptStuck, ChildExitTrigger};
+use crate::worker::probation::{AttemptStuck, ChildExitTrigger, WakeUpStuck};
 use crate::workflow_engine::wake_up::{FreshConfirmationOutcome, WakeUpReleaseOutcome};
 
 /// One occupant of an exited child, as its slot saw it at the exit.
@@ -57,9 +57,10 @@ pub struct SlotOccupant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeUpSlotOccupant {
     pub workflow_run_id: Uuid,
-    /// The wake-up was stuck: it did not stop within its cancel grace, or
-    /// it passed the worker's bound of its time limit with no report.
-    pub is_stuck: bool,
+    /// Whether the wake-up was stuck (it did not stop within its cancel grace,
+    /// or it passed the worker's bound of its time limit with no report), and
+    /// what held it.
+    pub stuck: WakeUpStuck,
     /// The wake-up's own time limit had passed at the exit.
     pub own_time_limit_passed: bool,
 }

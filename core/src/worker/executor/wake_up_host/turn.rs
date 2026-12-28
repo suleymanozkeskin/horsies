@@ -441,11 +441,10 @@ impl<'a> Turn<'a> {
     /// Cancels the body that still runs and waits for its end, for at most
     /// `time`.
     async fn stop_body(&self, task: BodyTask, control: &BodyControl, time: Duration) -> Stopped {
-        let phase_when_stopped = self.phase.current();
         control.cancel.cancel();
-        match stop_body_within(task, &control.dropped, time).await {
+        match stop_body_within(task, &control.dropped, &self.phase, time).await {
             StoppedBody::InTime(ended) => Stopped::InTime(ended),
-            StoppedBody::Stuck => Stopped::Stuck(stuck_frame(self.hosted, phase_when_stopped)),
+            StoppedBody::Stuck(held_in) => Stopped::Stuck(stuck_frame(self.hosted, held_in)),
         }
     }
 

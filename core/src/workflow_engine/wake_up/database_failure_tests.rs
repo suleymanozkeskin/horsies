@@ -22,7 +22,10 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{BegunWakeUp, EngineStopCause, WakeUpPolicy, WakeUpReleaseOutcome};
+use super::{
+    record_wake_up_crash_or_quarantine, BegunWakeUp, EngineStopCause, StepsRecorded,
+    WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{SeatEndCode, WakeUpEndCode};
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
@@ -447,5 +450,117 @@ async fn a_time_limit_inside_a_database_call_keeps_the_code_of_the_time_limit() 
         ends_in_the_feed(&h, run).await,
         vec![WakeUpEndCode::TimeLimitInDatabaseCall]
     );
+    h.teardown().await;
+}
+
+/// The cancel grace of a wake-up that does not stop in it.
+const SHORT_GRACE: Duration = Duration::from_millis(200);
+/// Longer than [`NEAR_LIMIT`] and [`SHORT_GRACE`] together.
+const PAST_THE_GRACE: Duration = Duration::from_secs(30);
+
+/// Runs the turn of `begun` with [`NEAR_LIMIT`], [`SHORT_GRACE`] and an engine
+/// `body` that does not stop. Gives the phase that the stuck report names.
+async fn phase_of_the_stuck_report<F, Fut>(
+    h: &GraphTestHarness,
+    begun: &BegunWakeUp,
+    body: F,
+) -> WakeUpPhase
+where
+    F: FnMut(WakeUpTurnContext) -> Fut,
+    Fut: Future<Output = WakeUpBodyDecision> + Send + 'static,
+{
+    let hosted = HostedWakeUp {
+        dispatch: None,
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        seat_kind: WakeUpSeatKind::Alone,
+        body_place: WakeUpBodyPlace::RuntimeTask,
+        body_hosting: BodyHosting::RuntimeTasks,
+        policy: WakeUpPolicy::new(
+            NEAR_LIMIT,
+            TIME_SLICE,
+            Duration::ZERO,
+            SHORT_GRACE,
+            CRASH_LIMIT,
+        )
+        .expect("a valid policy"),
+    };
+    let committer = PostgresWakeUpCommitter::new(Arc::clone(&h.pool), StatementLog::Off);
+    let (_worker, mut control) = mpsc::channel(1);
+    let outcome = WakeUpHost::run_turn(&hosted, &committer, &mut control, body)
+        .await
+        .expect("the turn has an outcome");
+    match outcome {
+        WakeUpTurnOutcome::Stuck(stuck) => stuck.phase,
+        other @ (WakeUpTurnOutcome::Ended { .. } | WakeUpTurnOutcome::EnginePanicked(_)) => {
+            panic!("the wake-up is not stuck: {other:?}")
+        }
+    }
+}
+
+/// The stuck report names the phase in which the host gave up, not the one at the
+/// time limit: a call of the database that does not end holds the wake-up itself;
+/// after a call that ended in the grace, the code of the run does.
+#[tokio::test]
+async fn a_stuck_report_names_what_held_the_wake_up_at_the_end_of_its_grace() {
+    let (h, begun) = begun_run().await;
+
+    let in_the_call = phase_of_the_stuck_report(&h, &begun, |turn| async move {
+        let _call = turn.phase.enter(WakeUpPhase::PerennialDbCall);
+        tokio::time::sleep(PAST_THE_GRACE).await;
+        DATABASE_CALL_FAILED
+    })
+    .await;
+    assert_eq!(in_the_call, WakeUpPhase::PerennialDbCall);
+
+    let in_the_code = phase_of_the_stuck_report(&h, &begun, |turn| async move {
+        {
+            let _call = turn.phase.enter(WakeUpPhase::PerennialDbCall);
+            turn.cancel.cancelled().await;
+        }
+        tokio::time::sleep(PAST_THE_GRACE).await;
+        DATABASE_CALL_FAILED
+    })
+    .await;
+    assert_eq!(in_the_code, WakeUpPhase::ReplayOrUserCode);
+    h.teardown().await;
+}
+
+/// The worker killed the child of a wake-up whose database call did not end: the
+/// record takes the end, nobody is blamed at a crash limit of 1, and the run is due
+/// again.
+#[tokio::test]
+async fn the_kill_for_a_database_call_that_does_not_end_blames_nobody() {
+    let (h, begun) = begun_run().await;
+    let run = begun.workflow_run_id;
+    let request = WakeUpCrashRecordRequest {
+        workflow_run_id: run,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: CRASH_LIMIT,
+        failure: WakeUpFailureKind::UnblamedSeatEnd {
+            ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+            exit: None,
+            steps_recorded: StepsRecorded::CountFromJournal,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+
+    let written = record_wake_up_crash_or_quarantine(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("the worker writes the end");
+
+    assert_eq!(written, WakeUpReleaseOutcome::Released);
+    assert_eq!(
+        EndFacts::read(&h, run).await,
+        EndFacts::unblamed(SeatEndCode::TimeLimitInDatabaseCall)
+    );
+    make_due_now(&h, run).await;
+    let again = h.begin_next_wake_up_of(FLOW).await;
+    assert_eq!(again.workflow_run_id, run);
     h.teardown().await;
 }

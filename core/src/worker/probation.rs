@@ -42,6 +42,7 @@ use crate::core::lifecycle::{
     decide_solo_probation, ExitFacts, SoloProbationDecision, MAX_SUSPECT_COUNT,
 };
 use crate::db::{CorePool, ParameterType, StatementFailure, TypedStatement};
+use crate::worker::executor::protocol::WakeUpPhase;
 
 /// Minimum number of suspects required to record a shared child process incident.
 pub const MIN_INCIDENT_SUSPECTS: usize = 2;
@@ -347,7 +348,7 @@ impl ExitScope {
             .saturating_add(
                 wake_ups
                     .iter()
-                    .filter(|occupant| !occupant.is_stuck)
+                    .filter(|occupant| !occupant.stuck.is_stuck())
                     .count(),
             );
         Self {
@@ -749,6 +750,48 @@ pub async fn record_child_process_incident(
 // Solo-at-once wake-up probation
 // ---------------------------------------------------------------------------
 
+/// Whether a wake-up held its child process after its time limit and its
+/// cancel grace, and what held it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeUpStuck {
+    NotStuck,
+    /// The code of the run did not stop, or the child reported nothing within
+    /// the worker's bound.
+    InCodeOfTheRun,
+    /// A database call of Perennial did not end, as with a server that gives no
+    /// answer. The code of the run did not hold the child.
+    InDatabaseCall,
+}
+
+impl WakeUpStuck {
+    /// The state of a wake-up that its child reported as stuck in `phase`. Pure.
+    pub const fn reported_in(phase: WakeUpPhase) -> Self {
+        match phase.is_database_call_phase() {
+            true => Self::InDatabaseCall,
+            false => Self::InCodeOfTheRun,
+        }
+    }
+
+    /// Whether the wake-up held its child. Pure.
+    pub const fn is_stuck(self) -> bool {
+        match self {
+            Self::NotStuck => false,
+            Self::InCodeOfTheRun | Self::InDatabaseCall => true,
+        }
+    }
+
+    /// The end of a stuck wake-up when its child is gone; `None` for a wake-up
+    /// that was not stuck. A database call that did not end is no fault of the
+    /// run: its end is not blamed. Pure.
+    const fn seat_end(self) -> Option<SeatEndCode> {
+        match self {
+            Self::NotStuck => None,
+            Self::InCodeOfTheRun => Some(SeatEndCode::StuckChildKilled),
+            Self::InDatabaseCall => Some(SeatEndCode::TimeLimitInDatabaseCall),
+        }
+    }
+}
+
 /// Facts of one workflow wake-up occupant present inside a child process when
 /// it exits or is killed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -760,8 +803,9 @@ pub struct WakeUpOccupantFacts {
     pub current_suspect_count: u8,
     /// Current `perennial_workflow_runs.wake_up_placement` (`1` declared, `2` isolated for life).
     pub current_placement: i16,
-    /// Whether this occupant was already marked stuck (draining child).
-    pub is_stuck: bool,
+    /// Whether this occupant was already marked stuck (draining child), and what
+    /// held it.
+    pub stuck: WakeUpStuck,
     /// Whether this occupant's own `WAKE_UP_TIME_LIMIT` had already elapsed.
     pub own_time_limit_passed: bool,
 }
@@ -944,8 +988,8 @@ fn classify_wake_ups_in(
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
-                    if occ.is_stuck {
-                        make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                    if let Some(stuck_end) = occ.stuck.seat_end() {
+                        make_wake_up_verdict(occ, stuck_end, exit_facts, stuck_end.is_blamed())
                     } else if occ.own_time_limit_passed {
                         let code = if execution_mode == ExecutionMode::Isolated {
                             SeatEndCode::TimeLimitAloneInOwnCode
@@ -982,8 +1026,8 @@ fn classify_wake_ups_in(
                             exit_facts,
                             true,
                         )
-                    } else if occ.is_stuck {
-                        make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                    } else if let Some(stuck_end) = occ.stuck.seat_end() {
+                        make_wake_up_verdict(occ, stuck_end, exit_facts, stuck_end.is_blamed())
                     } else if occ.own_time_limit_passed {
                         make_wake_up_verdict(
                             occ,
@@ -1042,15 +1086,16 @@ fn classify_unexplained_wake_up_death(
     exit_facts: ExitFacts,
     occupants: &[WakeUpOccupantFacts],
 ) -> WakeUpExitClassification {
-    let non_stuck: Vec<&WakeUpOccupantFacts> = occupants.iter().filter(|o| !o.is_stuck).collect();
+    let non_stuck: Vec<&WakeUpOccupantFacts> =
+        occupants.iter().filter(|o| !o.stuck.is_stuck()).collect();
     let is_shared_mode = execution_mode.is_shared();
 
     if scope.non_stuck >= MIN_INCIDENT_SUSPECTS && is_shared_mode {
         let verdicts = occupants
             .iter()
             .map(|occ| {
-                if occ.is_stuck {
-                    make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+                if let Some(stuck_end) = occ.stuck.seat_end() {
+                    make_wake_up_verdict(occ, stuck_end, exit_facts, stuck_end.is_blamed())
                 } else {
                     make_wake_up_verdict(
                         occ,
@@ -1075,8 +1120,8 @@ fn classify_unexplained_wake_up_death(
     let verdicts = occupants
         .iter()
         .map(|occ| {
-            if occ.is_stuck {
-                make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
+            if let Some(stuck_end) = occ.stuck.seat_end() {
+                make_wake_up_verdict(occ, stuck_end, exit_facts, stuck_end.is_blamed())
             } else {
                 make_wake_up_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
             }
@@ -1209,7 +1254,7 @@ mod tests {
             workflow_name: "app.flows.order".to_owned(),
             current_suspect_count: 0,
             current_placement: 1,
-            is_stuck: false,
+            stuck: WakeUpStuck::NotStuck,
             own_time_limit_passed: false,
         }
     }
@@ -1360,6 +1405,67 @@ mod tests {
         }
     }
 
+    /// A wake-up whose database call did not end is not blamed, whatever ended its
+    /// child: it ends by its time limit in a database call. One whose own code did
+    /// not stop is blamed.
+    #[test]
+    fn a_wake_up_stuck_in_a_database_call_is_not_blamed_and_one_stuck_in_its_code_is() {
+        let exit_facts = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        for trigger in [
+            ChildExitTrigger::DrainingKill { exit_facts },
+            ChildExitTrigger::BlockedEventLoop {
+                culprit: BlockedLoopCulprit::Named(Uuid::from_u128(99)),
+                exit_facts,
+            },
+            ChildExitTrigger::UnexpectedDeath { exit_facts },
+        ] {
+            for (stuck, seat_end, blamed) in [
+                (
+                    WakeUpStuck::InDatabaseCall,
+                    SeatEndCode::TimeLimitInDatabaseCall,
+                    false,
+                ),
+                (
+                    WakeUpStuck::InCodeOfTheRun,
+                    SeatEndCode::StuckChildKilled,
+                    true,
+                ),
+            ] {
+                let occupant = WakeUpOccupantFacts {
+                    stuck,
+                    ..sample_wake_up(1)
+                };
+                let scope = ExitScope::of(&[], std::slice::from_ref(&occupant));
+                let mode = ExecutionMode::SharedAsync;
+                let verdict = classify_wake_ups_in(scope, mode, 0, trigger, &[occupant])
+                    .verdicts
+                    .remove(0);
+                assert_eq!(
+                    (verdict.seat_end, verdict.blamed),
+                    (seat_end, blamed),
+                    "{trigger:?} {stuck:?}"
+                );
+            }
+        }
+    }
+
+    /// The phase that the child reports says what held it.
+    #[test]
+    fn the_reported_phase_says_what_held_a_stuck_wake_up() {
+        for (phase, stuck) in [
+            (WakeUpPhase::ReplayOrUserCode, WakeUpStuck::InCodeOfTheRun),
+            (WakeUpPhase::InlineStep, WakeUpStuck::InCodeOfTheRun),
+            (
+                WakeUpPhase::DatabaseStepUserSql,
+                WakeUpStuck::InCodeOfTheRun,
+            ),
+            (WakeUpPhase::PerennialDbCall, WakeUpStuck::InDatabaseCall),
+            (WakeUpPhase::FinalCommit, WakeUpStuck::InDatabaseCall),
+        ] {
+            assert_eq!(WakeUpStuck::reported_in(phase), stuck, "{phase:?}");
+        }
+    }
+
     /// An occupant that ran beside a stuck occupant was not alone when their
     /// fresh shared child died: it is a suspect, never blamed for the death,
     /// whatever the kind of the two occupants. The stuck one keeps its own
@@ -1376,7 +1482,7 @@ mod tests {
             ..sample_occ(1, 10, "stuck", 0)
         };
         let stuck_wake_up = WakeUpOccupantFacts {
-            is_stuck: true,
+            stuck: WakeUpStuck::InCodeOfTheRun,
             ..sample_wake_up(1)
         };
 
@@ -1660,7 +1766,7 @@ mod tests {
                 workflow_name: name.to_owned(),
                 current_suspect_count: suspect,
                 current_placement: placement,
-                is_stuck: false,
+                stuck: WakeUpStuck::NotStuck,
                 own_time_limit_passed: false,
             };
 

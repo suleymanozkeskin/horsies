@@ -13,10 +13,12 @@
 //!      `cancel_grace`.
 //!    - Code `18` (`TimeLimitInDatabaseCall`, unblamed) when firing inside a
 //!      Perennial database call or final commit phase.
-//!    - Code `14` (`StuckChildKilled`, blamed) when the occupant does not stop
-//!      within `cancel_grace` after the limit. A cancel of the worker makes no
-//!      occupant stuck sooner: the worker kills the child at its drain deadline,
-//!      and the wake-up is then lost at the shutdown (`7`, unblamed).
+//!    - Code `14` (`StuckChildKilled`, blamed) when the code of the occupant does
+//!      not stop within `cancel_grace` after the limit. A database call that does
+//!      not end in that time costs the child too, and keeps code `18`. A cancel of
+//!      the worker makes no occupant stuck sooner: the worker kills the child at
+//!      its drain deadline, and the wake-up is then lost at the shutdown (`7`,
+//!      unblamed).
 //! 3. **Body drop strictly before final commit**: on every exit path (clean
 //!    suspend, re-arm, yield, linger expiry/preemption, time-limit cancel, or
 //!    parent cancel), the body future is dropped and confirmed dropped BEFORE
@@ -158,11 +160,11 @@ impl Drop for PhaseGuard {
 
 /// Resolves the exact [`SeatEndCode`] when `WAKE_UP_TIME_LIMIT` fires.
 ///
-/// - If the wake-up body did not stop within `cancel_grace` (`!stopped_in_grace`),
-///   returns [`SeatEndCode::StuckChildKilled`] (`14`, blamed).
 /// - If `phase` is inside a Perennial database call ([`WakeUpPhase::PerennialDbCall`]
 ///   or [`WakeUpPhase::FinalCommit`]), returns [`SeatEndCode::TimeLimitInDatabaseCall`]
-///   (`18`, unblamed).
+///   (`18`, unblamed), also when the call did not end within `cancel_grace`.
+/// - If the wake-up body did not stop within `cancel_grace` (`!stopped_in_grace`),
+///   returns [`SeatEndCode::StuckChildKilled`] (`14`, blamed).
 /// - Otherwise (user code, replay, inline step, or database-step user SQL):
 ///   - On [`WakeUpSeatKind::Alone`]: [`SeatEndCode::TimeLimitAloneInOwnCode`] (`9`, blamed).
 ///   - On [`WakeUpSeatKind::Shared`]: [`SeatEndCode::TimeLimitOnSharedSeat`] (`17`, unblamed,
@@ -172,11 +174,11 @@ pub const fn resolve_wake_up_time_limit_code(
     phase: WakeUpPhase,
     stopped_in_grace: bool,
 ) -> SeatEndCode {
-    if !stopped_in_grace {
-        return SeatEndCode::StuckChildKilled;
-    }
     if phase.is_database_call_phase() {
         return SeatEndCode::TimeLimitInDatabaseCall;
+    }
+    if !stopped_in_grace {
+        return SeatEndCode::StuckChildKilled;
     }
     match seat_kind {
         WakeUpSeatKind::Alone => SeatEndCode::TimeLimitAloneInOwnCode,
@@ -813,8 +815,9 @@ enum StoppedBody {
     /// It ended in the time that it had with this end, and its future was
     /// dropped.
     InTime(BodyEnd),
-    /// It did not end in that time, or its future was not dropped.
-    Stuck,
+    /// It did not end in that time, or its future was not dropped. The phase is
+    /// the one in which the host gave up: it says what held the wake-up.
+    Stuck(WakeUpPhase),
 }
 
 /// Awaits the cancelled body task for at most `time`, ensuring its future and
@@ -823,6 +826,7 @@ enum StoppedBody {
 async fn stop_body_within(
     mut handle: BodyTask,
     body_dropped: &AtomicBool,
+    phase: &WakeUpPhaseTracker,
     time: Duration,
 ) -> StoppedBody {
     let time_passed = tokio::time::sleep(time);
@@ -832,11 +836,13 @@ async fn stop_body_within(
         biased;
         ended = &mut handle => ended,
         () = &mut time_passed => {
+            // Read before the abort: the drop of the body leaves its phase.
+            let held_in = phase.current();
             handle.abort();
             // Give tokio a bounded window to poll-abort and drop the task future. A body
             // that had to be aborted is stuck, dropped or not.
             let _dropped_or_not = tokio::time::timeout(Duration::from_millis(50), handle).await;
-            return StoppedBody::Stuck;
+            return StoppedBody::Stuck(held_in);
         }
     };
 
@@ -844,7 +850,7 @@ async fn stop_body_within(
     let spin_start = Instant::now();
     while !body_dropped.load(Ordering::SeqCst) {
         if spin_start.elapsed() > Duration::from_millis(50) {
-            return StoppedBody::Stuck;
+            return StoppedBody::Stuck(phase.current());
         }
         tokio::task::yield_now().await;
     }
@@ -1181,7 +1187,7 @@ mod tests {
             );
             assert_eq!(
                 resolve_wake_up_time_limit_code(WakeUpSeatKind::Alone, db_phase, false),
-                SeatEndCode::StuckChildKilled
+                SeatEndCode::TimeLimitInDatabaseCall
             );
         }
     }
