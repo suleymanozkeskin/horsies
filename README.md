@@ -127,7 +127,7 @@ advances while its previous wake-up still runs. That covers awaited work
 and child tasks on the seat; a detached thread or subprocess that user
 code spawns and does not wait for is outside that promise.
 
-![A frozen worker wakes up after a second worker finished the retry. Its late write has token 1, the row holds token 2, and the write is refused.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/fencing.png)
+![Worker A sends an UPDATE with token 1 and freezes while the request is on its way. Attempt 1 is declared lost, and worker B writes the row with token 2. Three seconds later the old request arrives, and PostgreSQL answers UPDATE 0: the row keeps token 2 and has one write.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/fencing.png)
 
 
 ### Contracts, failure model & verification
