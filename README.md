@@ -158,7 +158,7 @@ against a real PostgreSQL instance in a single process with a virtual
 clock and injectable crash points, so you can test races, timeouts, and
 mid-step crashes without running a worker fleet.
 
-![perennial check refuses a graph: the code NODE_INPUT_NOT_A_DEPENDENCY, the file and line, and the fix.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/static-check.png)
+![A graph gives the task ship the value of the task charge, but ship does not wait for charge. perennial check refuses it with no worker and no database: the output names the code NODE_INPUT_NOT_A_DEPENDENCY, the place orders.py:39:15, which is marked in the code, and the fix.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/static-check.png)
 
 ### Performance
 
