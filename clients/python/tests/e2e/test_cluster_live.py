@@ -225,15 +225,22 @@ async def test_a_task_that_uses_its_retry_budget_on_two_workers_is_attempted_by_
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
     path = tmp_path / 'spans'
-    async with _workers(db_url, 'ig_one_child_app', 'ig_one_child_app'):
-        async with _producer(apps.IG_DEFS, db_url) as app:
-            await _wait_for_workers(app, 2)
+    # The workers serve one after the other: two live workers race for each retry, and one can win every race.
+    async with _producer(apps.IG_DEFS, db_url) as app:
+        async with _workers(db_url, 'ig_one_child_app'):
+            await _wait_for_workers(app, 1)
             run = await _sent(app, apps.always_fails, apps.Slow(path=str(path), seconds=0))
+            deadline = time.monotonic() + 30
+            # With a second attempt, the first one has ended on this worker.
+            while len(await _worker_ids(app, run)) < 2:
+                assert time.monotonic() < deadline, 'the first attempt was not retried'
+                await asyncio.sleep(0.1)
+        async with _workers(db_url, 'ig_one_child_app'):
             out = await _end(app, run, seconds=90)
             workers = await _worker_ids(app, run)
     assert isinstance(out, apps.Boom), out
     assert len(workers) == 10, workers
-    assert len(set(workers)) == 2, f'one worker took all 10 attempts: {set(workers)}'
+    assert len(set(workers)) == 2, f'the two workers did not share the attempts: {workers}'
 
 
 @pytest.mark.e2e
