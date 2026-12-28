@@ -3086,3 +3086,12 @@ replace = "    let (written, checked) = (main.await, check_session_path(args, de
 command = 'cargo test -p perennial-core --lib -- worker::liveness::fault_tests::fault_a_beat_reaches_the_second_host_of_both_paths_in_one_connect_time --exact'
 expect = "fail"
 timeout_minutes = 45
+
+[[check]]
+id = "a-wal-window-of-a-test-holds-its-wal"
+file = "core/src/sql_tests/workflow_measures/support.rs"
+find = "    hold_the_wal(observer).await;"
+replace = "    let _not_held = hold_the_wal;"
+command = 'cargo test -p perennial-core --lib -- sql_tests::workflow_measures::graph_build_rows::the_wal_of_a_window_outlives_the_checkpoints_of_other_tests --exact'
+expect = "fail"
+timeout_minutes = 45
