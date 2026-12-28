@@ -105,6 +105,9 @@ hooks.
   shared child processes for I/O-bound work.
   - **Shared thread seats:** thread seats inside shared child processes
   for blocking or thread-safe work.
+
+![One worker declares three isolated processes, one shared async process with 64 seats and one shared thread process with 16 seats. Its process tree during a run: 67 tasks at once in 7 processes with 245 MiB of memory in total. 48 of the 64 async seats are busy, because the mail queue has a cap of 48.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/execution-modes.png)
+
 - **Fine-grained concurrency control:** configure child process counts,
 seats per process, per-queue caps, cluster caps, drain deadlines, and
 periodic child recycling explicitly.
