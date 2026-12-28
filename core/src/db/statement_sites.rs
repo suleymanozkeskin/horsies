@@ -515,15 +515,36 @@ pub(crate) fn watch_in_child(directory: &Path) -> Option<SiteWatch> {
 }
 
 /// The sites that the child processes of `directory` recorded, in the order
-/// of their arrival. A site of two processes is there twice.
+/// of their arrival. A site of two processes is there twice. A site that a
+/// child writes at this moment is not there yet ([`recorded_sites`]).
 pub(crate) fn sites_of_children(directory: &Path) -> Vec<SeenSite> {
     let text = match std::fs::read_to_string(directory.join(CHILD_SITES_FILE)) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => panic!("the sites of the children are read: {error}"),
     };
-    text.lines()
-        .map(|line| serde_json::from_str(line).expect("a recorded site is read"))
+    recorded_sites(&text)
+}
+
+/// The sites of the whole lines of `text`. A line is whole with its line end.
+///
+/// The children write while the test reads. The file grows page by page, so a
+/// line that crosses a page can be there in part: it is the last one, with no
+/// line end. It is no site yet. A cut line before another line is a fault of
+/// the record, and panics with its number and its text.
+fn recorded_sites(text: &str) -> Vec<SeenSite> {
+    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    whole
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_str(line).unwrap_or_else(|error| {
+                panic!(
+                    "line {} of the recorded sites is read: {error}: {line:?}",
+                    index + 1
+                )
+            })
+        })
         .collect()
 }
 
@@ -535,6 +556,7 @@ pub(crate) fn a_child_acted(directory: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::executor::slots::scripted::TestDir;
 
     fn site(statement: &str, after: &str, nth: u32) -> SiteName {
         SiteName {
@@ -626,5 +648,50 @@ mod tests {
         assert_eq!(names(&watch), []);
         let _steps = steps_at(database, "read", FIRST_OF_CHECKOUT);
         assert_eq!(names(&watch), [site("read", FIRST_OF_CHECKOUT, 1)]);
+    }
+
+    /// The lines that children record for the statements `names`.
+    fn record_of(names: &[&str]) -> String {
+        names
+            .iter()
+            .map(|name| {
+                let seen = SeenSite {
+                    name: site(name, FIRST_OF_CHECKOUT, 1),
+                    effect: SiteEffect::Committed,
+                };
+                serde_json::to_string(&seen).expect("a site writes as JSON") + "\n"
+            })
+            .collect()
+    }
+
+    /// A test reads the record while a child writes its last line: at each
+    /// place of the cut, the sites before that line are read.
+    #[test]
+    fn a_line_that_a_child_still_writes_is_no_site_yet() {
+        let directory = TestDir::new();
+        let file = directory.path().join(CHILD_SITES_FILE);
+        let first = record_of(&["read"]);
+        let both = record_of(&["read", "write"]);
+        let read_with = |text: &str| {
+            std::fs::write(&file, text).expect("write the record");
+            let sites = sites_of_children(directory.path());
+            sites
+                .into_iter()
+                .map(|seen| seen.name.statement)
+                .collect::<Vec<_>>()
+        };
+        for end in first.len()..both.len() {
+            assert_eq!(read_with(&both[..end]), ["read"], "cut at byte {end}");
+        }
+        assert_eq!(read_with(&both), ["read", "write"]);
+        assert!(read_with(&first[..first.len() - 1]).is_empty());
+        assert!(read_with("").is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "line 2 of the recorded sites is read")]
+    fn a_cut_line_before_another_line_fails_with_its_number() {
+        let whole = record_of(&["read"]);
+        let _sites = recorded_sites(&format!("{whole}{}\n{whole}", &whole[..22]));
     }
 }
