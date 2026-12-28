@@ -253,6 +253,7 @@ async fn mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the_threa
         claim_id,
         true,
         &[(SCAN_GATE, "scan")],
+        &score_run,
         SCORE_GATE,
         "score",
     )
@@ -301,6 +302,7 @@ async fn mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_the_thr
         claim_id,
         false,
         &[(SCAN_GATE, "scan")],
+        &score_run,
         SCORE_GATE,
         "score",
     )

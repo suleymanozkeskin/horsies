@@ -7,11 +7,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use perennial::{
     Client, CommandOutcome, PerennialError, Reason, ReasonCode, RunDeadline, RunningSteps,
-    StateChangeCause, StepFacts, StepKind, TaskRunRef, WaitAnswer, WaitError, WorkflowRunEvent,
-    WorkflowRunStateCode,
+    StateChangeCause, StepFacts, StepKind, TaskRunFacts, TaskRunOpenCode, TaskRunRef, TaskRunState,
+    WaitAnswer, WaitError, WorkflowRunEvent, WorkflowRunStateCode,
 };
 use serde::Serialize;
 
+use crate::flt_helpers::task_status_within;
 use crate::harness::wait_until;
 use crate::invariants::{self, StepAddress, Waited};
 use crate::ledger;
@@ -64,16 +65,20 @@ pub async fn claim_at_its_gates(
 
 /// The common path of the cancel event and the deadline event: each `(gate, effect)` of `finished` opens and its
 /// effect is applied, then the run is stopped (an operator cancel, or its own deadline, which the caller gave at the
-/// start) while the thread body stands at `thread_gate`. The run is then ending and has not ended; then the gate
-/// opens. Gives the time of the ENDING state change and the end of the run.
+/// start) while the thread body stands at `thread_gate`. The run is then ending and has not ended, and the stop
+/// request reached `thread_run`; then the gate opens. Gives the time of the ENDING state change and the end of the run.
+///
+/// The next wake-up of the run writes the stop request, after the command wrote ENDING. A body that returns between the
+/// two completes its step.
 #[allow(clippy::too_many_arguments)]
-pub async fn stop_run_while_thread_body_runs<W>(
+pub async fn stop_run_while_thread_body_runs<W, In, T, E>(
     url: &str,
     app: &Client,
     root: &W,
     key: &str,
     by_cancel: bool,
     finished: &[(&str, &str)],
+    thread_run: &TaskRunRef<In, T, E>,
     thread_gate: &str,
     thread_effect: &str,
 ) -> (DateTime<Utc>, Waited<W>)
@@ -84,6 +89,7 @@ where
     W::Error: PerennialError,
     W::EndReason: Reason,
     W::CancelHow: Clone + From<RunningSteps>,
+    TaskRunRef<In, T, E>: perennial::RunRef<Facts = TaskRunFacts>,
 {
     for (gate, effect) in finished {
         match ledger::open_gate(url, gate).await {
@@ -109,6 +115,12 @@ where
         StateChangeCause::EndingByDeadline
     };
     let ending_at = mix::wait_state_change(app, root, WorkflowRunStateCode::Ending, cause).await;
+    let stopping =
+        task_status_within(app, thread_run, TaskRunOpenCode::Cancelling, STEP_BOUND).await;
+    assert!(
+        matches!(&stopping, TaskRunState::Open(open) if open.code == TaskRunOpenCode::Cancelling),
+        "no stop request reached the thread step: {stopping:?}"
+    );
     mix::wait_not_ended(app, root).await;
     let applied = ledger::effects(url).await.expect("the ledger effects");
     assert!(

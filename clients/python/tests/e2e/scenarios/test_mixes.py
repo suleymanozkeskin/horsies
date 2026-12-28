@@ -36,7 +36,7 @@ from tests.e2e.scenarios.mix import (
     wait_state_change,
     attempt_end_time,
 )
-from tests.e2e.scenarios.helpers_a import WAITING_WAKE_UP_ENDS
+from tests.e2e.scenarios.helpers_a import WAITING_WAKE_UP_ENDS, task_status_within
 from tests.e2e.scenarios.helpers_j import wait_child_modes
 from tests.e2e.scenarios.programs import books, claims, stops
 from tests.e2e.scenarios.programs.claims import (
@@ -184,12 +184,15 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
 
 async def stop_run_while_thread_body_runs(
     scenario: Scenario, app: perennial.AsyncPerennial, root: perennial.AnyWorkflowRunRef, key: str, *, by_cancel: bool,
-    finished: tuple[tuple[str, str], ...], thread_gate: str, thread_effect: str,
+    finished: tuple[tuple[str, str], ...], thread_run: perennial.AnyTaskRunRef, thread_gate: str, thread_effect: str,
 ) -> tuple[datetime, inv.WorkflowWaitOutcome]:
     """The common path of the cancel event and the deadline event: each `(gate, effect)` of `finished` opens and its
     effect is applied, then the run is stopped (an operator cancel, or its own deadline, which the caller gave at the
-    start) while the thread body stands at `thread_gate`. The run is then ending and has not ended; then the gate
-    opens. Gives the time of the ENDING state change and the end of the run."""
+    start) while the thread body stands at `thread_gate`. The run is then ending and has not ended, and the stop
+    request reached `thread_run`; then the gate opens. Gives the time of the ENDING state change and the end of the run.
+
+    The next wake-up of the run writes the stop request, after the command wrote ENDING. A body that returns between the
+    two completes its step."""
     for gate, effect in finished:
         ledger.open_gate(scenario.url, gate)
         await wait_effect(scenario.url, effect, key)
@@ -202,6 +205,9 @@ async def stop_run_while_thread_body_runs(
     else:
         cause = perennial.StateChangeCause.ENDING_BY_DEADLINE
     ending_at = await wait_state_change(app, root, perennial.WorkflowRunStateCode.ENDING, cause)
+    stopping = await task_status_within(app, thread_run, perennial.TaskRunStateCode.CANCELLING, bound=STEP_BOUND)
+    assert isinstance(stopping, perennial.TaskRunOpen), stopping
+    assert stopping.code is perennial.TaskRunStateCode.CANCELLING, stopping
     await wait_not_ended(app, root)
     assert thread_effect not in {e.effect for e in ledger.effects(scenario.url)}, (
         'the thread body ended before its gate opened'
@@ -242,8 +248,8 @@ async def test_mix_01_a_cancel_while_the_thread_step_runs_ends_the_run_after_the
         await live_worker_id(app, worker.pid)
         root, _scan_run, score_run = await claim_at_its_gates(scenario, app, worker.pid, claim_id)
         ending_at, end = await stop_run_while_thread_body_runs(
-            scenario, app, root, claim_id, by_cancel=True, finished=((SCAN_GATE, 'scan'),), thread_gate=SCORE_GATE,
-            thread_effect='score',
+            scenario, app, root, claim_id, by_cancel=True, finished=((SCAN_GATE, 'scan'),), thread_run=score_run,
+            thread_gate=SCORE_GATE, thread_effect='score',
         )
 
         def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
@@ -274,8 +280,8 @@ async def test_mix_01_a_deadline_while_the_thread_step_runs_ends_the_run_after_t
             scenario, app, worker.pid, claim_id, deadline=CLAIM_DEADLINE
         )
         ending_at, end = await stop_run_while_thread_body_runs(
-            scenario, app, root, claim_id, by_cancel=False, finished=((SCAN_GATE, 'scan'),), thread_gate=SCORE_GATE,
-            thread_effect='score',
+            scenario, app, root, claim_id, by_cancel=False, finished=((SCAN_GATE, 'scan'),), thread_run=score_run,
+            thread_gate=SCORE_GATE, thread_effect='score',
         )
 
         def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
@@ -522,7 +528,7 @@ async def test_mix_02_a_cancel_while_the_thread_node_runs_ends_the_graph_after_t
         ending_at, end = await stop_run_while_thread_body_runs(
             scenario, app, root, period, by_cancel=True,
             finished=((books.EXTRACT_GATE, 'extract'), (books.TRANSFORM_GATE, 'transform')),
-            thread_gate=books.LOAD_GATE, thread_effect='load',
+            thread_run=runs['load'], thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
         def cancelled_by_operator(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`
@@ -554,7 +560,7 @@ async def test_mix_02_a_deadline_while_the_thread_node_runs_ends_the_graph_after
         ending_at, end = await stop_run_while_thread_body_runs(
             scenario, app, root, period, by_cancel=False,
             finished=((books.EXTRACT_GATE, 'extract'), (books.TRANSFORM_GATE, 'transform')),
-            thread_gate=books.LOAD_GATE, thread_effect='load',
+            thread_run=runs['load'], thread_gate=books.LOAD_GATE, thread_effect='load',
         )
 
         def deadline_passed(waited: object) -> bool:  # SAFETY: the outcome of `app.wait`, of the kind of the run; the function narrows it by `isinstance`

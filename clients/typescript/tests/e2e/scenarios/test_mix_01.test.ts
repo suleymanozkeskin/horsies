@@ -289,6 +289,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, claimId, {
           byCancel: true,
           finished: [[SCAN_GATE, "scan"]],
+          threadRun: scoreRun,
           threadGate: SCORE_GATE,
           threadEffect: "score",
         });
@@ -334,6 +335,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, claimId, {
           byCancel: false,
           finished: [[SCAN_GATE, "scan"]],
+          threadRun: scoreRun,
           threadGate: SCORE_GATE,
           threadEffect: "score",
         });
