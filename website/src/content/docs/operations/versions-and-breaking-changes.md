@@ -26,11 +26,11 @@ Write a range that takes each patch release and no other minor release:
 
 | Client | Where | Range |
 |--------|-------|-------|
-| Python | `pyproject.toml` or `requirements.txt` | `perennial~=0.9.0` |
+| Python | `pyproject.toml` or `requirements.txt` | `perennial-engine~=0.9.0` |
 | TypeScript | `package.json` | `"perennial-engine": "~0.9.0"` |
-| Rust | `Cargo.toml` | `perennial = "~0.9.0"` |
+| Rust | `Cargo.toml` | `perennial-engine = "~0.9.0"` |
 
-For the line 1.1, the ranges are `perennial~=1.1.0`, `"~1.1.0"` and `"~1.1.0"`.
+For the line 1.1, the ranges are `perennial-engine~=1.1.0`, `"~1.1.0"` and `"~1.1.0"`.
 
 The range that an install command writes is wider:
 

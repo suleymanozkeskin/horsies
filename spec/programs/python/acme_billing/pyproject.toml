@@ -3,7 +3,7 @@ name = "acme-billing"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
-    "perennial>=1.0",
+    "perennial-engine>=1.0",
     "psycopg[binary]>=3.2",
 ]
 

@@ -247,7 +247,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
 
 ```toml
 [dependencies]
-perennial = { version = "0.9", features = ["tokio-postgres"] }
+perennial-engine = { version = "0.9", features = ["tokio-postgres"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde = { version = "1", features = ["derive"] }
 # A schedule names a time zone and a time. Neither crate is re-exported. Use the same minor as perennial.
