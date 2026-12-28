@@ -52,7 +52,9 @@ clients/python/tests/test_results
 ignored-content/
 
 
-/docs/
+# Local documents; the pictures of the README are tracked.
+/docs/*
+!/docs/assets/
 
 # Root scratch folder only; clients/rust/examples/ is a tracked crate.
 /examples/
