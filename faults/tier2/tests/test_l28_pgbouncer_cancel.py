@@ -177,7 +177,7 @@ def _build_pgbouncer_probe_app(
 ) -> perennial.AsyncPerennial:
     """Build a single-connection transaction-mode PgBouncer producer app with ``give_up_after=0``."""
     db_url = (
-        f'postgresql://perennial:perennial-engine@127.0.0.1:{router_port}/perennial_faults'
+        f'postgresql://perennial:perennial@127.0.0.1:{router_port}/perennial_faults'
         f'?sslmode=disable&application_name={application_name}'
     )
     created = perennial.AsyncPerennial.create(
