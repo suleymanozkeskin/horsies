@@ -158,6 +158,8 @@ against a real PostgreSQL instance in a single process with a virtual
 clock and injectable crash points, so you can test races, timeouts, and
 mid-step crashes without running a worker fleet.
 
+![perennial check refuses a graph: the code NODE_INPUT_NOT_A_DEPENDENCY, the file and line, and the fix.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/static-check.png)
+
 ### Performance
 
 Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
@@ -206,6 +208,10 @@ so two schedulers never double-fire a slot.
 and Rust share one Rust engine and one specification checked across all
 three clients. A database belongs to one client language; the core
 refuses a database installed by another.
+
+![The web UI shows a graph run: the child run of the shipping node completed, the capture_payment node failed with PAYMENT_ALREADY_CAPTURED, and the email node still ran.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/web-ui-workflow-graph.png)
+
+![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 27 seconds.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/web-ui-durable-function.png)
 
 ### Free forever
 
