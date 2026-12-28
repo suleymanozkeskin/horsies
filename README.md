@@ -177,8 +177,9 @@ step end before the next step starts; Temporal's local activities store
 their results only when the workflow task completes, so a crash runs the
 finished steps again.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
-(**1.28×** Temporal) and **114 runs/s** at 96 open runs (**121** at 50
-seats; **1.87×–1.98×** Temporal raised limits, **4.5×** Hatchet Lite).
+(**1.24×** Temporal's 51.9 runs/s) and **114 runs/s** at 96 open runs
+(**121** at 50 seats; **1.87×–1.98×** Temporal raised limits, **4.4×**
+Hatchet Lite).
 - **Isolated process tasks (P1, 8 processes × 1, 20k jobs):** **6,384
 jobs/s** steady (6,428 whole drain) storing full results in PostgreSQL —
 **#1 across 10 tested Python queues**, outpacing every tested Redis and
