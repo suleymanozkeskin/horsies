@@ -60,7 +60,7 @@ paywalled recovery or retention, and no license trap.
 
 ### Execution & composition
 
-![A durable function runs a graph and waits for it, and a node of that graph runs a durable function and waits for it.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/composition.png)
+![One example program as a drawing beside its code. The graph fulfil has two nodes that are durable functions, and each one runs a graph of its own. The durable function checkout waits for a signal, starts the graph fulfil and a second function, and waits for both.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/composition.png)
 
 - **First-class background tasks:** enqueue single tasks or batches
 directly without wrapping simple work inside a workflow.
