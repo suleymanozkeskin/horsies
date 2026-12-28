@@ -635,9 +635,9 @@ fn the_shared_thread_init_frame_carries_the_memory_limit_of_the_profile() {
 fn the_readme_names_three_clients() {
     let readme = include_str!("../../../README.md");
     for client in [
-        "the `perennial` package on PyPI",
-        "the `perennial` crate",
-        "the `perennial` package on npm",
+        "the `perennial-engine` package on PyPI",
+        "the `perennial-engine` crate",
+        "the `perennial-engine` package on npm",
     ] {
         assert!(readme.contains(client), "the README lacks {client}");
     }
