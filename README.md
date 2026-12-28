@@ -40,8 +40,8 @@ wait on a graph.
 mode — on PostgreSQL:** 6,384 jobs/s on isolated processes (fastest
 across 10 tested Python queues, including Redis brokers), 19,442 jobs/s on
 shared async with full results stored, and 230–272 durable 10-step runs/s
-with steps in the process against 160–180 for Temporal's local activities
-([benchmarks](<!-- bench url -->)).
+with steps in the process against 160–180 for Temporal's local activities,
+at 1/1.7 the total CPU per step ([benchmarks](<!-- bench url -->)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
 shared thread seats — chosen per task with explicit concurrency tuning,
@@ -166,12 +166,13 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](<!-- bench url -->)):
 
-![Durable runs per second with 8 open runs. Steps inside the function: DBOS 409 and 386, Perennial 230. Dispatched steps: Perennial 64.1, Temporal 50.0, Hatchet 14.5.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run. Steps in the process of the function: DBOS 3.9.0 419 and 426, Perennial 0.9.0 230 and 264, Temporal 1.33.0 with local activities 160 and 180. Steps dispatched to a worker: Perennial 64.1 and 114, Temporal 51.9 and 61.1, Inngest with its Python SDK 4.83 and 33.5, Hatchet 14.8 and 25.8. Perennial records each step before it starts and after it ends.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 - **10-step inline durable workflows:** **230 runs/s** at 8 open runs
 (**1.4×** Temporal 1.33.0's local activities, 160 runs/s) and **264
 runs/s** at 96 open runs (**272** at 50 seats; **1.5×** Temporal's 180
-runs/s). Perennial commits each step start before the body runs and each
+runs/s), at **1/1.7 the total CPU per step** (system + PostgreSQL).
+Perennial commits each step start before the body runs and each
 step end before the next step starts; Temporal's local activities store
 their results only when the workflow task completes, so a crash runs the
 finished steps again.
@@ -186,7 +187,7 @@ PostgreSQL queue on the same workload.
 steady storing full results in PostgreSQL — faster than Huey, Taskiq,
 Celery (Redis), pgqueuer 2.0, and Procrastinate.
 
-![Jobs per second on isolated processes: Perennial 0.9.0 on PostgreSQL 6,384 on 27 December; ArdiQ on Redis 6,232, Procrastinate 2,856 and eight more on 13 November.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
+![Jobs per second on 8 processes with one job each: Perennial 0.9.0 on PostgreSQL 6,384, ArdiQ 1.2.1 on Redis 6,232, Procrastinate 3.11.0 on PostgreSQL 2,856, Dramatiq 2.2.1 2,095, AsyncTasQ 1.7.0 1,423, Celery 5.7.0 1,151, pgqueuer 2.0.0 1,132, Taskiq 0.13.0 895, RQ 3.0.0 549, Huey 3.5.4 398.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
 
 ### Operations, visibility & clients
 
