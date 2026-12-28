@@ -529,7 +529,8 @@ async def _wait_for_terminal_ref(app: AsyncPerennial, ref: TaskRunRef[Any, Any, 
             )
         slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
         read = await app.wait(ref, max_wait=timedelta(seconds=slice_s))
-        if isinstance(read, (perennial.Completed, perennial.NotCompleted)):
+        if not isinstance(read, (NotRead, perennial.StillOpen)):
+            # Every other answer is the end of the run: a declared error comes as itself.
             return read
         if isinstance(read, NotRead):
             last_error = read.reason
@@ -725,7 +726,8 @@ async def wait_workflow_handle_detail(
             )
         slice_s = max(MIN_WAIT_SLICE_MS / 1_000.0, min(remaining_s, 1.0))
         read = await app.wait(handle, max_wait=timedelta(seconds=slice_s))
-        if isinstance(read, (perennial.Completed, perennial.NotCompleted)):
+        if not isinstance(read, (NotRead, perennial.StillOpen)):
+            # Every other answer is the end of the run: a declared error comes as itself.
             detail = await read_workflow_detail(app, handle)
             if detail is None:
                 raise RuntimeError(f'Workflow {handle.id} missing from state after terminal wait')
