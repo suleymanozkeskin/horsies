@@ -45,12 +45,30 @@ const UPDATED_TABLES: [&str; 4] = [
 ];
 
 /// Installs `bench_wal_work` (and `pg_walinspect`) in the observer's
-/// database.
+/// database, and holds the WAL from here on ([`hold_the_wal`]). A window of the
+/// observer starts after this.
 pub(super) async fn install_window_reads(observer: &Client) {
     observer
         .batch_execute(WAL_WORK_SQL)
         .await
         .expect("install bench_wal_work");
+    hold_the_wal(observer).await;
+}
+
+/// Makes the server keep every WAL segment from now until the session of the
+/// observer ends: a temporary replication slot of that session. Without it, a
+/// checkpoint removes the segments before it, and each test that drops its
+/// database forces one.
+///
+/// Panics when the server has no free slot (`max_replication_slots`).
+async fn hold_the_wal(observer: &Client) {
+    observer
+        .batch_execute(
+            "SELECT pg_create_physical_replication_slot( \
+                 ('wal_window_' || pg_backend_pid())::name, true, true)",
+        )
+        .await
+        .expect("a free replication slot, which holds the WAL of the window");
 }
 
 /// A WAL position as text: every record written before the call is flushed, and

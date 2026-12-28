@@ -436,6 +436,29 @@ fn records_of(parts: &serde_json::Value, table: &str, types: &[&str]) -> i64 {
         .sum()
 }
 
+/// The WAL of a window stays readable after checkpoints that would remove it. Each round
+/// ends a WAL segment and forces a checkpoint, as the drop of a database in another test
+/// does.
+#[tokio::test]
+async fn the_wal_of_a_window_outlives_the_checkpoints_of_other_tests() {
+    let h = harness().await;
+    let observer = h.db.connect().await;
+    install_window_reads(&observer).await;
+    let from = wal_position(&observer).await;
+    let _run = h.start_graph(GRAPH, 1, b"{}").await;
+    let to = wal_position(&observer).await;
+    for _round in 0..3 {
+        let _position = wal_position(&observer).await;
+        for command in ["SELECT pg_switch_wal()", "CHECKPOINT"] {
+            observer.batch_execute(command).await.expect(command);
+        }
+    }
+    let parts = wal_parts(&observer, &from, &to).await;
+    let runs = records_of(&parts, "perennial_workflow_runs", &INSERT_RECORDS);
+    assert_eq!(runs, 1, "{parts}");
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_graph_build_writes_no_update_record_of_a_step_row() {
     let h = harness().await;
