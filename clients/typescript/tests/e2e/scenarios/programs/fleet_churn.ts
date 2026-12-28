@@ -38,6 +38,7 @@ export const SIGNALS_PER_RUN = 2;
 export const TOTAL_STEPS = RUNS * STEPS_PER_RUN;
 export const STEP_LIMIT_NAME = "flt10_churn_steps";
 export const STEP_LIMIT_MAX_OPEN = 4;
+
 /** One more than the async seats of three workers. Four workers serve the steps, so each of them holds one when the queue
  * is full, also a worker that came later: a worker whose step ends can take the next one before the others. */
 export const STEP_QUEUE_CAP = 7;
