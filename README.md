@@ -84,7 +84,7 @@ queued work commit or roll back together; run atomic database steps
 inside PostgreSQL; or bridge a separate application database through the
 built-in outbox relay.
 
-![One transaction writes an order and starts its workflow, with the rows that PostgreSQL holds after it. On COMMIT the order row and the run row have the same transaction id. After ROLLBACK, or a crash before COMMIT, both tables have 0 rows. With a separate application database, the transaction writes the call into an outbox table, and a relay moves it to the Perennial database after COMMIT.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/transaction.png)
+![One transaction writes an order and starts its workflow, with the rows that PostgreSQL holds after it. Recommended, two databases: the transaction writes the order and the call into your database, and a relay moves the call from the outbox table to the Perennial database after COMMIT. After ROLLBACK, all tables have 0 rows. Also supported, one database: on COMMIT the order row and the run row have the same transaction id. After ROLLBACK, or a crash before COMMIT, both tables have 0 rows.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/transaction.png)
 
 - **Built-in coordination primitives:** idempotency keys (same key and
 input returns the same run; different input is refused as a conflict),
