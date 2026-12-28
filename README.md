@@ -1,6 +1,4 @@
-![Perennial](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/hero.png)
-
-# Perennial
+# ![Perennial](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/hero.png)
 
 Calling Perennial "a durable execution engine on PostgreSQL" or "a task
 queue" is like calling a Ferrari "a car".
