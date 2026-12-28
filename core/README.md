@@ -1,8 +1,8 @@
 # perennial-core
 
-The shared core of [perennial](https://github.com/suleymanozkeskin/perennial), a PostgreSQL-backed task queue and workflow engine. The Python client (the `perennial` package on PyPI), the Rust client (the `perennial` crate) and the TypeScript client (the `perennial` package on npm) run on this crate.
+The shared core of [perennial](https://github.com/suleymanozkeskin/perennial), a PostgreSQL-backed task queue and workflow engine. The Python client (the `perennial-engine` package on PyPI), the Rust client (the `perennial-engine` crate) and the TypeScript client (the `perennial-engine` package on npm) run on this crate.
 
-Do not depend on this crate in an application. Use a client: [`perennial`](https://crates.io/crates/perennial-engine) for Rust, [`perennial`](https://pypi.org/project/perennial-engine/) for Python, or [`perennial`](https://www.npmjs.com/package/perennial-engine) for TypeScript. A client holds the typed task and workflow API, the configuration of an app and its registries. The public items of this crate are the interface between the core and its clients, not an API for applications.
+Do not depend on this crate in an application. Use a client: [`perennial-engine`](https://crates.io/crates/perennial-engine) for Rust, [`perennial-engine`](https://pypi.org/project/perennial-engine/) for Python, or [`perennial-engine`](https://www.npmjs.com/package/perennial-engine) for TypeScript. A client holds the typed task and workflow API, the configuration of an app and its registries. The public items of this crate are the interface between the core and its clients, not an API for applications.
 
 The core holds the parts that every client shares:
 

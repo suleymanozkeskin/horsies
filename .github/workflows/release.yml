@@ -610,7 +610,7 @@ jobs:
           wheel=$(ls dist/perennial_engine-*.whl)
           uv venv --python 3.13 "$RUNNER_TEMP/import-check"
           uv pip install --python "$RUNNER_TEMP/import-check/bin/python" \
-            "perennial[pg-binary] @ file://${PWD}/${wheel}"
+            "perennial-engine[pg-binary] @ file://${PWD}/${wheel}"
           "$RUNNER_TEMP/import-check/bin/python" -I -c "$IMPORT_CHECK"
 
       - name: Upload the wheel
