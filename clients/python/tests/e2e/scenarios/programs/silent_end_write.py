@@ -18,7 +18,7 @@ from typing import Final
 import perennial
 from tests import environment
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.programs.common import LOSS_CODES, RETRY_DELAY, Mode, facts_of, worker_app
+from tests.e2e.scenarios.programs.common import LOSS_CODES, MAX_DRAIN_TIME, RETRY_DELAY, Mode, facts_of, worker_app
 from tests.e2e.scenarios.silent_proxy import silence_own_connections
 
 CONTROL_PORT_VARIABLE: Final = 'SILENT_PROXY_CONTROL_PORT'
@@ -98,7 +98,9 @@ def _worker(mode: Mode) -> perennial.Worker:
         case Mode.SHARED_ASYNC:
             return perennial.Worker(
                 'mod07-shared-async',
-                shared_async=perennial.SharedAsyncProcesses(count=1, seats_per_process=2),
+                shared_async=perennial.SharedAsyncProcesses(
+                    count=1, seats_per_process=2, max_drain_time=MAX_DRAIN_TIME,
+                ),
                 workflows=workflows,
             )
         case Mode.SHARED_THREAD:

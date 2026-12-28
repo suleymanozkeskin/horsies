@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from typing import Final
 from urllib.parse import urlsplit, urlunsplit
@@ -109,7 +109,7 @@ def silence_own_connections(control_port: int, pid: int) -> None:
 
 
 @contextlib.contextmanager
-def silent_proxy_for(url: str) -> Iterator[tuple[SilentProxy, str]]:
+def silent_proxy_for(url: str) -> Generator[tuple[SilentProxy, str]]:
     """A proxy in front of the server of `url`, and `url` through it."""
     parts = urlsplit(url)
     if parts.hostname is None or parts.port is None:
