@@ -1,7 +1,9 @@
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AppShell, UnservedCount } from '@/components/app-shell';
+import { createPageRouter } from '@/routes/router';
 import { meta } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { fleetNow } from '@/test/server-views';
@@ -48,6 +50,19 @@ describe('the boot gates of the shell', () => {
     );
     renderWithQueries(<AppShell />);
     expect(await screen.findByText('Not authorized')).toBeTruthy();
+  });
+});
+
+describe('the link of the top bar to the start page', () => {
+  it('has the name of the product, because its pictures have no text', async () => {
+    stubServer({ '/meta': meta, '/fleet': fleetNow });
+    // jsdom has no matchMedia, which the theme toggle reads.
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    const router = createPageRouter({ shell: AppShell, history: createMemoryHistory({ initialEntries: ['/health'] }) });
+    renderWithQueries(<RouterProvider router={router} />);
+    const link = await screen.findByRole('link', { name: 'Perennial' });
+    expect(link.getAttribute('href')).toBe('/');
+    expect([...link.querySelectorAll('svg')].map(picture => picture.closest('[aria-hidden]') !== null)).toEqual([true, true]);
   });
 });
 
