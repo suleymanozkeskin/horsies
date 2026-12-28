@@ -36,12 +36,12 @@ standalone tasks, declarative DAGs (with failure edges and success
 rules), and imperative durable functions run on the same engine. A graph
 node can run a durable function, and a durable function can start and
 wait on a graph.
-- **Redis-class queue speed and up to 1.9× Temporal throughput, mode for
+- **Redis-class queue speed and up to 1.87× Temporal throughput, mode for
 mode — on PostgreSQL:** 6,384 jobs/s on isolated processes (fastest
 across 10 tested Python queues, including Redis brokers), 19,442 jobs/s on
-shared async with full results stored, and 230–272 durable 10-step runs/s
+shared async with full results stored, and 230–264 durable 10-step runs/s
 with steps in the process against 160–180 for Temporal's local activities,
-at 1/1.7 the total CPU per step ([benchmarks](<!-- bench url -->)).
+at 1/1.75 the total CPU per step ([benchmarks](<!-- bench url -->)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
 shared thread seats — chosen per task with explicit concurrency tuning,
@@ -195,26 +195,27 @@ duplicate executions — [full benchmark report](<!-- bench url -->)):
 ![Durable runs per second with 8 and with 96 runs open, 10 steps in each run. Steps in the process of the function: DBOS 3.9.0 419 and 426, Perennial 0.9.0 230 and 264, Temporal 1.33.0 with local activities 160 and 180. Steps dispatched to a worker: Perennial 64.1 and 114, Temporal 51.9 and 61.1, Inngest with its Python SDK 4.83 and 33.5, Hatchet 14.8 and 25.8. Perennial records each step before it starts and after it ends.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 - **10-step inline durable workflows:** **230 runs/s** at 8 open runs
-(**1.4×** Temporal 1.33.0's local activities, 160 runs/s) and **264
-runs/s** at 96 open runs (**272** at 50 seats; **1.5×** Temporal's 180
-runs/s), at **1/1.7 the total CPU per step** (system + PostgreSQL).
+(**1.44×** Temporal 1.33.0's local activities, 160 runs/s) and **264
+runs/s** at 96 open runs (**1.47×** Temporal's 180 runs/s), at **1/1.75
+the total CPU per step** (system + PostgreSQL) at 8 open runs and
+**1/1.84** at 96.
 Perennial commits each step start before the body runs and each
 step end before the next step starts; Temporal's local activities store
 their results only when the workflow task completes, so a crash runs the
 finished steps again.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
-(**1.24×** Temporal's 51.9 runs/s) and **114 runs/s** at 96 open runs
-(**121** at 50 seats; **1.87×–1.98×** Temporal raised limits, **4.4×**
-Hatchet Lite).
-- **Isolated process tasks (P1, 8 processes × 1, 20k jobs):** **6,384
-jobs/s** steady (6,428 whole drain) storing full results in PostgreSQL —
+(**1.23×** Temporal's 51.9 runs/s) and **114 runs/s** at 96 open runs
+(**1.87×** Temporal with raised limits, **4.44×** Hatchet Lite).
+- **No work, 8 processes × 1 job each (20,000 jobs):** **6,384 jobs/s**
+steady on isolated processes, storing full results in PostgreSQL —
 **#1 across 10 tested Python queues**, outpacing every tested Redis and
 PostgreSQL queue on the same workload.
-- **Shared async tasks (A1, 8 × 100, 20k jobs):** **19,442 jobs/s**
-steady storing full results in PostgreSQL — faster than Huey, Taskiq,
-Celery (Redis), pgqueuer 2.0, and Procrastinate.
+- **No work, 8 processes × 100 jobs each (20,000 jobs):** **19,442
+jobs/s** steady on shared async seats, storing full results in PostgreSQL
+— faster than Huey, Taskiq and Celery on Redis, and Procrastinate on
+PostgreSQL.
 
-![Jobs per second on 8 processes with one job each: Perennial 0.9.0 on PostgreSQL 6,384, ArdiQ 1.2.1 on Redis 6,232, Procrastinate 3.11.0 on PostgreSQL 2,856, Dramatiq 2.2.1 2,095, AsyncTasQ 1.7.0 1,423, Celery 5.7.0 1,151, pgqueuer 2.0.0 1,132, Taskiq 0.13.0 895, RQ 3.0.0 549, Huey 3.5.4 398.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
+![Jobs per second on 8 processes with one job each: Perennial 0.9.0 on PostgreSQL 6,384, ArdiQ 1.2.1 on Redis 6,232, Procrastinate 3.11.0 on PostgreSQL 2,886, Procrastinate 3.12.0 2,877, Dramatiq 2.2.1 2,095, AsyncTasQ 1.7.0 1,423, pgqueuer 2.0.0 on PostgreSQL 1,240, pgqueuer 2.4.0 1,196, Celery 5.7.0 1,151, Taskiq 0.13.0 895, RQ 3.0.0 549, Huey 3.5.4 398.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
 
 ### Operations, visibility & clients
 
