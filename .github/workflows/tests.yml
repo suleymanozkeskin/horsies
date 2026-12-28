@@ -1745,6 +1745,14 @@ jobs:
           uv pip install --python clients/python/.venv --no-deps dist/perennial_engine-*.whl
           unzip -o -j dist/perennial_engine-*.whl 'perennial/_core*.so' -d clients/python/perennial
 
+      # As the other jobs: the commits of this server do not wait for the disk of the runner. A live worker whose beats are not
+      # committed for some seconds stops itself.
+      - name: Set the test server up
+        if: needs.scope.outputs.python_tests != ''
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: .github/scripts/prepare-test-server.sh "$POSTGRES_CONTAINER"
+
       - name: Run the named tests
         if: needs.scope.outputs.python_tests != ''
         env:
