@@ -972,6 +972,7 @@ core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_sec
 core/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no
 core/src/worker/from_manifest/site_walk.rs	RUNS_AT_ONCE	usize	6	no
 core/src/worker/from_manifest/site_walk.rs	SLOW_BY	Duration	Duration::from_secs(3)	no
+core/src/worker/from_manifest/site_walk.rs	WORKERS_AT_ONCE	usize	4 * RUNS_AT_ONCE	no
 core/src/worker/from_manifest/site_walk/refusals.rs	LONGEST_PAUSE	Duration	Duration::from_secs(20)	no
 core/src/worker/from_manifest/site_walk/run.rs	BEGUN	i16	3	no
 core/src/worker/from_manifest/site_walk/run.rs	CLAIM_LEASE	Duration	Duration::from_secs(20)	no
@@ -983,6 +984,7 @@ core/src/worker/from_manifest/site_walk/scenarios.rs	COMPLETED	i16	1	no
 core/src/worker/from_manifest/site_walk/scenarios.rs	PAUSE_PAST_THE_CANCEL	&[u8]	br#"{"micros":20000000}"#	no
 core/src/worker/from_manifest/site_walk/scenarios.rs	RUN_COMPLETED	i16	7	no
 core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
+core/src/worker/from_manifest/site_walk/warm_up.rs	ANSWER_WAIT	Duration	Duration::from_secs(30)	no
 core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/step_rest.rs	FIRST_PERMIT_REPEAT	Duration	Duration::from_millis(5)	no
 core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
