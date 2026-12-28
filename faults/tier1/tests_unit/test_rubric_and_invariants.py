@@ -8870,3 +8870,49 @@ def test_a_task_wait_that_ends_just_before_the_run_gives_the_value_of_the_run(mo
     read, given = asyncio.run(public_api.wait_task_handle_detail(app, object(), timeout_s=5.0))  # type: ignore[arg-type]
     assert read == perennial.Completed('the value')
     assert given is detail
+
+
+class _WaitThatGivesTheDeclaredError:
+    """An app whose wait gives the declared error of the run, as the error itself and in no wrapper."""
+
+    def __init__(self, error: object) -> None:
+        self._error = error
+
+    async def wait(self, _ref: object, *, max_wait: object) -> object:
+        return self._error
+
+
+def test_a_task_wait_gives_the_declared_error_of_the_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from faults.tier1.harness import public_api
+
+    detail = SimpleNamespace(task_row=SimpleNamespace(status='FAILED'))
+
+    async def _ended(*_args: object) -> object:
+        return detail
+
+    monkeypatch.setattr(public_api, 'read_task_detail', _ended)
+    monkeypatch.setattr(public_api, 'require_task_detail', _ended)
+    error = object()
+    app = _WaitThatGivesTheDeclaredError(error)
+    read, given = asyncio.run(public_api.wait_task_handle_detail(app, object(), timeout_s=1.0))  # type: ignore[arg-type]
+    assert read is error
+    assert given is detail
+
+
+def test_a_workflow_wait_gives_the_declared_error_of_the_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from faults.tier1.harness import public_api
+
+    row = public_api.WorkflowRunRow(workflow_id='w', status='FAILED', workflow_name='n', workflow_version=1)
+    detail = public_api.WorkflowRunDetail(run=row)
+
+    async def _ended(*_args: object) -> object:
+        return detail
+
+    monkeypatch.setattr(public_api, 'read_workflow_detail', _ended)
+    error = object()
+    app = _WaitThatGivesTheDeclaredError(error)
+    read, given = asyncio.run(public_api.wait_workflow_handle_detail(app, object(), timeout_s=1.0))  # type: ignore[arg-type]
+    assert read is error
+    assert given is detail
