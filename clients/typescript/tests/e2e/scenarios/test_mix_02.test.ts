@@ -351,6 +351,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
         const loadRun = runs["load"];
 
         assert.ok(loadRun !== undefined, "missing load run");
+
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
           byCancel: true,
           finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
@@ -402,6 +403,7 @@ describe("MIX-02 nightly ledger graph across three seat kinds", () => {
         const loadRun = runs["load"];
 
         assert.ok(loadRun !== undefined, "missing load run");
+
         const { endingAt, end } = await mix.stopRunWhileThreadBodyRuns(app, url, root, period, {
           byCancel: false,
           finished: [[EXTRACT_GATE, "extract"], [TRANSFORM_GATE, "transform"]],
