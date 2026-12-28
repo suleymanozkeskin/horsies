@@ -72,7 +72,13 @@ const _: () = assert!(
     SMALL_RUNTIME_THREADS >= 2,
     "an async body that blocks its thread leaves one runtime thread for the frames"
 );
-const RUNTIME_THREAD_NAME: &str = "perennial-child-runtime";
+/// Not a name that begins with `perennial-child-`: Linux keeps 15 bytes of a
+/// thread name, and those of the other threads of a child are the same there.
+const RUNTIME_THREAD_NAME: &str = "perennial-tasks";
+const _: () = assert!(
+    RUNTIME_THREAD_NAME.len() <= 15,
+    "Linux keeps 15 bytes of a thread name"
+);
 /// The most threads of the blocking pool of a child runtime (tokio's
 /// default).
 const CHILD_MAX_BLOCKING_THREADS: NonZeroUsize = match NonZeroUsize::new(512) {

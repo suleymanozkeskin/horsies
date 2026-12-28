@@ -25,11 +25,14 @@ pub const STEPS_PER_RUN: u32 = 20;
 pub const SIGNALS_PER_RUN: usize = 2;
 pub const STEP_LIMIT_NAME: &str = "flt10_churn_steps";
 pub const STEP_LIMIT_MAX_OPEN: u32 = 4;
-pub const STEP_QUEUE_CAP: u32 = 4;
+/// One more than the async seats of two workers. Three workers serve the steps,
+/// so each of them holds one when the queue is full, also a worker that came
+/// later: a worker whose step ends can take the next one before the others.
+pub const STEP_QUEUE_CAP: u32 = 2 * SHARED_SEATS + 1;
 pub const STEP_ATTEMPTS: u32 = 5;
 pub const STEP_WORK: Duration = Duration::from_secs(4);
 pub const WAIT_WINDOW: Duration = Duration::from_secs(10 * 60);
-pub const SHARED_SEATS: u32 = 4;
+pub const SHARED_SEATS: u32 = 2;
 pub const MIXED_ISOLATED: u32 = 3;
 pub const ISOLATED_ONLY_CHILDREN: u32 = 3;
 

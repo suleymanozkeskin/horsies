@@ -54,7 +54,8 @@ A Python worker on Linux starts one more process, the preload process. It import
 - The worker is the parent of each child. The end of the preload process touches no running child.
 - When the preload process ends, new children start as new processes until it runs again. The worker starts it again after 5 s, at most five times.
 - When it cannot start, the worker writes one WARNING record with the cause, and each child starts as a new process.
-- Its process name is `perennial-preload` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
+- Its process name is `perennial-fork` (`ps -o comm`). Each forked child shows the same command line in `ps`, with the name of the Python program.
+- In each child, the threads that run the work of the Perennial core have the name `perennial-tasks` (`ps -L -o comm`).
 - The memory that the kernel reports for a child includes the shared pages. To see what one more child costs, read `Private_Clean` and `Private_Dirty` in `/proc/<pid>/smaps_rollup`.
 
 `Worker(child_preload=)` says what the children share:

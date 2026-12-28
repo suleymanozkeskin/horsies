@@ -109,6 +109,7 @@ an alias. The entries of the earlier releases below keep the old name.
 | Metrics and span attributes | `horsies.*`, `horsies_*` | `perennial.*`, `perennial_*` |
 | Log names | `horsies`, `horsies.*` | `perennial`, `perennial.*` |
 | Header of a web UI command | `X-Horsies-Intent` | `X-Perennial-Intent` |
+| Name of the preload process of a Python worker in `ps -o comm` | The name of the Python program | `perennial-fork` |
 | Agent skill folder | `horsies` | `perennial` |
 
 0.9.0 does not read or change the `horsies_*` tables of 0.8.2. The startup codes

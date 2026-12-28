@@ -32,13 +32,15 @@ SIGNALS_PER_RUN: Final = 2
 TOTAL_STEPS: Final = RUNS * STEPS_PER_RUN
 STEP_LIMIT_NAME: Final = 'flt10_churn_steps'
 STEP_LIMIT_MAX_OPEN: Final = 4
-STEP_QUEUE_CAP: Final = 4
+STEP_QUEUE_CAP: Final = 5
+"""One more than the async seats of two workers. Three workers serve the steps, so each of them holds one when the queue is
+full, also a worker that came later: a worker whose step ends can take the next one before the others."""
 STEP_ATTEMPTS: Final = 5
 """Enough attempts for the step to survive a loss on each of the three killed workers."""
 STEP_WORK: Final = timedelta(seconds=4)
 WORKFLOW_DEADLINE: Final = timedelta(minutes=20)
 WAIT_WINDOW: Final = timedelta(minutes=10)
-SHARED_SEATS: Final = 4
+SHARED_SEATS: Final = 2
 MIXED_ISOLATED: Final = 3
 ISOLATED_ONLY_CHILDREN: Final = 3
 

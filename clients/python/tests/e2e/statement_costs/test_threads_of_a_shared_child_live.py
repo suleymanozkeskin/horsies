@@ -17,9 +17,9 @@ from tests.e2e.statement_costs import programs, wide_child_app
 
 __all__ = ['scenario']
 
-RUNTIME_THREAD_NAME: Final = 'perennial-child-r'
-"""`perennial-child-runtime`, as Linux cuts the name of a thread to 15 bytes. The two threads that run the tasks of the
-runtime have it, and the threads of its blocking pool, which live for a short time (a lookup of a host name)."""
+RUNTIME_THREAD_NAME: Final = 'perennial-tasks'
+"""The two threads that run the tasks of the runtime have it, and the threads of its blocking pool, which live for a short
+time (a lookup of a host name)."""
 
 
 def _runtime_threads(pid: int) -> int:
