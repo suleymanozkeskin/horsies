@@ -152,7 +152,9 @@ async fn run_refusing(
     let files = TestDir::new();
     let run_stopped = files.file("run_stopped");
     let beside = bench.send(PAUSE_TASK, &pause_until(&run_stopped)).await;
-    bench.begun(beside).await;
+    timeout(END_BOUND, bench.begun(beside))
+        .await
+        .expect("the task beside the run begins within the bound of the walk");
     let run = bench.start_flow(flow).await;
     let mut broken = Vec::new();
     let stop = match timeout(END_BOUND, bench.work_stop(run)).await {

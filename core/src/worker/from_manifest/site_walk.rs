@@ -38,6 +38,7 @@ mod refusals;
 mod run;
 mod scenarios;
 mod sites;
+mod warm_up;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,6 +64,15 @@ const HOLD: Duration = Duration::from_millis(700);
 /// The runs of one walk at a time. Engine tuning: each has a worker with
 /// children of its own; more runs load the host, fewer take longer.
 const RUNS_AT_ONCE: usize = 6;
+/// The workers that all walks of the test process run at a time.
+///
+/// The walks share the open files of their process with each other and with the
+/// tests beside them, commonly 1,024. Eight walks with [`RUNS_AT_ONCE`] each
+/// passed that limit. Engine tuning: the runs of four walks. Fewer take longer,
+/// more use up the files.
+const WORKERS_AT_ONCE: usize = 4 * RUNS_AT_ONCE;
+/// The places of the workers of all walks.
+static WORKER_PLACES: Semaphore = Semaphore::const_new(WORKERS_AT_ONCE);
 
 /// What a walk found.
 #[derive(Debug)]

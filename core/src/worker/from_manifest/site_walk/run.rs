@@ -4,12 +4,14 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use tokio::sync::SemaphorePermit;
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::scenarios::{Flow, Scenario};
 use super::sites::Order;
-use super::END_BOUND;
+use super::warm_up::end_of_warm_up;
+use super::{END_BOUND, WORKER_PLACES};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::db::statement_sites::{
     a_child_acted, outside_the_worker, plan_for_children, sites_of_children, SeenSite, SiteWatch,
@@ -190,7 +192,8 @@ impl Bench {
         }
     }
 
-    /// Waits until the attempt of the task run `run` began.
+    /// Waits until the attempt of the task run `run` began. The caller bounds
+    /// the wait: an attempt that ended before it was seen never begins again.
     pub(super) async fn begun(&self, run: Uuid) {
         while self.entry_state(run).await != Some(BEGUN) {
             tokio::time::sleep(POLL).await;
@@ -272,18 +275,30 @@ pub(super) async fn run_once(scenario: &'static Scenario, order: Order) -> RunRe
 pub(super) struct Served {
     pub(super) bench: Bench,
     watch: SiteWatch,
-    worker: RunningWorker,
+    pub(super) worker: RunningWorker,
     pids: TestDir,
+    place: SemaphorePermit<'static>,
 }
 
 impl Served {
-    /// Starts the worker of `scenario`, and waits until each of its children ran
+    /// Takes a place for the worker ([`WORKER_PLACES`]), starts the worker of
+    /// `scenario`, and waits until each of its children ran
     /// a task. `worker_work` and `child_work` are what the watches do.
+    ///
+    /// # Panics
+    ///
+    /// When a warm-up task does not end within [`END_BOUND`], or when the
+    /// worker ended before it. The text names the task and the cause
+    /// ([`WarmUpFailed`](super::warm_up::WarmUpFailed)).
     pub(super) async fn start(
         scenario: &Scenario,
         worker_work: WatchWork,
         child_work: WatchWork,
     ) -> Self {
+        let place = WORKER_PLACES
+            .acquire()
+            .await
+            .expect("the places of the walks stay open");
         let database = database_with_classes().await;
         let pids = TestDir::new();
         plan_for_children(pids.path(), database.name(), child_work);
@@ -293,7 +308,7 @@ impl Served {
             json!({"kind": "MICROSECONDS", "micros": CLAIM_LEASE.as_micros()});
         let manifest = parsed(&manifest);
         let watch = SiteWatch::install(database.name(), worker_work);
-        let worker = RunningWorker::start(manifest, (scenario.definitions)());
+        let mut worker = RunningWorker::start(manifest, (scenario.definitions)());
         let bench = Bench {
             task_class: registered_class(&database).await,
             workflow_class: workflow_class(&database).await,
@@ -301,14 +316,18 @@ impl Served {
             database,
         };
         for task in [ECHO_TASK, PAUSE_TASK] {
-            let warm_up = bench.send(task, b"{}").await;
-            let _booted = bench.task_end(warm_up).await;
+            let run = bench.send(task, b"{}").await;
+            if let Err(failure) = end_of_warm_up(&bench, &mut worker, run, END_BOUND).await {
+                worker.request_stop();
+                panic!("the warm-up task {task} of {}: {failure}", scenario.name);
+            }
         }
         Self {
             bench,
             watch,
             worker,
             pids,
+            place,
         }
     }
 
@@ -331,6 +350,7 @@ impl Served {
             watch: _until_the_stop,
             worker,
             pids,
+            place: _until_the_stop_ended,
         } = self;
         bench.pool.close();
         let stop = tokio::spawn(async move {
