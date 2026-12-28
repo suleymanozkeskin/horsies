@@ -380,7 +380,7 @@ impl Stepper<'_> {
             Vec::new(),
             vec![WakeUpSlotOccupant {
                 workflow_run_id: run,
-                is_stuck: false,
+                stuck: crate::worker::probation::WakeUpStuck::NotStuck,
                 own_time_limit_passed: false,
             }],
             &lost,

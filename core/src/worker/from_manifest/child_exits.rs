@@ -306,7 +306,7 @@ impl DispatchedWakeUps {
                             wake_up.wake_up_suspect_count,
                         ),
                         current_placement: wake_up.wake_up_placement,
-                        is_stuck: occupant.is_stuck,
+                        stuck: occupant.stuck,
                         own_time_limit_passed: occupant.own_time_limit_passed,
                     },
                     wake_up: wake_up.clone(),

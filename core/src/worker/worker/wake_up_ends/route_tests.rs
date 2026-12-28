@@ -194,7 +194,7 @@ async fn settle_the_death_of_its_child(
             workflow_name: FLOW.to_owned(),
             current_suspect_count: 0,
             current_placement: 1,
-            is_stuck: false,
+            stuck: crate::worker::probation::WakeUpStuck::NotStuck,
             own_time_limit_passed: false,
         },
         wake_up,

@@ -50,6 +50,7 @@ use crate::worker::executor::protocol::{
     WakeUpStuckFrame,
 };
 use crate::worker::executor::supervisor::{ChildChannel, SendFailure};
+use crate::worker::probation::WakeUpStuck;
 
 /// Whether a wake-up on a seat still runs, as the worker sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +58,18 @@ enum OnSeat {
     Running,
     /// It did not stop within its cancel grace (its own report, or the
     /// worker's bound of its report passed): it keeps its seat until the
-    /// child is killed.
-    Stuck,
+    /// child is killed. The state says what held it.
+    Stuck(WakeUpStuck),
+}
+
+impl OnSeat {
+    /// Whether the wake-up was stuck, and what held it. Pure.
+    const fn stuck(self) -> WakeUpStuck {
+        match self {
+            Self::Running => WakeUpStuck::NotStuck,
+            Self::Stuck(held_in) => held_in,
+        }
+    }
 }
 
 /// One wake-up on a seat of the child.
@@ -96,11 +107,11 @@ impl SeatWakeUp {
     /// did not stop within its cancel grace; past its own time limit when
     /// that passed. Pure.
     pub(super) fn occupant(&self, now: Instant) -> WakeUpSlotOccupant {
-        let is_stuck = self.on_seat == OnSeat::Stuck;
+        let stuck = self.on_seat.stuck();
         WakeUpSlotOccupant {
             workflow_run_id: self.key.workflow_run_id,
-            is_stuck,
-            own_time_limit_passed: is_stuck || now >= self.time_limit_at,
+            stuck,
+            own_time_limit_passed: stuck.is_stuck() || now >= self.time_limit_at,
         }
     }
 }
@@ -217,7 +228,7 @@ impl SeatWakeUps {
     pub(super) fn stuck_count(&self) -> usize {
         self.wake_ups
             .iter()
-            .filter(|wake_up| wake_up.on_seat == OnSeat::Stuck)
+            .filter(|wake_up| wake_up.on_seat.stuck().is_stuck())
             .count()
     }
 
@@ -225,7 +236,7 @@ impl SeatWakeUps {
     pub(super) fn all_stuck(&self) -> bool {
         self.wake_ups
             .iter()
-            .all(|wake_up| wake_up.on_seat == OnSeat::Stuck)
+            .all(|wake_up| wake_up.on_seat.stuck().is_stuck())
     }
 
     /// The earliest report bound of a wake-up that is not stuck.
@@ -332,8 +343,9 @@ impl SeatWakeUps {
                     child: ChildAfterFrame::ServesOn,
                 })
             }
-            WakeUpReport::Stuck(_) => {
-                self.wake_ups[at].on_seat = OnSeat::Stuck;
+            WakeUpReport::Stuck(reported) => {
+                let held_in = WakeUpStuck::reported_in(reported.phase);
+                self.wake_ups[at].on_seat = OnSeat::Stuck(held_in);
                 Ok(WakeUpStep::Stuck { key })
             }
         }
@@ -355,7 +367,7 @@ impl SeatWakeUps {
             .iter_mut()
             .filter(|wake_up| wake_up.on_seat == OnSeat::Running && wake_up.report_by <= now)
             .map(|wake_up| {
-                wake_up.on_seat = OnSeat::Stuck;
+                wake_up.on_seat = OnSeat::Stuck(WakeUpStuck::InCodeOfTheRun);
                 wake_up.key
             })
             .collect()
