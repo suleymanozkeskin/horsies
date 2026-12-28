@@ -160,6 +160,17 @@ impl RunningWorker {
         self.self_stopped.load(Ordering::Acquire)
     }
 
+    /// How the run of the worker ended, as its debug text. Waits while the
+    /// worker serves. A caller calls it no more once it gave the end.
+    pub(super) async fn ended(&mut self) -> String {
+        format!("{:?}", (&mut self.worker).await)
+    }
+
+    /// Whether the run of the worker ended.
+    pub(super) fn has_ended(&self) -> bool {
+        self.worker.is_finished()
+    }
+
     /// Asks the worker to stop, and does not wait for its end.
     pub(super) fn request_stop(&self) {
         self.stop.cancel();
