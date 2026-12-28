@@ -36,11 +36,11 @@ standalone tasks, declarative DAGs (with failure edges and success
 rules), and imperative durable functions run on the same engine. A graph
 node can run a durable function, and a durable function can start and
 wait on a graph.
-- **Redis-class queue speed and 4.6× Temporal throughput — on
-PostgreSQL:** 6,384 jobs/s on isolated processes (fastest across 10
-tested Python queues, including Redis brokers), 19,442 jobs/s on shared
-async with full results stored, and 230–272 durable 10-step runs/s
-against Temporal's 50–61 runs/s at 1/6 the total CPU per step
+- **Redis-class queue speed and up to 1.9× Temporal throughput, mode for
+mode — on PostgreSQL:** 6,384 jobs/s on isolated processes (fastest
+across 10 tested Python queues, including Redis brokers), 19,442 jobs/s on
+shared async with full results stored, and 230–272 durable 10-step runs/s
+with steps in the process against 160–180 for Temporal's local activities
 ([benchmarks](<!-- bench url -->)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
@@ -169,11 +169,12 @@ duplicate executions — [full benchmark report](<!-- bench url -->)):
 ![Durable runs per second with 8 open runs. Steps inside the function: DBOS 409 and 386, Perennial 230. Dispatched steps: Perennial 64.1, Temporal 50.0, Hatchet 14.5.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 - **10-step inline durable workflows:** **230 runs/s** at 8 open runs
-(**4.6×** Temporal 1.33.0's 50.0 runs/s) and **264 runs/s** at 96 open
-runs (**272** at 50 seats; **4.3×–4.4×** Temporal's 61.1 runs/s even with
-Temporal's rate limits raised to 100k RPS), at **1/6.2 the total CPU per
-step** (system + PostgreSQL). Perennial commits each step start before
-the body runs and each step end before the next step starts.
+(**1.4×** Temporal 1.33.0's local activities, 160 runs/s) and **264
+runs/s** at 96 open runs (**272** at 50 seats; **1.5×** Temporal's 180
+runs/s). Perennial commits each step start before the body runs and each
+step end before the next step starts; Temporal's local activities store
+their results only when the workflow task completes, so a crash runs the
+finished steps again.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.28×** Temporal) and **114 runs/s** at 96 open runs (**121** at 50
 seats; **1.87×–1.98×** Temporal raised limits, **4.5×** Hatchet Lite).
