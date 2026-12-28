@@ -98,9 +98,11 @@ hooks.
 ![Three isolated tasks run in three processes. One runs out of memory and is killed; the other two keep running, and a new process takes the place of the killed one.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/crash-containment.png)
 
 - **Three execution modes inside one worker, chosen per task:**
-  - **Isolated child processes:** one task per child process. A segfault,
-  out-of-memory kill, or timeout kills that child and nothing else; the
-  worker replaces the slot immediately.
+  - **Isolated child processes:** one task per child process. A segfault or
+  a timeout kills that child and nothing else. An out-of-memory kill ends
+  that child (and sometimes, in the same kernel event, a second one, which
+  is retried) but never the worker. The worker replaces the slot
+  immediately.
   - **Shared async seats:** high-concurrency coroutine execution inside
   shared child processes for I/O-bound work.
   - **Shared thread seats:** thread seats inside shared child processes
