@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+import perennial
 from perennial import (
     CallName,
     ReplyLost,
@@ -59,6 +60,7 @@ from faults.tier2.harness.verdicts import (
     decide_l28_unpeered_verdict,
     derive_l28_cancel_bounds,
 )
+from faults.tier2.tests import test_l28_pgbouncer_cancel as l28_row
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -473,3 +475,23 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
     readme_text = (REPO_ROOT / 'faults' / 'README.md').read_text(encoding='utf-8')
     assert 'L28-peered' in readme_text and 'L28-unpeered' in readme_text
     assert 'SHOW CONFIG' in readme_text and 'LOCK TABLE perennial_tasks' in readme_text
+
+
+def test_the_probe_of_l28_logs_in_as_the_user_list_of_the_pooler_says(monkeypatch: pytest.MonkeyPatch) -> None:
+    urls: list[str] = []
+
+    def _create(_definitions: object, *, database: perennial.Database, give_up_after: object) -> object:
+        urls.append(database._url)
+        return perennial.Ok(None)
+
+    monkeypatch.setattr(l28_row.perennial.AsyncPerennial, 'create', _create)
+    l28_row._build_pgbouncer_probe_app(
+        router_port=6432,
+        session_db_url='postgresql://unused/unused',
+        pool_timeout_seconds=1,
+        application_name='probe',
+    )
+    user_list = (REPO_ROOT / 'faults/tier2/pgbouncer/userlist.txt').read_text(encoding='utf-8')
+    login = re.search(r'^"([^"]+)" "([^"]+)"$', user_list, re.MULTILINE)
+    assert login is not None
+    assert [url.split('@')[0] for url in urls] == [f'postgresql://{login[1]}:{login[2]}']
