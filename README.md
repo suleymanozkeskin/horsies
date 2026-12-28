@@ -132,7 +132,7 @@ code spawns and does not wait for is outside that promise.
 
 ### Contracts, failure model & verification
 
-![The reply of a send gets lost. The app gets MaybeSent with the run id, repeats the call, and PostgreSQL still holds one job.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/lost-reply.png)
+![The network goes down after PostgreSQL committed the run of a send and before the reply arrives. After 5 seconds the app gets MaybeSent with the run id, calls app.repeat, and gets Sent with the same run id. The tables hold one run and one charge.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/lost-reply.png)
 
 - **The signature is the wire contract:** input and return types are
 checked at definition, at send, at return, and on read. Wiring
