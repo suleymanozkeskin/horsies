@@ -53,10 +53,11 @@ use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
 use crate::caught_future::Panicked;
+use crate::host::running_body::LatchWatcher;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    ChildFrame, DispatchNumber, EndProgressFrame, IsolatedEndPathFrame, CORE_STOPPED_EXIT_CODE,
-    PARENT_GONE_EXIT_CODE,
+    ChildFrame, DispatchNumber, EndProgressFrame, EndWork, IsolatedEndPathFrame,
+    CORE_STOPPED_EXIT_CODE, PARENT_GONE_EXIT_CODE,
 };
 
 const WRITER_THREAD_NAME: &str = "perennial-child-writer";
@@ -671,6 +672,16 @@ impl FrameWriter {
             shared: Arc::clone(&writer.shared),
         };
         (writer, queued)
+    }
+}
+
+/// The latch of an isolated run sets the entry of the run in the progress
+/// slot, so the parent learns at once that the body returned.
+impl LatchWatcher for FrameWriter {
+    fn body_returned(&self, task_id: uuid::Uuid, work: EndWork) {
+        // The slot of the one isolated run is never full, and a writer that is
+        // gone ends the process.
+        let _set = self.set_isolated_progress(IsolatedEndPathFrame { task_id, work });
     }
 }
 

@@ -80,13 +80,13 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
-use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
     AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
+use crate::host::running_body::LatchWatcher;
 use crate::worker::executor::protocol::{
-    BlockedWhere, EndWork, HostSeatReport, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks,
-    StuckWork, END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,
+    BlockedWhere, EndWork, HostSeatReport, LeftoverName, LoopHoldsTasks, StuckWork, END_WORK_BOUND,
+    MAX_LEFTOVER_TASK_NAMES,
 };
 
 /// The most pieces of work one run holds alive at once.
@@ -644,18 +644,17 @@ struct CancelShared {
     /// The work of the end path of the run so far; at most
     /// [`END_WORK_BOUND`].
     end_work: AtomicU64,
-    /// Where the latch of the run is reported to the parent: an isolated
-    /// run tells the parent at its latch; a shared run does not.
+    /// Who is told of the latch of the run: an isolated run tells its
+    /// watcher; a shared run tells nobody.
     latch_report: LatchReport,
 }
 
-/// Whether the latch of a run is reported to the parent.
+/// Whether the latch of a run is reported.
 enum LatchReport {
     NotReported,
-    /// The latch sets the `isolated_end_path` entry of task `task_id` in the
-    /// progress slot of `writer`, with the work count 0.
+    /// The latch tells `watcher` that the body of task `task_id` returned.
     Isolated {
-        writer: FrameWriter,
+        watcher: Box<dyn LatchWatcher>,
         task_id: uuid::Uuid,
     },
 }
@@ -734,10 +733,13 @@ impl RunCancelSignal {
     }
 
     /// A signal that has not fired, for the run of task `task_id` of an
-    /// isolated child: its latch sets the `isolated_end_path` entry of the
-    /// run in `writer`, so the parent learns at once that the body returned.
-    pub(super) fn reporting_latch(writer: FrameWriter, task_id: uuid::Uuid) -> Self {
-        Self::with_latch_report(LatchReport::Isolated { writer, task_id })
+    /// isolated child: its latch tells `watcher` at once that the body
+    /// returned.
+    pub(super) fn reporting_latch(watcher: impl LatchWatcher, task_id: uuid::Uuid) -> Self {
+        Self::with_latch_report(LatchReport::Isolated {
+            watcher: Box::new(watcher),
+            task_id,
+        })
     }
 
     fn with_latch_report(latch_report: LatchReport) -> Self {
@@ -753,16 +755,13 @@ impl RunCancelSignal {
         }
     }
 
-    /// Tell the parent that the run latched, when the run is an isolated
-    /// one. The slot never waits; a writer that is gone ends the process.
+    /// Tell the watcher that the run latched, when the run is an isolated
+    /// one. The watcher never waits.
     fn report_latch(&self) {
         match &self.shared.latch_report {
             LatchReport::NotReported => {}
-            LatchReport::Isolated { writer, task_id } => {
-                let _set = writer.set_isolated_progress(IsolatedEndPathFrame {
-                    task_id: *task_id,
-                    work: self.end_work(),
-                });
+            LatchReport::Isolated { watcher, task_id } => {
+                watcher.body_returned(*task_id, self.end_work());
             }
         }
     }
@@ -1524,12 +1523,16 @@ impl RunScope {
     }
 
     /// A run of the attempt `attempt` in an isolated child, with a new cancel
-    /// signal whose latch is reported to the parent through `writer`.
-    pub(super) fn isolated(attempt: TaskAttempt, writer: FrameWriter, task_id: uuid::Uuid) -> Self {
+    /// signal whose latch is told to `watcher`.
+    pub(super) fn isolated(
+        attempt: TaskAttempt,
+        watcher: impl LatchWatcher,
+        task_id: uuid::Uuid,
+    ) -> Self {
         Self::with_timing(
             PollTiming::Untimed,
             Occupant::Attempt(attempt),
-            RunCancelSignal::reporting_latch(writer, task_id),
+            RunCancelSignal::reporting_latch(watcher, task_id),
         )
     }
 
