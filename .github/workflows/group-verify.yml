@@ -6,7 +6,7 @@ name: Group Verify
 # tested ref, the fault-harness unit tests, and on request the fault rows of
 # faults/tier1 and faults/tier2. Started by hand only (ci/README.md):
 #
-#   gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+#   gh workflow run group-verify.yml --ref 0.9.1 -f ref=integration/group-N
 #
 # Scope `changed` (the default) runs the jobs that read a changed path and the
 # revert checks of a changed file or a changed entry; scope `full` runs every
@@ -45,7 +45,7 @@ on:
           - changed
           - full
       since:
-        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/program/durable-execution
+        description: The commit or branch that scope changed compares with; empty means the merge base of the tested commit and origin/0.9.1
         type: string
         default: ''
 

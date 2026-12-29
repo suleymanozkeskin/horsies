@@ -8,8 +8,8 @@ on:
     branches: [main]
   # A merge queue runs the workflow on its merge group.
   merge_group:
-  # Pull requests into program/** start no run; a run there is started by hand
-  # (workflow_dispatch) when a result is needed.
+  # Pull requests into another branch, such as 0.9.1, start no run; a run there
+  # is started by hand (workflow_dispatch) when a result is needed.
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -42,7 +42,7 @@ on:
       landing_base:
         description: Scope landing only. The branch that the change lands on
         required: false
-        default: program/durable-execution
+        default: "0.9.1"
         type: string
       postgres_majors:
         description: The PostgreSQL majors of the core tests, as a JSON list of strings
