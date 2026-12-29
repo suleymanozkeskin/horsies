@@ -14,7 +14,7 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::check_live::idle_timeout_problem;
+use crate::broker::ops::server_settings::idle_timeout_problem;
 use crate::check::{format_warning_line, WakeUpTimeLimit};
 use crate::db::CorePool;
 

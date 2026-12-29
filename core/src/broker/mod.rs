@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod attempt_writes;
+pub mod claim_plan;
 pub mod claims;
 pub mod class_coverage;
 #[cfg(test)]
@@ -20,6 +21,7 @@ pub(crate) mod failed_rows;
 mod first_send_race_tests;
 pub mod good_reads;
 pub mod history_reads;
+pub mod incident_suspects;
 pub mod installation;
 pub mod lifecycle_operations;
 pub mod migrations;
@@ -46,6 +48,7 @@ mod round_trip_ceilings;
 pub mod row;
 pub mod run_limits;
 pub mod schedules;
+pub mod schema_admission;
 pub(crate) mod send_defaults_cache;
 #[cfg(test)]
 mod send_equivalence_tests;

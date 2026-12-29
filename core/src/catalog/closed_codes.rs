@@ -481,11 +481,16 @@ const ENGINE_WRITTEN_CODES_BOUND: usize = BuiltInCode::ALL.len()
     + DURABLE_STEP_ERROR_CODES.len()
     + 1;
 
+/// Engine error code written when a `record()` value exceeds `RECORDED_VALUE_MAXIMUM`.
+pub(crate) const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
+/// Engine error code written when a `publish()` value exceeds `stored_value_limit`.
+pub(crate) const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
+
 /// The codes that a durable run writes into a step that it ends itself, when a
 /// value is over the stored size limit. No code catalog holds them.
 const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
-    crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
-    crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
 ];
 
 /// Every error code that the engine itself writes in `perennial_error_codes`

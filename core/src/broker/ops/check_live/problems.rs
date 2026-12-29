@@ -19,6 +19,7 @@ use super::{
 };
 use crate::broker::ops::health::whole_seconds;
 use crate::broker::ops::refused_calls::RefusedHeldCalls;
+use crate::broker::ops::server_settings::IdleTimeoutFinding;
 use crate::broker::ops::value_compression::PglzCause;
 use crate::check::declared::{DeclaredCodeSchedules, DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
@@ -503,24 +504,15 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             },
             server_setting(),
         ),
-        LiveFinding::IdleTransactionTimeoutOff => problem(
-            CheckProblemCode::IdleTransactionTimeoutOff,
-            "server",
-            "idle_in_transaction_session_timeout is 0: a frozen client holds its locks",
-            server_setting(),
-        ),
+        LiveFinding::IdleTransactionTimeoutOff => IdleTimeoutFinding::Off.problem(),
         LiveFinding::IdleTransactionTimeoutNotBelowWakeUpTimeLimit {
             idle_timeout,
             wake_up_time_limit,
-        } => problem(
-            CheckProblemCode::IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
-            "server",
-            &format!(
-                "idle_in_transaction_session_timeout is {idle_timeout:?}; the wake-up time \
-                 limit is {wake_up_time_limit:?}"
-            ),
-            server_setting(),
-        ),
+        } => IdleTimeoutFinding::NotBelowWakeUpTimeLimit {
+            idle_timeout: *idle_timeout,
+            wake_up_time_limit: *wake_up_time_limit,
+        }
+        .problem(),
         LiveFinding::WorkersDisagreeOnTaskMode {
             task,
             registered_mode_code,

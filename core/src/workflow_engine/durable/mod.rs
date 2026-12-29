@@ -179,6 +179,9 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
+pub(crate) use crate::catalog::{
+    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+};
 pub use call_input::CallInput;
 pub(crate) use database_step::{
     database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
@@ -226,10 +229,6 @@ const DURABLE_STEP_META_MAGIC: &[u8; 4] = b"HDS1";
 pub const ERROR_CODE_STOPPED_BY_WORKFLOW_CODE: &str = "STOPPED_BY_WORKFLOW_CODE";
 /// Engine error code written when a task run is cancelled by its workflow ending.
 pub const ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING: &str = "CANCELLED_BY_WORKFLOW_ENDING";
-/// Engine error code written when a `record()` value exceeds `RECORDED_VALUE_MAXIMUM`.
-pub const ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD: &str = "VALUE_TOO_LARGE_TO_RECORD";
-/// Engine error code written when a `publish()` value exceeds `stored_value_limit`.
-pub const ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH: &str = "VALUE_TOO_LARGE_TO_PUBLISH";
 
 // ---------------------------------------------------------------------------
 // Step kind & state codes matching `perennial_workflow_run_steps` CHECKs verbatim
