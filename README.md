@@ -195,6 +195,16 @@ duplicate executions — [full benchmark report](<!-- bench url -->)):
 
 ![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. Engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. Engines that record a step only after it ends, so a crash leaves no trace of the running step and it runs again: DBOS 3.9.0 443 and 457, Temporal with local activities 160 and 199, Inngest 4.83 and 34.8.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
+What is on record for one step, and what a crash does to it:
+
+| | Perennial, inline step | Temporal, activity (its most durable form) |
+|---|---|---|
+| **Before the step runs** | The step, its input, its first attempt and a started event | The [scheduled activity](https://docs.temporal.io/references/events#activitytaskscheduled), with its input, timeouts and retry policy |
+| **While it runs** | Which attempt runs, and since when | No start in its history: it is written [only when the activity closes](https://docs.temporal.io/references/events#activitytaskstarted) |
+| **A retry** | Every attempt, with its start, its end and its cause | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) |
+| **After a crash** | A recorded loss. The step runs again only if your retry policy allows it | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout), under its retry policy |
+| **Speed** | **4.60×** at 8 runs open, **4.45×** at 96 | 1× |
+
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
 **272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
 1.33.0's activities, its most durable mode, and it is more durable: a
