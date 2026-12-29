@@ -37,6 +37,7 @@ pub mod write;
 
 pub mod context;
 pub mod families;
+pub(crate) mod frame_bounds;
 
 use crate::operations::list::OPERATION_SCHEMAS;
 pub use families::attempts::relayed::read_reply;

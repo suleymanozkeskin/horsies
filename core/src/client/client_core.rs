@@ -25,7 +25,7 @@ use crate::broker::ops::check_live::oldest_transaction::{
     oldest_transaction_line, read_oldest_transaction, OldestTransaction,
 };
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
-use crate::catalog::{DeployCode, TransientCode};
+use crate::catalog::TransientCode;
 use crate::check::{format_lost_worker_line, CheckProblem, CheckedClient, LostWorkerLine};
 use crate::client::attempt::{AttemptApp, AttemptAppFacts};
 use crate::client::config::CheckedWorker;
@@ -34,10 +34,10 @@ use crate::client::connect_stage::{
     NotConnected, StageCell,
 };
 use crate::client::connected::{Connected, OwnPoolsClosed, SchemaCheckRefused};
-use crate::client::creating::{run_creation_of, RunCreation};
 use crate::client::give_up::{CallGiveUp, RepairCounts, RepairCountsSnapshot};
+pub(crate) use crate::client::guarded_call::{admitted_subject, check_open, raise_defect};
 use crate::client::guards::{check_call_guards, GuardFacts};
-use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock, SendsAndStarts};
+use crate::client::{CallForm, CloseOutcome, FaultSeam, IdClock};
 use crate::core::history::rerun::CallerTransaction;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::rollback_only::end_failed_call;
@@ -48,7 +48,7 @@ use crate::operations::{dispatch_caller, CallCopy, CallName, CallerOperation, Co
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
-    PerennialDefect, Refusal, RefusalDetail, RefusalKind, RefusalSubject,
+    PerennialDefect, Refusal, RefusalKind, RefusalSubject,
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
@@ -71,36 +71,6 @@ pub(crate) fn guarded_subject(
     }
     check_open(&shared.stage, call);
     admitted_subject(shared.checked.config().sends_and_starts(), call, target)
-}
-
-/// Checks that the client at `stage` is open. A call after its close raises
-/// the defect `ClientUsedAfterClose`.
-pub(crate) fn check_open(stage: &StageCell, call: CallName) {
-    if stage.is_closed() {
-        raise_defect(DefectSubject::Call(call), DefectCause::ClientUsedAfterClose);
-    }
-}
-
-/// The subject of the call, after the check of turned-off sends and starts.
-/// Pure.
-///
-/// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
-pub(crate) fn admitted_subject(
-    sends_and_starts: SendsAndStarts,
-    call: CallName,
-    target: crate::refusal::SubjectTarget,
-) -> Result<RefusalSubject, Refusal> {
-    let subject = RefusalSubject { call, target };
-    match (sends_and_starts, run_creation_of(call)) {
-        (SendsAndStarts::TurnedOff, RunCreation::CreatesRuns) => Err(Refusal::new(
-            RefusalKind::Deploy(DeployCode::SendsAndStartsTurnedOff),
-            subject,
-            RefusalDetail::new("this client turned off sends and starts"),
-        )),
-        (SendsAndStarts::Allowed, _) | (SendsAndStarts::TurnedOff, RunCreation::CreatesNoRuns) => {
-            Ok(subject)
-        }
-    }
 }
 
 /// The stored value limit that the definitions of `checked` declare. The check
@@ -640,11 +610,6 @@ impl ClientCore {
         crate::telemetry::hierarchy::flush();
         outcome
     }
-}
-
-/// Raises the defect `cause` at `subject`.
-pub(crate) fn raise_defect(subject: DefectSubject, cause: DefectCause) -> ! {
-    PerennialDefect { subject, cause }.raise()
 }
 
 #[cfg(test)]

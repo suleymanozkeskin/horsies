@@ -44,6 +44,9 @@ use crate::broker::client_family::ClientFamily;
 use crate::client::{AttemptApp, AttemptHandle, CallForm, CallGiveUp};
 use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
 use crate::operations::list::client_operation_of;
+use crate::operations::wire::frame_bounds::{
+    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES,
+};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFuture, ReachedFrom, WireAnswer, WireCallKind, WireOperation,
 };
@@ -56,9 +59,6 @@ use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::NoWaitOperation;
 use crate::refusal::{Refusal, SubjectTarget};
 use crate::values::STORED_VALUE_MAXIMUM;
-use crate::worker::executor::protocol::{
-    ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES,
-};
 
 impl WireOperation for WriteOutput {
     const NAME: &'static str = "write_output";

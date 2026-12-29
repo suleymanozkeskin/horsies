@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::InvalidCallCode;
 use crate::check::{format_warning_line, CheckProblem};
-use crate::client::client_core::raise_defect;
 use crate::client::config::CheckedWorker;
+use crate::client::guarded_call::raise_defect;
 use crate::client::guards::{check_call_guards, GuardFacts};
 use crate::client::{CallForm, ClientCore};
 use crate::operations::prepare::refusal_at_prepare;

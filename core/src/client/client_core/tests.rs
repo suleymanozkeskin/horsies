@@ -19,7 +19,7 @@ use crate::broker::PoolProfile;
 use crate::client::SchedulerSettings;
 use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, HostLoopOnThread,
-    LogFormat, MetricsEndpoint, OtlpEndpoint, TelemetrySettings, WorkerChoice,
+    LogFormat, MetricsEndpoint, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
