@@ -452,18 +452,18 @@ fn decode_root_row(row: &Row) -> Result<(Uuid, AttemptOrigin), BrokerError> {
         lineage: RunLineage {
             parent_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "parent_step_seq")?,
             started_by_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "started_by_workflow_run_id",
             )?,
             started_by_step_seq: decode_named(row, READ_WORKFLOW_ROOT, "started_by_step_seq")?,
             rerun_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "rerun_of_workflow_run_id",
             )?,
             hook_of_workflow_run_id: decode_named(
-                &row,
+                row,
                 READ_WORKFLOW_ROOT,
                 "hook_of_workflow_run_id",
             )?,
