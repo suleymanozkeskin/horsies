@@ -47,7 +47,7 @@ pub(crate) async fn harness() -> GraphTestHarness {
 
 /// A connected scope on the database of `h`, with plain values.
 pub(crate) async fn connected(h: &GraphTestHarness) -> Connected {
-    Connected::for_test_url(h.db.url(), 8).await
+    Connected::for_test_url(h.db.url()).await
 }
 
 /// The prepared start of the graph workflow with the JSON input `input`.
