@@ -565,7 +565,9 @@ mod panic_boundary_tests {
         DueScheduleEntry {
             schedule_name_id,
             name: format!("schedule.{schedule_name_id}"),
-            owner: crate::worker::scheduler::state::ScheduleOwner::Code,
+            owner: crate::worker::scheduler::state::DueScheduleOwner::Known(
+                crate::broker::schedules::ScheduleOwner::Code,
+            ),
             next_fire_at: DateTime::<Utc>::UNIX_EPOCH,
             firing_state: ScheduleFiringState::Firing,
         }
