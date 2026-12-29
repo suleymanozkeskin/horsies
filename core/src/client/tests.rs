@@ -1,6 +1,5 @@
 //! Tests of the client types: the defaults table against the v9 text, the
-//! parse of the database settings, the cache of registered names, the
-//! connected scopes and the checked inputs.
+//! parse of the database settings, the connected scopes and the checked inputs.
 
 #![deny(
     clippy::too_many_lines,
@@ -211,46 +210,6 @@ fn an_otlp_endpoint_text_is_one_to_the_bound_bytes() {
 }
 
 #[test]
-fn the_cache_of_names_keeps_an_id_for_a_name_of_its_kind() {
-    let cache = RegisteredNameCache::with_capacity(2);
-    assert!(cache.is_empty());
-    assert_eq!(cache.lookup(NameKind::Task, "t.a"), None);
-    assert_eq!(
-        cache.remember(NameKind::Task, "t.a", RegistryId::new(7)),
-        Remembered::Stored
-    );
-    assert_eq!(
-        cache.lookup(NameKind::Task, "t.a").map(RegistryId::get),
-        Some(7)
-    );
-    assert_eq!(cache.lookup(NameKind::Queue, "t.a"), None);
-    assert_eq!(cache.len(), 1);
-}
-
-#[test]
-fn the_cache_of_names_holds_at_most_the_names_of_the_definitions() {
-    let cache = RegisteredNameCache::with_capacity(1);
-    assert_eq!(
-        cache.remember(NameKind::Task, "t.a", RegistryId::new(1)),
-        Remembered::Stored
-    );
-    assert_eq!(
-        cache.remember(NameKind::Task, "t.b", RegistryId::new(2)),
-        Remembered::NotStoredAtCapacity { capacity: 1 }
-    );
-    assert_eq!(cache.lookup(NameKind::Task, "t.b"), None);
-    assert_eq!(
-        cache.remember(NameKind::Task, "t.a", RegistryId::new(9)),
-        Remembered::Stored
-    );
-    assert_eq!(
-        cache.lookup(NameKind::Task, "t.a").map(RegistryId::get),
-        Some(9)
-    );
-    assert_eq!(cache.len(), 1);
-}
-
-#[test]
 fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
     let connected = Connected::new(
         ConnectedScope::WakeUpChild {
@@ -260,19 +219,17 @@ fn a_wake_up_child_scope_has_no_listener_and_its_pools_open() {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        3,
     );
     assert!(matches!(connected.listener(), ListenerAccess::NoListener));
     assert!(connected.open_pools().is_ok());
     assert_eq!(connected.statement_log(), StatementLog::Off);
     assert!(!connected.calls().is_cancelled());
-    assert!(connected.names().is_empty());
 }
 
 #[tokio::test]
 async fn a_client_scope_has_its_listener_its_pools_and_its_token() {
     let url = crate::test_support::migrated_database_url().await;
-    let connected = Connected::for_test_url(&url, 3).await;
+    let connected = Connected::for_test_url(&url).await;
     assert!(matches!(connected.listener(), ListenerAccess::Listener(_)));
     assert!(connected.open_pools().is_ok());
     assert!(matches!(connected.scope(), ConnectedScope::Client(_)));

@@ -69,7 +69,7 @@ async fn sent_in_one_try(fixture: &TaskSendFixture, on: &Connected) -> Duration 
 #[tokio::test]
 async fn a_try_that_waits_for_a_connection_goes_on_after_the_bound_of_its_call() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let pools = on.open_pools().expect("the client is connected");
     let mut held = Vec::new();
     for _ in 0..pools.main().sizing().size() {
@@ -94,7 +94,7 @@ async fn a_try_that_waits_for_a_connection_goes_on_after_the_bound_of_its_call()
 #[tokio::test]
 async fn a_try_whose_statement_waits_goes_on_after_the_bound_of_its_call() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let holder = crate::test_support::connect(fixture.pool.url()).await;
     holder
         .batch_execute(
