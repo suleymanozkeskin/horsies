@@ -8,8 +8,7 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
-This section is the record of 0.9.0, which is not released. The release date is
-set when the release is cut.
+## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in
 the Python, TypeScript and Rust clients. A task runs in one of three
