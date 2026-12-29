@@ -29,7 +29,6 @@ use crate::broker::process_listener::ProcessListener;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::value_codec::ValueCodec;
 use crate::feed::reader::FeedPositionSaves;
-use crate::operations::LostReplyRepair;
 use crate::refusal::NameKind;
 
 mod cut_outputs;
@@ -323,24 +322,19 @@ impl Connected {
 
     /// Registers the call that starts now with the close of the client: a
     /// close waits for a call that writes, up to its bound, until the answer
-    /// is dropped. `lost_reply` tells whether the call writes. The pools of
+    /// is dropped. `is_write` tells whether the call writes. The pools of
     /// another owner than the client are closed by that owner, which ends its
     /// own calls first.
-    pub(crate) fn register_call(&self, lost_reply: &LostReplyRepair) -> CloseWaitsFor {
-        match (lost_reply, &self.scope) {
-            (LostReplyRepair::ReadOnly, _)
+    pub(crate) fn register_write_call(&self, is_write: bool) -> CloseWaitsFor {
+        match (is_write, &self.scope) {
+            (false, _)
             | (
-                _,
+                true,
                 ConnectedScope::WakeUpChild { .. }
                 | ConnectedScope::WorkerParent { .. }
                 | ConnectedScope::Detached,
             ) => CloseWaitsFor::NotThisCall,
-            (
-                LostReplyRepair::CallAgain
-                | LostReplyRepair::ReadsTheState
-                | LostReplyRepair::Repeat(_),
-                ConnectedScope::Client(connection),
-            ) => connection.core().register_write(),
+            (true, ConnectedScope::Client(connection)) => connection.core().register_write(),
         }
     }
 
