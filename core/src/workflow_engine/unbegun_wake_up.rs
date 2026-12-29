@@ -329,8 +329,8 @@ pub(crate) async fn invoke_release_wake_up(
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
-    let status: String = column(&row, &CALL_RELEASE_WAKE_UP, "status")?;
-    let released = decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), &status)?;
+    let status: &str = column(&row, &CALL_RELEASE_WAKE_UP, "status")?;
+    let released = decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), status)?;
     if released == WakeUpReleaseOutcome::Quarantined {
         // A cancel of its parent can have arrived while the last wake-up of the run crashed.
         let run = WorkflowRunLocation {
@@ -414,8 +414,8 @@ pub async fn give_back_unbegun_wake_up(
         .value(&due_after_micros)
         .finish();
     let row = one_row(query_on(&mut conn, log, &stmt, deadline).await?, statement)?;
-    let status: String = column(&row, statement, "status")?;
-    decode_release_outcome(statement.name(), &status)
+    let status: &str = column(&row, statement, "status")?;
+    decode_release_outcome(statement.name(), status)
 }
 
 /// [`give_back_unbegun_wake_up`] in the open transaction `tx`, for the claim that `fence`
@@ -440,6 +440,6 @@ pub(crate) async fn give_back_unbegun_wake_up_in(
         .value(&due_after_micros)
         .finish();
     let row = one_row(query_in(tx, log, &stmt, deadline).await?, statement)?;
-    let status: String = column(&row, statement, "status")?;
-    decode_release_outcome(statement.name(), &status)
+    let status: &str = column(&row, statement, "status")?;
+    decode_release_outcome(statement.name(), status)
 }
