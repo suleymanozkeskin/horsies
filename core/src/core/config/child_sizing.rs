@@ -17,11 +17,17 @@
 
 use std::num::NonZeroU32;
 
-use crate::db::WORKER_RESERVED_CONNECTIONS;
 use crate::worker::executor::protocol::ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER;
 
 use super::worker_profile::{
     ExecutorThreadCount, PoolConnectionCount, MAX_CHILD_POOL_CONNECTIONS, MAX_EXECUTOR_THREADS,
+};
+
+/// Connections a worker's profile pool keeps free for the reaper and the
+/// per-task writes.
+pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = match NonZeroU32::new(2) {
+    Some(count) => count,
+    None => panic!("the worker reserve is not zero"),
 };
 
 /// The most connections in the pool of an isolated child when its profile

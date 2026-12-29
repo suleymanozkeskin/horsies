@@ -1948,7 +1948,7 @@ async fn a_release_that_frees_no_lock_is_ownership_lost() {
             connection,
             hold: LockHold::MayHold,
         },
-        held: InstallLockHeld::acquired(pool.caller_work_bound()),
+        held: InstallLockHeld::not_held_for_test(pool.caller_work_bound()),
     };
 
     let released = session

@@ -31,11 +31,14 @@
 //! (`tests/fixtures/event_contract/v<version>.txt`) is added. Tags are names,
 //! never positions, so a new type changes no existing tag.
 
+pub(crate) mod feed_codes;
 mod feed_values;
 mod from_feed;
+pub(crate) mod held_call_codes;
 mod records;
 mod schema;
 mod values;
+mod worker_causes;
 
 #[cfg(test)]
 mod tests;
@@ -70,7 +73,7 @@ pub use values::{
     MAX_EVENT_TRACE_CARRIER_CHARS, MAX_EVENT_WORKER_ID_CHARS, MAX_RETRY_COUNT, MAX_TASK_RETRIES,
 };
 
-pub use crate::telemetry::labels::{RecoveryAction, ReleaseReason};
+pub use worker_causes::{RecoveryAction, ReleaseReason};
 
 /// The version of the event contract: its event types, their fields and the
 /// closed types that the fields hold.
