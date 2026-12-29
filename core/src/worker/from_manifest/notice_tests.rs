@@ -61,7 +61,7 @@ use crate::broker::queue_pauses::{
 };
 use crate::broker::registries::{
     ExecutionMode, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, TaskKind, TaskOptionsSpec, TaskPlacement,
+    RunLimitWhenFull, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
 };
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::RunEndKind;

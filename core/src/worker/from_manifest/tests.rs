@@ -25,8 +25,8 @@ use crate::broker::enqueue_task::{
 use crate::broker::history_reads::read_task_run_end;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
-    ExecutionMode, RetentionClassDeclaration, RetentionFamily, RetentionKind, TaskKind,
-    TaskOptionsSpec, TaskPlacement,
+    ClusterSettingsDeclaration, ExecutionMode, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
 };
 use crate::catalog::{RunEndKind, SeatEndCode};
 use crate::client::AttemptApp;
