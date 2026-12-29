@@ -56,6 +56,8 @@ guarantees = [
   "telemetry-never-affects-tasks",
   "config-refused-at-boot",
   "type-contract",
+  # An id of spec/model/promises.toml: a signal at a suspend boundary is never lost and never consumed twice.
+  "D26p",
 ]
 
 [[entry]]
@@ -4864,3 +4866,56 @@ id = "perennial-core --exact sql_tests::v57::v57_ddl_checks_readable"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
+
+[[entry]]
+cell = "D26p/live"
+guarantee = "D26p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Live worker, three execution modes: the suspend holds the lock of the run and the signal waits for it. The suspend commits without the signal, and the signal starts the next wake-up, which takes it once."
+
+[[entry]]
+cell = "D26p/live"
+guarantee = "D26p"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_commits_while_the_suspend_of_its_run_waits_starts_the_next_wake_up"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Live worker, three execution modes: the statement of the suspend waits for the row of the run, and the signal commits meanwhile. The suspend puts the wake-up in the queue again, and the signal is taken once."
+
+[[entry]]
+cell = "D26p/sql-race"
+guarantee = "D26p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::suspend::a_signal_that_waits_for_a_held_durable_suspend_re_arms_the_wake_up_and_is_taken_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "Two sessions, the suspend first."
+
+[[entry]]
+cell = "D26p/sql-race"
+guarantee = "D26p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::suspend::a_durable_suspend_that_waits_for_a_held_signal_is_released_and_the_signal_is_taken_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "Two sessions, the signal first."
+
+[[entry]]
+cell = "D26p/sql-race"
+guarantee = "D26p"
+client = "core"
+runner = "cargo"
+id = "perennial-core --exact sql_tests::v57::races::suspend::a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "lib"
+note = "Both at once, 200 rounds."
