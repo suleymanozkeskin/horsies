@@ -1301,16 +1301,7 @@ pub async fn repeat_task_send_with_lineage(
     }
 }
 
-/// The batch that repeats the single send of `item`. Pure.
-pub fn batch_of_one_send(item: &PreparedTaskSend) -> PreparedTaskSendBatch {
-    PreparedTaskSendBatch {
-        total_stored_bytes: item.stored_bytes(),
-        items: vec![item.clone()],
-    }
-}
-
-/// The outcome of the repeat of one send, from the outcome of its batch of one item
-/// ([`batch_of_one_send`]). Pure.
+/// The outcome of the repeat of one send, from the outcome of its batch of one item. Pure.
 ///
 /// Errors: a row decode error for a repaired answer that holds no item.
 pub fn outcome_of_one_send(
@@ -2425,16 +2416,7 @@ pub async fn repeat_workflow_start_with_lineage(
     }
 }
 
-/// The batch that repeats the single start of `item`. Pure.
-pub fn batch_of_one_start(item: &PreparedWorkflowStart) -> PreparedWorkflowStartBatch {
-    PreparedWorkflowStartBatch {
-        total_stored_bytes: item.stored_bytes(),
-        items: vec![item.clone()],
-    }
-}
-
-/// The outcome of the repeat of one start, from the outcome of its batch of one item
-/// ([`batch_of_one_start`]). Pure.
+/// The outcome of the repeat of one start, from the outcome of its batch of one item. Pure.
 ///
 /// Errors: a row decode error for a repaired answer that holds no item.
 pub fn outcome_of_one_start(
