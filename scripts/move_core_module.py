@@ -16,7 +16,8 @@ It writes:
   item whose leaves go to different places becomes one item for each place;
 - the path of each `include_str!`, `include_bytes!` and `include!` with one literal;
 - each `core/.../src/...` path in the tracked files of the repository;
-- the package and the test names of a `-p <crate>` command in ci/, .github/, scripts/ and faults/;
+- the package, its features and the test names of a `-p <crate>` command in ci/, .github/, scripts/ and faults/; a feature
+  that the new crate does not have leaves the command, with a note;
 - the two files of the layer rule (core/tests/fixtures/layers/).
 
 It prints a note for each place that it cannot decide. It opens no item (the compiler names those), makes no crate, and does not
@@ -41,6 +42,7 @@ from typing import Final
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[1]
 EXIT_REFUSED: Final[int] = 2
 CORE: Final[str] = 'perennial-core'
+CRATE_LIST: Final[str] = 'core/tests/fixtures/crates.toml'
 LAYER_FILE: Final[str] = 'core/tests/fixtures/layers/modules.toml'
 KNOWN_USES_FILE: Final[str] = 'core/tests/fixtures/layers/known_upward_uses.txt'
 REVERT_CHECKS: Final[str] = 'ci/revert-checks.toml'
@@ -251,15 +253,23 @@ class World:
     macros: dict[tuple[str, str], ModuleId] = field(default_factory=dict[tuple[str, str], ModuleId])
     # The names that the root of a crate imports: the path as the root writes it.
     root_names: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict[tuple[str, str], tuple[str, ...]])
+    # The packages of core/tests/fixtures/crates.toml. The scans of core/tests/ read these crates only.
+    scanned: set[str] = field(default_factory=set[str])
+    # The features that the Cargo.toml of each crate names.
+    features: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
 
 
 def read_world(root: Path) -> World:
     world = World()
+    for entry in tomllib.loads((root / CRATE_LIST).read_text(encoding='utf-8'))['crate']:
+        world.scanned.add(entry['package'])
     for manifest in sorted([root / 'core/Cargo.toml', *root.glob('core/*/Cargo.toml')]):
         library = manifest.parent / 'src/lib.rs'
         if not library.is_file():
             continue
-        name = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']['name']
+        document = tomllib.loads(manifest.read_text(encoding='utf-8'))
+        name = document['package']['name']
+        world.features[name] = frozenset(document.get('features', {}))
         source = library.parent.relative_to(root).as_posix()
         world.crates[name] = Crate(name, source)
         _read_crate(root, world, name, source)
@@ -844,16 +854,30 @@ def _rewrite_scan_paths(world: World, moves: Moves, file: str, text: str) -> tup
         new = moves.file(old)
         if new == old or old not in world.sources:
             return found.group()
-        if not new.startswith(f'{source}/'):
-            notes.append(Note(file, _line(text, found.start()), f'"{prefix}{path}" is now {new}: the scan must read that crate'))
-            return found.group()
-        return f'"{prefix}{new.removeprefix(f"{source}/")}"'
+        home = next(crate for crate in world.crates.values() if new.startswith(f'{crate.source}/'))
+        if home.name not in world.scanned:
+            cause = f'"{prefix}{path}" is now {new}, and {CRATE_LIST} does not name {home.name}: no scan reads it'
+            notes.append(Note(file, _line(text, found.start()), cause))
+        return f'"{prefix}{new.removeprefix(f"{home.source}/")}"'
 
     return re.sub(r'"(?P<prefix>(?:src/)?)(?P<path>\w+(?:/\w+)*\.rs)"', new_path, text), notes
 
 
 _COMMAND: Final[re.Pattern[str]] = re.compile(r'-p (?P<crate>[\w-]+)(?=[\s"\'])(?P<rest>[^\n]*)')
 _TEST_NAME: Final[re.Pattern[str]] = re.compile(r'(?<![\w:/.-])\w+(?:::\w+)*(?:::)?(?![\w/.-])')
+
+
+def _features_of(world: World, crate: str, rest: str) -> tuple[str, list[str]]:
+    """The arguments `rest` with those of its features that `crate` has, and the features that it does not have."""
+    gone: list[str] = []
+
+    def kept(found: re.Match[str]) -> str:
+        names = found.group('names').split(',')
+        gone.extend(name for name in names if name not in world.features[crate])
+        left = [name for name in names if name in world.features[crate]]
+        return f' --features {",".join(left)}' if left else ''
+
+    return re.sub(r' --features[ =](?P<names>[\w,-]+)', kept, rest), gone
 
 
 def _rewrite_commands(world: World, moves: Moves, file: str, text: str) -> tuple[str, list[Note]]:
@@ -881,9 +905,11 @@ def _rewrite_commands(world: World, moves: Moves, file: str, text: str) -> tuple
             case []:
                 return found.group()
             case [target]:
-                if target != crate and '--features' in rest:
-                    cause = f'the features of this command are those of {crate}, and it runs {target} now'
-                    notes.append(Note(file, _line(text, found.start()), cause))
+                if target != crate:
+                    rest, gone = _features_of(world, target, rest)
+                    if gone:
+                        cause = f'{target} has no feature {", ".join(gone)}, so this command runs without it'
+                        notes.append(Note(file, _line(text, found.start()), cause))
                 return f'-p {target}{rest}'
             case several:
                 cause = f'the tests of this command are now in {", ".join(several)}: divide it'
