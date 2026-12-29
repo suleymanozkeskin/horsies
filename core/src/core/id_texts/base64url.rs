@@ -1,6 +1,6 @@
 //! Strict canonical base64url of RFC 4648 with no padding.
 
-const B64URL_ALPHABET: &[u8; 64] =
+pub(super) const B64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 pub(super) fn b64url_encoded_len(raw_len: usize) -> usize {

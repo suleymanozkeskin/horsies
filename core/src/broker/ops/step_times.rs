@@ -14,8 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -192,23 +190,40 @@ impl TimedRun<'_> {
         sql: &str,
         limit: Option<i64>,
     ) -> Result<Vec<Row>, WorkflowReadError> {
-        let mut types = vec![
+        const TYPES_3: [ParameterType; 3] = [
             ParameterType::Uuid,
             ParameterType::Int2,
             ParameterType::Int4,
         ];
-        let mut values: Vec<&dyn SizedValue> = vec![
-            &self.location.workflow_run_id,
-            &self.location.retention_class_id,
-            &self.steps_after,
+        const TYPES_4: [ParameterType; 4] = [
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int4,
+            ParameterType::Int8,
         ];
-        if let Some(limit) = &limit {
-            types.push(ParameterType::Int8);
-            values.push(limit);
+        match &limit {
+            Some(limit) => {
+                let values: [&dyn SizedValue; 4] = [
+                    &self.location.workflow_run_id,
+                    &self.location.retention_class_id,
+                    &self.steps_after,
+                    limit,
+                ];
+                query_unnamed_in(tx, self.log, name, sql, &TYPES_4, &values, self.deadline)
+                    .await
+                    .map_err(|failure| BrokerError::from(failure).into())
+            }
+            None => {
+                let values: [&dyn SizedValue; 3] = [
+                    &self.location.workflow_run_id,
+                    &self.location.retention_class_id,
+                    &self.steps_after,
+                ];
+                query_unnamed_in(tx, self.log, name, sql, &TYPES_3, &values, self.deadline)
+                    .await
+                    .map_err(|failure| BrokerError::from(failure).into())
+            }
         }
-        query_unnamed_in(tx, self.log, name, sql, &types, &values, self.deadline)
-            .await
-            .map_err(|failure| BrokerError::from(failure).into())
     }
 
     /// The last attempt of each step with a task run: one probe of each table
@@ -280,50 +295,54 @@ impl TimedRun<'_> {
 }
 
 /// Puts the retried attempts, newest first, before the last attempt of their
-/// step. The row over `maximum` gives only the due time of the attempt after
-/// it. Pure.
-fn assemble(last: Vec<LastAttempt>, retried: Vec<RetriedAttempt>, maximum: usize) -> RunStepTimes {
+/// step using a two-pointer merge over the already-sorted SQL results
+/// (`last` ascending by `step_seq`, `retried` descending by `(step_seq, attempt)`).
+/// The row over `maximum` gives only the due time of the attempt after it. Pure.
+fn assemble(
+    last: Vec<LastAttempt>,
+    mut retried: Vec<RetriedAttempt>,
+    maximum: usize,
+) -> RunStepTimes {
     let retried_left_out = retried.len() > maximum;
-    let next_due: BTreeMap<(i32, i16), DateTime<Utc>> = retried
-        .iter()
-        .map(|row| ((row.step_seq, row.attempt + 1), row.retry_due_at))
-        .collect();
-    let mut by_step: BTreeMap<i32, Vec<RetriedAttempt>> = BTreeMap::new();
-    for row in retried.into_iter().take(maximum) {
-        by_step.entry(row.step_seq).or_default().push(row);
-    }
-    let steps = last
-        .into_iter()
-        .map(|last| {
-            let before = by_step.remove(&last.step_seq).unwrap_or_default();
-            let due_of = |attempt| {
-                next_due
-                    .get(&(last.step_seq, attempt))
-                    .copied()
-                    .unwrap_or(last.run_due_at)
+    let mut end = retried.len();
+    let mut steps = Vec::with_capacity(last.len());
+    for last_row in last {
+        while end > 0 && retried[end - 1].step_seq < last_row.step_seq {
+            end -= 1;
+        }
+        let mut start = end;
+        while start > 0 && retried[start - 1].step_seq == last_row.step_seq {
+            start -= 1;
+        }
+        let kept_end = end.min(maximum);
+        let kept_count = kept_end.saturating_sub(start);
+        let mut attempts = Vec::with_capacity(kept_count + 1);
+        for idx in (start..kept_end).rev() {
+            let attempt = retried[idx].attempt;
+            let due_at = match idx + 1 < end && retried[idx + 1].attempt + 1 == attempt {
+                true => retried[idx + 1].retry_due_at,
+                false => last_row.run_due_at,
             };
-            let mut attempts: Vec<StepAttemptTimes> = before
-                .into_iter()
-                .rev()
-                .map(|row| StepAttemptTimes {
-                    attempt: row.attempt,
-                    due_at: due_of(row.attempt),
-                    claimed_at: Some(row.claimed_at),
-                    began_at: Some(row.began_at),
-                    worker_id: Some(row.worker_id),
-                    end: StepAttemptEnd::Retried {
-                        ended_at: row.ended_at,
-                        error_code: row.error_code,
-                    },
-                })
-                .collect();
-            attempts.push(last.times);
-            StepTimes {
-                step_seq: last.step_seq,
-                attempts,
-            }
-        })
-        .collect();
+            let error_code = std::mem::take(&mut retried[idx].error_code);
+            attempts.push(StepAttemptTimes {
+                attempt,
+                due_at,
+                claimed_at: Some(retried[idx].claimed_at),
+                began_at: Some(retried[idx].began_at),
+                worker_id: Some(retried[idx].worker_id),
+                end: StepAttemptEnd::Retried {
+                    ended_at: retried[idx].ended_at,
+                    error_code,
+                },
+            });
+        }
+        attempts.push(last_row.times);
+        steps.push(StepTimes {
+            step_seq: last_row.step_seq,
+            attempts,
+        });
+        end = start;
+    }
     RunStepTimes {
         steps,
         retried_left_out,
@@ -395,4 +414,92 @@ fn shape(reason: String) -> WorkflowReadError {
         reason,
     })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+
+    use super::*;
+
+    fn ts(secs: i64) -> DateTime<Utc> {
+        DateTime::<Utc>::UNIX_EPOCH + TimeDelta::seconds(secs)
+    }
+
+    fn last_row(step_seq: i32, run_due: i64, attempt: i16, due: i64) -> LastAttempt {
+        LastAttempt {
+            step_seq,
+            run_due_at: ts(run_due),
+            times: StepAttemptTimes {
+                attempt,
+                due_at: ts(due),
+                claimed_at: Some(ts(due + 1)),
+                began_at: Some(ts(due + 2)),
+                worker_id: Some(7),
+                end: StepAttemptEnd::Final {
+                    ended_at: ts(due + 3),
+                    outcome: RunEndKind::Completed,
+                    error_code: None,
+                },
+            },
+        }
+    }
+
+    fn retried_row(step_seq: i32, attempt: i16, retry_due: i64, code: &str) -> RetriedAttempt {
+        RetriedAttempt {
+            step_seq,
+            attempt,
+            claimed_at: ts(retry_due - 3),
+            began_at: ts(retry_due - 2),
+            ended_at: ts(retry_due - 1),
+            retry_due_at: ts(retry_due),
+            worker_id: 7,
+            error_code: code.to_owned(),
+        }
+    }
+
+    #[test]
+    fn assemble_merges_sorted_attempts_with_exact_capacity_and_overflow_due_time() {
+        let last = vec![last_row(1, 10, 1, 10), last_row(2, 20, 4, 50)];
+        // Descending by (step_seq, attempt); maximum = 2 keeps attempt 3 and 2,
+        // while index 2 (attempt 1) is the overflow row supplying attempt 2's due_at.
+        let r3 = retried_row(2, 3, 50, "ERR_THREE");
+        let r2 = retried_row(2, 2, 40, "ERR_TWO");
+        let r1 = retried_row(2, 1, 30, "ERR_ONE");
+        let r2_code_ptr = r2.error_code.as_ptr() as usize;
+        let r3_code_ptr = r3.error_code.as_ptr() as usize;
+
+        let assembled = assemble(last, vec![r3, r2, r1], 2);
+        assert!(assembled.retried_left_out);
+        assert_eq!(assembled.steps.len(), 2);
+        assert_eq!(assembled.steps[0].attempts.len(), 1);
+        assert_eq!(assembled.steps[0].attempts.capacity(), 1);
+
+        let step2 = &assembled.steps[1];
+        assert_eq!(step2.attempts.len(), 3);
+        assert_eq!(step2.attempts.capacity(), 3);
+        assert_eq!(step2.attempts[0].attempt, 2);
+        assert_eq!(step2.attempts[0].due_at, ts(30));
+        assert_eq!(step2.attempts[1].attempt, 3);
+        assert_eq!(step2.attempts[1].due_at, ts(40));
+        assert_eq!(step2.attempts[2].attempt, 4);
+        assert_eq!(step2.attempts[2].due_at, ts(50));
+
+        match &step2.attempts[0].end {
+            StepAttemptEnd::Retried { error_code, .. } => {
+                assert_eq!(error_code.as_ptr() as usize, r2_code_ptr);
+            }
+            other @ (StepAttemptEnd::Open | StepAttemptEnd::Final { .. }) => {
+                panic!("expected retried attempt 2, got {other:?}")
+            }
+        }
+        match &step2.attempts[1].end {
+            StepAttemptEnd::Retried { error_code, .. } => {
+                assert_eq!(error_code.as_ptr() as usize, r3_code_ptr);
+            }
+            other @ (StepAttemptEnd::Open | StepAttemptEnd::Final { .. }) => {
+                panic!("expected retried attempt 3, got {other:?}")
+            }
+        }
+    }
 }

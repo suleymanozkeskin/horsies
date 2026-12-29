@@ -17,11 +17,11 @@ pub use change_token::{
 };
 #[cfg(test)]
 pub(crate) use envelope::compute_text_form_checksum;
-pub(crate) use envelope::CheckedTextForm;
 pub use envelope::{
     decode_text_form, encode_text_form, TextFormError, TextFormKind,
     OUTCOME_UNKNOWN_FORMAT_VERSION, TEXT_FORM_FORMAT_VERSION,
 };
+pub(crate) use envelope::{write_run_id_text, CheckedTextForm, RUN_ID_TEXT_LEN};
 pub use feed_position::{FeedPositionText, FeedPositionWithin};
 pub use ids::{
     ChildProcessIncidentIdText, DeferredCallText, PageCursorText, TaskRunIdText, WorkerIdText,

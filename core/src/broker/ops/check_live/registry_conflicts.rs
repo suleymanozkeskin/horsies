@@ -31,9 +31,7 @@ use crate::broker::registries::{
     RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
-use crate::workflow_engine::hooks::target_ids::{
-    COUNT_HOOK_TARGETS_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
-};
+use crate::workflow_engine::hooks::target_ids::COUNT_HOOK_TARGETS_SQL;
 
 static RUN_LIMIT_ROWS: TypedStatement = TypedStatement::new(
     "check_live_run_limit_rows",
@@ -109,20 +107,40 @@ static SCHEDULE_OWNER_ROWS: TypedStatement = TypedStatement::new(
 static HOOK_TARGET_COUNT: TypedStatement =
     TypedStatement::new("check_live_hook_target_count", COUNT_HOOK_TARGETS_SQL, &[]);
 
-static TASK_HOOK_TARGET: TypedStatement = TypedStatement::new(
-    "check_live_task_hook_target",
-    READ_TASK_HOOK_TARGET_SQL,
+static TASK_HOOK_TARGETS_BATCH: TypedStatement = TypedStatement::new(
+    "check_live_task_hook_targets_batch",
+    "SELECT u.idx, t.hook_target_id \
+     FROM unnest($1::int4[], $2::text[], $3::int2[], $4::int8[]) \
+          AS u(idx, task_name, deadline_kind, deadline_us) \
+     JOIN perennial.perennial_task_names tn ON tn.name = u.task_name \
+     JOIN perennial.perennial_hook_targets t \
+       ON t.kind = 1 AND t.task_name_id = tn.task_name_id AND t.workflow_version_id IS NULL \
+      AND t.deadline_kind = u.deadline_kind \
+      AND t.deadline_length IS NOT DISTINCT FROM u.deadline_us * interval '1 microsecond'",
     &[
-        ParameterType::Text,
-        ParameterType::Int2,
-        ParameterType::Int8,
+        ParameterType::Int4Array,
+        ParameterType::TextArray,
+        ParameterType::Int2Array,
+        ParameterType::Int8Array,
     ],
 );
 
-static WORKFLOW_HOOK_TARGET: TypedStatement = TypedStatement::new(
-    "check_live_workflow_hook_target",
-    READ_WORKFLOW_HOOK_TARGET_SQL,
-    &[ParameterType::Text, ParameterType::Int2],
+static WORKFLOW_HOOK_TARGETS_BATCH: TypedStatement = TypedStatement::new(
+    "check_live_workflow_hook_targets_batch",
+    "SELECT u.idx, t.hook_target_id \
+     FROM unnest($1::int4[], $2::text[], $3::int2[]) \
+          AS u(idx, workflow_name, version) \
+     JOIN perennial.perennial_workflows wf ON wf.name = u.workflow_name \
+     JOIN perennial.perennial_workflow_versions wv \
+       ON wv.workflow_id = wf.workflow_id AND wv.version = u.version \
+     JOIN perennial.perennial_hook_targets t \
+       ON t.kind = 2 AND t.task_name_id IS NULL AND t.workflow_version_id = wv.workflow_version_id \
+      AND t.deadline_kind IS NULL AND t.deadline_length IS NULL",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::TextArray,
+        ParameterType::Int2Array,
+    ],
 );
 
 /// The registry conflict that a registration of this build would meet: one
@@ -275,9 +293,9 @@ pub(super) async fn conflict_findings(
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &RUN_LIMIT_ROWS, deadline).await?;
-    let limits = run_limit_ids(&mut conn, log, declared, deadline).await?;
+    let (limits, mut findings) =
+        read_run_limits_and_findings(&mut conn, log, declared, deadline).await?;
     let hook_targets = read_hook_targets(&mut conn, log, declared, deadline).await?;
-    let mut findings = run_limit_findings(&mut conn, log, declared, deadline).await?;
     findings.extend(task_limit_findings(&mut conn, log, declared, &limits, deadline).await?);
     findings.extend(form_findings(&mut conn, log, declared, deadline).await?);
     let stored = (&limits, &hook_targets);
@@ -287,74 +305,65 @@ pub(super) async fn conflict_findings(
     Ok(findings)
 }
 
-fn names_of<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    names.map(str::to_owned).collect()
+fn names_of<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    names.collect()
 }
 
-async fn run_limit_ids(
+/// Reads every referenced run limit row once, building both the name-to-id map
+/// and the run-limit definition conflict findings in a single pass.
+async fn read_run_limits_and_findings(
     conn: &mut PooledConnection,
     log: StatementLog,
     declared: &RegistrationRequest,
     deadline: WorkDeadline,
-) -> Result<HashMap<String, i32>, BrokerError> {
-    let mut wanted = names_of(declared.run_limits.iter().map(|limit| limit.name.as_str()));
-    wanted.extend(names_of(declared.tasks.iter().filter_map(|task| {
-        task.run_limit().map(|binding| binding.limit_name.as_str())
-    })));
-    wanted.extend(names_of(declared.workflow_versions.iter().filter_map(
-        |version| {
-            version
-                .run_limit
-                .as_ref()
-                .map(|binding| binding.limit_name.as_str())
-        },
-    )));
+) -> Result<(HashMap<String, i32>, Vec<LiveFinding>), BrokerError> {
+    let mut wanted: Vec<&str> = declared
+        .run_limits
+        .iter()
+        .map(|limit| limit.name.as_str())
+        .collect();
+    wanted.extend(
+        declared
+            .tasks
+            .iter()
+            .filter_map(|task| task.run_limit().map(|binding| binding.limit_name.as_str())),
+    );
+    wanted.extend(declared.workflow_versions.iter().filter_map(|version| {
+        version
+            .run_limit
+            .as_ref()
+            .map(|binding| binding.limit_name.as_str())
+    }));
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(wanted.len()));
     let read = RUN_LIMIT_ROWS.bind().value(&wanted).value(&limit).finish();
     let rows = query_on(conn, log, &read, deadline).await?;
     let mut ids = HashMap::with_capacity(rows.len());
-    for row in &rows {
-        let name: String = column(row, &RUN_LIMIT_ROWS, "name")?;
-        ids.insert(name, column(row, &RUN_LIMIT_ROWS, "run_limit_id")?);
-    }
-    Ok(ids)
-}
-
-async fn run_limit_findings(
-    conn: &mut PooledConnection,
-    log: StatementLog,
-    declared: &RegistrationRequest,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let names = names_of(declared.run_limits.iter().map(|limit| limit.name.as_str()));
-    let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(names.len()));
-    let read = RUN_LIMIT_ROWS.bind().value(&names).value(&limit).finish();
-    let rows = query_on(conn, log, &read, deadline).await?;
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &RUN_LIMIT_ROWS, "name")?;
-        let scope_code: i16 = column(row, &RUN_LIMIT_ROWS, "scope")?;
-        let stored = RunLimitDefinition {
-            reuse_micros: column(row, &RUN_LIMIT_ROWS, "place_reuse_after_us")?,
-            reuse_from_code: column(row, &RUN_LIMIT_ROWS, "place_reuse_from")?,
-            when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
-            key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
-            scope: RunLimitScope::from_i16(scope_code).map_err(|error| {
-                registry_row_failure(format_args!("run limit {name:?}"), error.into())
-            })?,
-        };
-        let Some(limit) = declared.run_limits.iter().find(|limit| limit.name == name) else {
-            continue;
-        };
-        let reuse_micros = limit
-            .place_reuse
-            .and_then(|reuse| i64::try_from(reuse.delay.as_micros()).ok());
-        let wanted = RunLimitDefinition::declared(limit, reuse_micros);
-        findings.extend(finding_of(compare_run_limit_definition(
-            &name, &stored, &wanted,
-        ))?);
+        let run_limit_id: i32 = column(row, &RUN_LIMIT_ROWS, "run_limit_id")?;
+        if let Some(declared_limit) = declared.run_limits.iter().find(|limit| limit.name == name) {
+            let scope_code: i16 = column(row, &RUN_LIMIT_ROWS, "scope")?;
+            let stored = RunLimitDefinition {
+                reuse_micros: column(row, &RUN_LIMIT_ROWS, "place_reuse_after_us")?,
+                reuse_from_code: column(row, &RUN_LIMIT_ROWS, "place_reuse_from")?,
+                when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
+                key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
+                scope: RunLimitScope::from_i16(scope_code).map_err(|error| {
+                    registry_row_failure(format_args!("run limit {name:?}"), error.into())
+                })?,
+            };
+            let reuse_micros = declared_limit
+                .place_reuse
+                .and_then(|reuse| i64::try_from(reuse.delay.as_micros()).ok());
+            let wanted = RunLimitDefinition::declared(declared_limit, reuse_micros);
+            findings.extend(finding_of(compare_run_limit_definition(
+                &name, &stored, &wanted,
+            ))?);
+        }
+        let _prev = ids.insert(name, run_limit_id);
     }
-    Ok(findings)
+    Ok((ids, findings))
 }
 
 /// An error of the registry rules that is no conflict, as the failure of the
@@ -467,10 +476,10 @@ async fn resolve_names<'a>(
     (limits, hook_targets): (&'a HashMap<String, i32>, &'a HookTargets<'a>),
     deadline: WorkDeadline,
 ) -> Result<ResolvedNames<'a>, BrokerError> {
-    let queue_names: Vec<String> = declared
+    let queue_names: Vec<&str> = declared
         .workflow_versions
         .iter()
-        .map(|version| version.wake_up_queue.clone())
+        .map(|version| version.wake_up_queue.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -851,7 +860,8 @@ enum HookTarget {
 /// The target of each run hook that the versions of a build declare.
 type HookTargets<'a> = HashMap<&'a HookTargetSpec, HookTarget>;
 
-/// Reads the target of each distinct run hook of `declared`.
+/// Reads the target of each distinct run hook of `declared` in at most two
+/// batched queries (one for task hooks and one for workflow version hooks).
 async fn read_hook_targets<'a>(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -864,55 +874,103 @@ async fn read_hook_targets<'a>(
         .flat_map(|version| version.run_hooks.iter())
         .collect();
     let mut targets = HashMap::with_capacity(hooks.len());
+    let mut task_specs: Vec<(&'a HookTargetSpec, &'a str, i16, Option<i64>)> = Vec::new();
+    let mut workflow_specs: Vec<(&'a HookTargetSpec, &'a str, i16)> = Vec::new();
     for hook in hooks {
-        let target = read_hook_target(conn, log, hook, deadline).await?;
-        let _none = targets.insert(hook, target);
+        match hook {
+            HookTargetSpec::Task {
+                task_name,
+                deadline: hook_deadline,
+            } => match hook_deadline.stored() {
+                Ok((kind, micros)) => {
+                    task_specs.push((hook, task_name.as_str(), kind, micros));
+                    let _none = targets.insert(hook, HookTarget::NotRegistered);
+                }
+                Err(_) => {
+                    let _none = targets.insert(hook, HookTarget::DeadlineNotStorable);
+                }
+            },
+            HookTargetSpec::WorkflowVersion {
+                workflow_name,
+                version,
+            } => {
+                workflow_specs.push((hook, workflow_name.as_str(), *version));
+                let _none = targets.insert(hook, HookTarget::NotRegistered);
+            }
+        }
     }
+    read_task_hook_targets_batch(conn, log, &task_specs, &mut targets, deadline).await?;
+    read_workflow_hook_targets_batch(conn, log, &workflow_specs, &mut targets, deadline).await?;
     Ok(targets)
 }
 
-async fn read_hook_target(
+async fn read_task_hook_targets_batch<'a>(
     conn: &mut PooledConnection,
     log: StatementLog,
-    spec: &HookTargetSpec,
+    specs: &[(&'a HookTargetSpec, &'a str, i16, Option<i64>)],
+    targets: &mut HookTargets<'a>,
     deadline: WorkDeadline,
-) -> Result<HookTarget, BrokerError> {
-    let rows = match spec {
-        HookTargetSpec::Task {
-            task_name,
-            deadline: hook_deadline,
-        } => match hook_deadline.stored() {
-            Ok((kind, micros)) => {
-                let read = TASK_HOOK_TARGET
-                    .bind()
-                    .value(task_name)
-                    .value(&kind)
-                    .value(&micros)
-                    .finish();
-                query_on(conn, log, &read, deadline).await?
-            }
-            Err(_) => return Ok(HookTarget::DeadlineNotStorable),
-        },
-        HookTargetSpec::WorkflowVersion {
-            workflow_name,
-            version,
-        } => {
-            let read = WORKFLOW_HOOK_TARGET
-                .bind()
-                .value(workflow_name)
-                .value(version)
-                .finish();
-            query_on(conn, log, &read, deadline).await?
+) -> Result<(), BrokerError> {
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let mut indices = Vec::with_capacity(specs.len());
+    let mut names = Vec::with_capacity(specs.len());
+    let mut kinds = Vec::with_capacity(specs.len());
+    let mut micros = Vec::with_capacity(specs.len());
+    for (idx, (_, name, kind, duration_us)) in specs.iter().enumerate() {
+        indices.push(i32::try_from(idx).unwrap_or(i32::MAX));
+        names.push(*name);
+        kinds.push(*kind);
+        micros.push(*duration_us);
+    }
+    let read = TASK_HOOK_TARGETS_BATCH
+        .bind()
+        .value(&indices)
+        .value(&names)
+        .value(&kinds)
+        .value(&micros)
+        .finish();
+    for row in &query_on(conn, log, &read, deadline).await? {
+        let idx: i32 = column(row, &TASK_HOOK_TARGETS_BATCH, "idx")?;
+        let id: i32 = column(row, &TASK_HOOK_TARGETS_BATCH, "hook_target_id")?;
+        if let Some((spec, _, _, _)) = usize::try_from(idx).ok().and_then(|i| specs.get(i)) {
+            let _prev = targets.insert(spec, HookTarget::Registered(id));
         }
-    };
-    let Some(row) = rows.first() else {
-        return Ok(HookTarget::NotRegistered);
-    };
-    let id: Option<i32> = match spec {
-        HookTargetSpec::Task { .. } => column(row, &TASK_HOOK_TARGET, "hook_target_id")?,
-        HookTargetSpec::WorkflowVersion { .. } => {
-            column(row, &WORKFLOW_HOOK_TARGET, "hook_target_id")?
+    }
+    Ok(())
+}
+
+async fn read_workflow_hook_targets_batch<'a>(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    specs: &[(&'a HookTargetSpec, &'a str, i16)],
+    targets: &mut HookTargets<'a>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    if specs.is_empty() {
+        return Ok(());
+    }
+    let mut indices = Vec::with_capacity(specs.len());
+    let mut names = Vec::with_capacity(specs.len());
+    let mut versions = Vec::with_capacity(specs.len());
+    for (idx, (_, name, version)) in specs.iter().enumerate() {
+        indices.push(i32::try_from(idx).unwrap_or(i32::MAX));
+        names.push(*name);
+        versions.push(*version);
+    }
+    let read = WORKFLOW_HOOK_TARGETS_BATCH
+        .bind()
+        .value(&indices)
+        .value(&names)
+        .value(&versions)
+        .finish();
+    for row in &query_on(conn, log, &read, deadline).await? {
+        let idx: i32 = column(row, &WORKFLOW_HOOK_TARGETS_BATCH, "idx")?;
+        let id: i32 = column(row, &WORKFLOW_HOOK_TARGETS_BATCH, "hook_target_id")?;
+        if let Some((spec, _, _)) = usize::try_from(idx).ok().and_then(|i| specs.get(i)) {
+            let _prev = targets.insert(spec, HookTarget::Registered(id));
         }
-    };
-    Ok(id.map_or(HookTarget::NotRegistered, HookTarget::Registered))
+    }
+    Ok(())
 }

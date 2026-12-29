@@ -66,22 +66,37 @@ impl From<RegisteredName> for String {
     }
 }
 
+impl std::borrow::Borrow<str> for RegisteredName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl RegisteredName {
-    /// The registered name `text`.
+    /// Checks the bounds and NUL rules of a registered name without allocating.
     ///
     /// Errors: [`RegisteredNameRefused`] for an empty text, a text above the
     /// bound, or a text with a NUL character.
-    pub fn new(text: String) -> Result<Self, RegisteredNameRefused> {
+    pub(crate) fn check(text: &str) -> Result<(), RegisteredNameRefused> {
         match text.len() {
             0 => Err(RegisteredNameRefused::Empty),
             given if given > DEFINITION_NAME_MAX_BYTES => {
                 Err(RegisteredNameRefused::AboveMaximum { given })
             }
-            _ => match TextHasNul::check(&text) {
-                Ok(()) => Ok(Self(text)),
+            _ => match TextHasNul::check(text) {
+                Ok(()) => Ok(()),
                 Err(refused) => Err(RegisteredNameRefused::HasNul(refused)),
             },
         }
+    }
+
+    /// The registered name `text`.
+    ///
+    /// Errors: [`RegisteredNameRefused`] for an empty text, a text above the
+    /// bound, or a text with a NUL character.
+    pub fn new(text: String) -> Result<Self, RegisteredNameRefused> {
+        Self::check(&text)?;
+        Ok(Self(text))
     }
 
     /// The name text.
