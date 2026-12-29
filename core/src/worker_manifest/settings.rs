@@ -28,11 +28,11 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::sections::{
-    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
+    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays,
     LivenessMarginMicros, PayloadBytes, PayloadLimit, PayloadManifest, RecoveryManifest,
     RetentionManifest, SelfStopAfterMicros, ShutdownWaitLimitMicros, SnapshotIntervalMicros,
-    SweepIntervalSeconds, WakeUpCrashLimit, WakeUpCrashLimitChoice, WakeUpLingerMicros,
-    WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
+    WakeUpCrashLimit, WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros,
+    WakeUpTimeSliceMicros,
 };
 use super::{
     ChildCommandManifest, ChildLaunchManifest, ChildPoolConnections, ChildPoolMinSize,
@@ -64,7 +64,7 @@ use crate::core::config::child_sizing::{
 use crate::core::config::worker_profile::{
     ParentCpu, PoolConnectionCount, ProfileRequest, MAX_MEMORY_LIMIT_BYTES,
 };
-use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, RetentionConfig};
+use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig};
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MICROS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::manifest::{SendManifest, SessionDatabase};
@@ -415,17 +415,6 @@ fn default_bounded_micros<const MIN: u64, const MAX: u64>(
         Err(_out_of_bounds) => {
             unreachable!("the core default {what} ({value}) is inside {MIN}..={MAX}")
         }
-    }
-}
-
-/// A core default as the bounded count of its field. Pure.
-fn default_bounded<const MIN: u32, const MAX: u32>(value: u64, what: &str) -> BoundedU32<MIN, MAX> {
-    match u32::try_from(value)
-        .ok()
-        .and_then(|value| BoundedU32::try_from(value).ok())
-    {
-        Some(bounded) => bounded,
-        None => unreachable!("the core default {what} ({value}) is inside {MIN}..={MAX}"),
     }
 }
 
@@ -1024,13 +1013,12 @@ fn window_days(
         .map(ClusterWindowDays)
 }
 
-/// The retention section: the windows of the cluster settings and the core
-/// defaults of the retention passes, with every refusal in `refusals`. Pure.
+/// The retention section: the windows of the cluster settings, with every
+/// refusal in `refusals`. Pure.
 fn retention_of(
     cluster: &ClusterSettingsDeclaration,
     refusals: &mut Vec<WorkerSettingRefused>,
 ) -> Option<RetentionManifest> {
-    let defaults = RetentionConfig::default();
     let snapshots = take(
         window_days(
             cluster.worker_snapshot_days,
@@ -1058,14 +1046,6 @@ fn retention_of(
         request_record_days: requests?,
         retention_periods: Vec::new(),
         queue_retention: BTreeMap::new(),
-        retention_sweep_interval_seconds: SweepIntervalSeconds(default_bounded(
-            defaults.retention_sweep_interval_seconds,
-            "retention sweep interval",
-        )),
-        retention_delete_batch_size: DeleteBatchSize(default_bounded(
-            u64::from(defaults.retention_delete_batch_size),
-            "retention delete batch size",
-        )),
     })
 }
 

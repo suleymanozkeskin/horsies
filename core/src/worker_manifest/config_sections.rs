@@ -132,8 +132,6 @@ pub enum RetentionField {
     QueueRetention {
         queue: String,
     },
-    RetentionSweepIntervalSeconds,
-    RetentionDeleteBatchSize,
 }
 
 /// A field of the payload section (`PayloadPolicy`).
@@ -238,8 +236,6 @@ impl RetentionField {
                 FieldSegment::Member("queue_retention"),
                 FieldSegment::Key(queue.as_str()),
             ],
-            Self::RetentionSweepIntervalSeconds => member("retention_sweep_interval_seconds"),
-            Self::RetentionDeleteBatchSize => member("retention_delete_batch_size"),
         }
     }
 }
@@ -669,14 +665,6 @@ fn retention_manifest(
         request_record_days,
         retention_periods,
         queue_retention,
-        retention_sweep_interval_seconds: wire::SweepIntervalSeconds(bounded_wide(
-            config.retention_sweep_interval_seconds,
-            field(RetentionField::RetentionSweepIntervalSeconds),
-        )?),
-        retention_delete_batch_size: wire::DeleteBatchSize(bounded(
-            config.retention_delete_batch_size,
-            field(RetentionField::RetentionDeleteBatchSize),
-        )?),
     })
 }
 
@@ -761,14 +749,6 @@ fn bounded_micros<const MIN: u64, const MAX: u64>(
     field: ConfigField,
 ) -> Result<BoundedU64<MIN, MAX>, ManifestBoundRefused> {
     BoundedU64::try_from(value).map_err(|_out_of_bounds| refused(field, MIN, MAX))
-}
-
-/// `value`, a `u64` of the config, as a bounded count of its manifest field.
-fn bounded_wide<const MIN: u32, const MAX: u32>(
-    value: u64,
-    field: ConfigField,
-) -> Result<BoundedU32<MIN, MAX>, ManifestBoundRefused> {
-    within(u32::try_from(value).ok(), field)
 }
 
 /// `value` inside `MIN` to `MAX`; no value (one that has no `u32` form) or

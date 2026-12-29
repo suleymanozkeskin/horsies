@@ -118,8 +118,6 @@ pub struct RetentionConfig {
     /// Per-queue retention: a period in whole days, 1 to 18,250, or `None` to
     /// keep records forever. An unmapped queue uses the default.
     pub queue_retention: HashMap<String, Option<Duration>>,
-    pub retention_sweep_interval_seconds: u64,
-    pub retention_delete_batch_size: u32,
 }
 
 fn default_worker_snapshot_days() -> u16 {
@@ -134,14 +132,6 @@ fn default_request_record_days() -> u16 {
     DEFAULT_REQUEST_RECORD_DAYS
 }
 
-fn default_retention_sweep_interval_seconds() -> u64 {
-    300
-}
-
-fn default_retention_delete_batch_size() -> u32 {
-    500
-}
-
 impl Default for RetentionConfig {
     fn default() -> Self {
         Self {
@@ -150,8 +140,6 @@ impl Default for RetentionConfig {
             request_record_days: default_request_record_days(),
             retention_periods: Vec::new(),
             queue_retention: HashMap::new(),
-            retention_sweep_interval_seconds: default_retention_sweep_interval_seconds(),
-            retention_delete_batch_size: default_retention_delete_batch_size(),
         }
     }
 }
@@ -173,10 +161,6 @@ struct RetentionConfigWire {
     retention_periods: Vec<Duration>,
     #[serde(default)]
     queue_retention: HashMap<String, Option<Duration>>,
-    #[serde(default = "default_retention_sweep_interval_seconds")]
-    retention_sweep_interval_seconds: u64,
-    #[serde(default = "default_retention_delete_batch_size")]
-    retention_delete_batch_size: u32,
 }
 
 impl<'de> Deserialize<'de> for RetentionConfig {
@@ -199,8 +183,6 @@ impl<'de> Deserialize<'de> for RetentionConfig {
             request_record_days: wire.request_record_days,
             retention_periods: wire.retention_periods,
             queue_retention: wire.queue_retention,
-            retention_sweep_interval_seconds: wire.retention_sweep_interval_seconds,
-            retention_delete_batch_size: wire.retention_delete_batch_size,
         })
     }
 }
@@ -260,20 +242,6 @@ impl RetentionConfig {
             u64::from(self.request_record_days),
             u64::from(CLUSTER_WINDOW_MIN_DAYS),
             u64::from(CLUSTER_WINDOW_MAX_DAYS),
-        );
-        validate_range(
-            &mut errors,
-            "retention_sweep_interval_seconds",
-            self.retention_sweep_interval_seconds,
-            30,
-            86_400,
-        );
-        validate_range(
-            &mut errors,
-            "retention_delete_batch_size",
-            u64::from(self.retention_delete_batch_size),
-            50,
-            10_000,
         );
 
         let mut mappings: Vec<_> = self.queue_retention.iter().collect();
@@ -468,18 +436,14 @@ mod tests {
         assert_eq!(config.worker_snapshot_days, 7);
         assert_eq!(config.incident_record_days, 30);
         assert_eq!(config.request_record_days, 1);
-        assert_eq!(config.retention_sweep_interval_seconds, 300);
-        assert_eq!(config.retention_delete_batch_size, 500);
 
         let invalid = RetentionConfig {
             worker_snapshot_days: 0,
             incident_record_days: 1_826,
             request_record_days: 0,
-            retention_sweep_interval_seconds: 86_401,
-            retention_delete_batch_size: 49,
             ..Default::default()
         };
-        assert_eq!(invalid.validate().len(), 5);
+        assert_eq!(invalid.validate().len(), 3);
     }
 
     #[test]
@@ -488,8 +452,6 @@ mod tests {
             ("worker_snapshot_days", 1, 1_825),
             ("incident_record_days", 1, 1_825),
             ("request_record_days", 1, 1_825),
-            ("retention_sweep_interval_seconds", 30, 86_400),
-            ("retention_delete_batch_size", 50, 10_000),
         ];
         for &(field, min, max) in cases {
             for value in [min, max] {
@@ -517,8 +479,6 @@ mod tests {
             "worker_snapshot_days" => config.worker_snapshot_days = value as u16,
             "incident_record_days" => config.incident_record_days = value as u16,
             "request_record_days" => config.request_record_days = value as u16,
-            "retention_sweep_interval_seconds" => config.retention_sweep_interval_seconds = value,
-            "retention_delete_batch_size" => config.retention_delete_batch_size = value as u32,
             unknown => panic!("unhandled retention boundary field {unknown}"),
         }
     }

@@ -163,12 +163,11 @@ pub use config_sections::{
     ManifestBoundRefused, PayloadField, RecoveryField, RefusedValue, RetentionField,
 };
 pub use sections::{
-    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays, DeleteBatchSize,
+    BeatIntervalMicros, CheckIntervalMicros, ClaimLeaseMicros, ClusterWindowDays,
     LivenessMarginMicros, PayloadBytes, PayloadLimit, PayloadManifest, QueueRetention,
     RecoveryManifest, RetentionManifest, RetentionPeriodDays, SelfStopAfterMicros,
-    ShutdownWaitLimitMicros, SnapshotIntervalMicros, SweepIntervalSeconds, WakeUpCrashLimit,
-    WakeUpCrashLimitChoice, WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros,
-    MAX_PAYLOAD_BYTES,
+    ShutdownWaitLimitMicros, SnapshotIntervalMicros, WakeUpCrashLimit, WakeUpCrashLimitChoice,
+    WakeUpLingerMicros, WakeUpTimeLimitMicros, WakeUpTimeSliceMicros, MAX_PAYLOAD_BYTES,
 };
 pub(crate) use settings::{
     scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, DatabaseStepModes, DatabaseStepUse,
