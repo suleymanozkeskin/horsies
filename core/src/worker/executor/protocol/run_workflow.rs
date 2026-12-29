@@ -3,6 +3,7 @@
 use uuid::Uuid;
 
 use crate::events::StepNumber;
+use crate::telemetry::logged_step::LoggedStep;
 
 /// Whether a run is linked to a workflow node. The claim of the run knows it,
 /// so the run frames and the span of the run carry it.
@@ -19,4 +20,20 @@ pub enum RunWorkflow {
         /// The root workflow run of the tree of that run.
         root_workflow_id: Uuid,
     },
+}
+
+impl From<RunWorkflow> for LoggedStep {
+    fn from(workflow: RunWorkflow) -> Self {
+        match workflow {
+            RunWorkflow::NotInWorkflow => Self::NotAStep,
+            RunWorkflow::InWorkflow {
+                workflow_id,
+                step_seq,
+                root_workflow_id: _,
+            } => Self::Step {
+                workflow_run_id: workflow_id,
+                step_seq: i64::from(step_seq.get()),
+            },
+        }
+    }
 }

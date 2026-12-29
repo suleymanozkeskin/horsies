@@ -24,7 +24,6 @@
 //!   reads the fired task runs and root workflow runs of both run families
 //!   with leaf-named, `SAVEPOINT`-guarded (`42P01`-safe) queries (`fire_list`).
 
-use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -68,6 +67,7 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection, SqlScript,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+pub use crate::events::feed_codes::ScheduleRefusalCause;
 use crate::worker::retry::stored_max_retries;
 use crate::worker::scheduler::calculator::{
     canonical_pattern_text, compute_due_slots, initial_next_fire_at, is_fire_time_of_pattern,
@@ -266,88 +266,6 @@ impl ScheduleFiredBy {
             SCHEDULE_FIRED_BY_COMMAND => Some(Self::FireSlotCommand),
             _ => None,
         }
-    }
-}
-
-/// Closed list of all 8 causes of a refused scheduled fire
-/// (`perennial_schedule_fire_refusals.refusal_cause` `1..=8`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ScheduleRefusalCause {
-    /// `1`: The period of the fire time ended, and its id range takes no new run: it is closed, or it was never made.
-    IdRangeClosed,
-    /// `2`: The target task's `REFUSE` run limit is full.
-    RunLimitFull,
-    /// `3`: The target task's queue has no claim route serving its execution mode.
-    QueueNotServedForTaskMode,
-    /// `4`: The stored input exceeds the cluster's registered `stored_value_limit`.
-    ValueOverRegisteredLimit,
-    /// `5`: The fixed fire UUID is already held by a run with a different request digest.
-    FireTimeTakenByAnotherRun,
-    /// `6`: The stored schedule input lacks the target's `InputField` run limit key field or holds a non-canonical key text.
-    LimitKeyInvalid,
-    /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
-    StoredInputUnreadable,
-    /// `8`: The target task is a database step task now, and no fire can send it.
-    TargetIsNotAQueuedTask,
-}
-
-impl ScheduleRefusalCause {
-    /// All 8 refused-fire causes in schema-code order (`1..=8`).
-    pub const ALL: [Self; 8] = [
-        Self::IdRangeClosed,
-        Self::RunLimitFull,
-        Self::QueueNotServedForTaskMode,
-        Self::ValueOverRegisteredLimit,
-        Self::FireTimeTakenByAnotherRun,
-        Self::LimitKeyInvalid,
-        Self::StoredInputUnreadable,
-        Self::TargetIsNotAQueuedTask,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::IdRangeClosed => "ID_RANGE_CLOSED",
-            Self::RunLimitFull => "RUN_LIMIT_FULL",
-            Self::QueueNotServedForTaskMode => "QUEUE_NOT_SERVED_FOR_TASK_MODE",
-            Self::ValueOverRegisteredLimit => "VALUE_OVER_REGISTERED_LIMIT",
-            Self::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
-            Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
-            Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
-            Self::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
-        }
-    }
-
-    pub const fn to_db_code(self) -> i16 {
-        match self {
-            Self::IdRangeClosed => 1,
-            Self::RunLimitFull => 2,
-            Self::QueueNotServedForTaskMode => 3,
-            Self::ValueOverRegisteredLimit => 4,
-            Self::FireTimeTakenByAnotherRun => 5,
-            Self::LimitKeyInvalid => 6,
-            Self::StoredInputUnreadable => 7,
-            Self::TargetIsNotAQueuedTask => 8,
-        }
-    }
-
-    pub const fn from_db_code(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::IdRangeClosed),
-            2 => Some(Self::RunLimitFull),
-            3 => Some(Self::QueueNotServedForTaskMode),
-            4 => Some(Self::ValueOverRegisteredLimit),
-            5 => Some(Self::FireTimeTakenByAnotherRun),
-            6 => Some(Self::LimitKeyInvalid),
-            7 => Some(Self::StoredInputUnreadable),
-            8 => Some(Self::TargetIsNotAQueuedTask),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for ScheduleRefusalCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

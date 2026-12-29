@@ -21,6 +21,10 @@ use std::num::NonZeroUsize;
 
 use super::statement::ParameterType;
 
+/// The start of a text whose `WITH` part names its leaves in the order of their drop
+/// (`core::history::partitions::drop_order`). Such a text runs unnamed, so no connection holds it prepared.
+pub(crate) const LEAVES_IN_DROP_ORDER: &str = "WITH leaves_in_drop_order AS (";
+
 /// The most leaf statements that one connection holds prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LeafStatementBound(NonZeroUsize);

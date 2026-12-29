@@ -36,63 +36,15 @@ use super::url::{
     HostAddress, HostOrder, MaskedUrl, TargetSession, TargetSessionParameter, UrlPassword,
     UserName, MAX_HOSTS,
 };
+pub use crate::core::config::socket::{
+    Keepalives, SocketSettings, TcpUserTimeout, DEFAULT_KEEPALIVES_IDLE,
+    DEFAULT_KEEPALIVES_INTERVAL, DEFAULT_KEEPALIVES_PROBES, DEFAULT_SOCKET_SETTINGS,
+    DEFAULT_TCP_USER_TIMEOUT,
+};
 use crate::core::length::duration_millis_rounded_up;
-
-/// Idle time before the first TCP keepalive probe (Python's default).
-pub const DEFAULT_KEEPALIVES_IDLE: Duration = Duration::from_secs(30);
-
-/// Time between TCP keepalive probes (Python's default).
-pub const DEFAULT_KEEPALIVES_INTERVAL: Duration = Duration::from_secs(10);
-
-/// Unanswered keepalive probes before the kernel drops the connection
-/// (Python's default).
-pub const DEFAULT_KEEPALIVES_PROBES: u32 = 3;
-
-/// Time that sent data may stay unacknowledged before the kernel closes the
-/// connection (Python's `DEFAULT_TCP_USER_TIMEOUT_MS`). It bounds a write to a
-/// silently dead connection, which keepalives do not probe.
-pub const DEFAULT_TCP_USER_TIMEOUT: Duration = Duration::from_millis(30_000);
 
 /// The host name a Unix socket connection also matches in `~/.pgpass`.
 const LOCALHOST: &str = "localhost";
-
-/// TCP keepalive settings of every core connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keepalives {
-    Off,
-    On {
-        idle: Duration,
-        interval: Duration,
-        probes: u32,
-    },
-}
-
-/// The TCP user timeout of every core connection. Linux only; other
-/// platforms ignore it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TcpUserTimeout {
-    SystemDefault,
-    After(Duration),
-}
-
-/// Socket settings that the core sets on every connection. They come from
-/// the core's configuration, never from the URL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SocketSettings {
-    pub keepalives: Keepalives,
-    pub tcp_user_timeout: TcpUserTimeout,
-}
-
-/// Python's defaults: keepalives on (30 s idle, 10 s interval, 3 probes) and
-/// a 30 s TCP user timeout.
-pub const DEFAULT_SOCKET_SETTINGS: SocketSettings = SocketSettings {
-    keepalives: Keepalives::On {
-        idle: DEFAULT_KEEPALIVES_IDLE,
-        interval: DEFAULT_KEEPALIVES_INTERVAL,
-        probes: DEFAULT_KEEPALIVES_PROBES,
-    },
-    tcp_user_timeout: TcpUserTimeout::After(DEFAULT_TCP_USER_TIMEOUT),
-};
 
 type TlsStream = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream;
 

@@ -16,11 +16,11 @@ use opentelemetry::KeyValue;
 use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
-use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
+use crate::db::row_decode::RowDecodeError;
 use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
+use crate::telemetry::hierarchy::id_attribute;
 use crate::telemetry::logs::{FieldForm, IdField};
-use crate::telemetry::otlp::id_attribute;
 
 /// The predicate "the transaction with the 64-bit id `$id` wrote the row `$row`".
 /// `xmin` holds the lower 32 bits of an id, so the predicate compares those: the

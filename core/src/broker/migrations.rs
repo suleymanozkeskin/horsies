@@ -71,18 +71,17 @@ use crate::broker::core_rows::{
 use crate::broker::error::{BrokerError, InstallLockFailure};
 use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, PooledConnection,
-    RefusalCause, RollbackOutcome, Row, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline, PERENNIAL_SCHEMA, PERENNIAL_SEARCH_PATH,
+    CheckoutClass, CorePool, InstallLockHeld, InstallLockTry, InstallLockTryFailure,
+    IsolationLevel, NotSentCause, ParameterType, PooledConnection, RefusalCause, RollbackOutcome,
+    Row, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline, PERENNIAL_SCHEMA,
+    PERENNIAL_SEARCH_PATH, TRY_INSTALL_LOCK,
 };
 
 pub(crate) mod chain;
-pub(crate) mod proof;
 mod schema_refusal;
 
 pub(crate) use chain::StoredMigration;
 use chain::{classify_chain, ChainRefusal, ChainState, ShippedChain, ShippedMigration};
-use proof::{InstallLockHeld, SchemaChange};
 pub use schema_refusal::{LiveWorkerBelow, LiveWorkersBelow, SchemaContent, SchemaRefusal};
 
 /// Name of the Perennial-owned migrations bookkeeping table.
@@ -522,12 +521,6 @@ static READ_LIVE_WORKERS_BELOW: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8, ParameterType::Int8],
 );
 
-static TRY_INSTALL_LOCK: TypedStatement = TypedStatement::new(
-    "try_install_lock",
-    "SELECT pg_try_advisory_lock($1) AS acquired",
-    &[ParameterType::Int8],
-);
-
 static RELEASE_INSTALL_LOCK: TypedStatement = TypedStatement::new(
     "release_install_lock",
     "SELECT pg_advisory_unlock($1) AS released",
@@ -643,6 +636,15 @@ pub enum SchemaInstallError {
         lock_wait: Duration,
         failure: StatementFailure,
     },
+}
+
+impl From<InstallLockTryFailure> for SchemaInstallError {
+    fn from(failure: InstallLockTryFailure) -> Self {
+        match failure {
+            InstallLockTryFailure::Statement(cause) => Self::Statement(cause),
+            InstallLockTryFailure::RowDecode(cause) => Self::RowDecode(cause),
+        }
+    }
 }
 
 impl SchemaInstallError {
@@ -1280,10 +1282,7 @@ async fn apply_baseline_transaction(
     }
 
     let started = Instant::now();
-    if let Err(failure) = transaction
-        .run_schema_change(&SchemaChange::of(&baseline.script), held)
-        .await
-    {
+    if let Err(failure) = transaction.run_schema_change(&baseline.script, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(baseline.version, lock_wait, failure));
     }
@@ -1428,10 +1427,7 @@ async fn apply_later_transaction(
         )));
     }
     let started = Instant::now();
-    if let Err(failure) = transaction
-        .run_schema_change(&SchemaChange::of(&later.script), held)
-        .await
-    {
+    if let Err(failure) = transaction.run_schema_change(&later.script, held).await {
         let _rolled_back: RollbackOutcome = transaction.rollback(held.step_deadline()).await;
         return Err(migration_failure(later.version, lock_wait, failure));
     }
@@ -1689,32 +1685,20 @@ impl LockSession {
         };
         let started = Instant::now();
         loop {
-            let rows = query_on(
-                &mut attempt.connection,
-                log,
-                &TRY_INSTALL_LOCK.bind().value(&lock.key).finish(),
-                deadline,
-            )
-            .await?;
-            let acquired: bool = column(
-                &one_row(rows, &TRY_INSTALL_LOCK)?,
-                &TRY_INSTALL_LOCK,
-                "acquired",
-            )?;
-            match (acquired, started.elapsed() >= lock.wait) {
-                (true, _) => {
-                    return Ok(LockSession {
-                        attempt,
-                        held: InstallLockHeld::acquired(pool.caller_work_bound()),
-                    });
-                }
-                (false, true) => {
+            log.log(&TRY_INSTALL_LOCK);
+            let tried = attempt
+                .connection
+                .try_install_lock(lock.key, pool.caller_work_bound(), deadline)
+                .await?;
+            match (tried, started.elapsed() >= lock.wait) {
+                (InstallLockTry::Held(held), _) => return Ok(LockSession { attempt, held }),
+                (InstallLockTry::HeldByAnother, true) => {
                     attempt.hold = LockHold::NotHeld;
                     return Err(SchemaInstallError::Lock(
                         InstallLockFailure::WaitBoundReached { waited: lock.wait },
                     ));
                 }
-                (false, false) => {
+                (InstallLockTry::HeldByAnother, false) => {
                     sleep(INSTALL_LOCK_POLL).await;
                     deadline = pool.caller_work_deadline();
                 }

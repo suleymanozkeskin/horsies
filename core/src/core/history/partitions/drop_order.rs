@@ -20,9 +20,7 @@
 //! statement that starts with this part.
 
 use crate::core::history::names::ALL_FACT_TABLES;
-
-/// The start of a text of [`leaves_in_drop_order`].
-pub(crate) const LEAVES_IN_DROP_ORDER: &str = "WITH leaves_in_drop_order AS (";
+pub(crate) use crate::db::LEAVES_IN_DROP_ORDER;
 
 /// The `WITH` part that names `leaves`, each with its fact table, in the order of the drop.
 /// It stands at the start of a statement that has no `WITH` part of its own, and that runs
