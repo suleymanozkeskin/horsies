@@ -2181,7 +2181,7 @@ def test_prometheus_metrics_parser_and_recovery_limit_pin() -> None:
     assert parse_prometheus_counter_sum(sample, 'perennial_worker_claim_passes_total') == 16.0
 
     recovery_rs = (
-        REPO_ROOT / 'core' / 'src' / 'core' / 'config' / 'recovery.rs'
+        REPO_ROOT / 'core/src/core/config/recovery.rs'
     ).read_text(encoding='utf-8')
     assert 'pub const WAKE_UP_CRASH_LIMIT_MIN: u32 = 1;' in recovery_rs
     assert 'pub const WAKE_UP_CRASH_LIMIT_MAX: u32 = 1_000;' in recovery_rs
@@ -4294,8 +4294,8 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> N
     )
 
     # Pin mirrored product constants directly against core/src/ so drift fails unit tests.
-    stmt_src = (REPO_ROOT / 'core' / 'src' / 'db' / 'statement.rs').read_text(encoding='utf-8')
-    fleet_src = (REPO_ROOT / 'core' / 'src' / 'telemetry' / 'fleet.rs').read_text(encoding='utf-8')
+    stmt_src = (REPO_ROOT / 'core/src/db/statement.rs').read_text(encoding='utf-8')
+    fleet_src = (REPO_ROOT / 'core/src/telemetry/fleet.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({int(CANCEL_GRACE_S)});' in stmt_src
     assert (
         f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({int(CANCEL_REQUEST_BOUND_S)});'
@@ -5157,36 +5157,35 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     from faults.tier1.tests import test_l20_l21_drain_and_regain as l20_l21_mod
 
     repo_root = Path(__file__).resolve().parents[3]
-    core_src = repo_root / 'core' / 'src'
-    assert core_src.is_dir(), f'Expected core/src mount at {core_src}'
+    assert (repo_root / 'core/src').is_dir(), f'Expected core/src mount in {repo_root}'
 
-    stmt_rs = (core_src / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    stmt_rs = (repo_root / 'core/src/db/statement.rs').read_text(encoding='utf-8')
     assert f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});' in stmt_rs
     assert (
         f'pub const CANCEL_REQUEST_BOUND: Duration = Duration::from_secs({cfg.CANCEL_REQUEST_BOUND_MS // 1_000});'
         in stmt_rs
     )
 
-    chan_rs = (core_src / 'worker' / 'executor' / 'supervisor' / 'channel.rs').read_text(encoding='utf-8')
+    chan_rs = (repo_root / 'core/src/worker/executor/supervisor/channel.rs').read_text(encoding='utf-8')
     assert 'pub const CHILD_KILL_WAIT: Duration = crate::worker::liveness::CHILD_KILL_WAIT;' in chan_rs
     assert (
         f'pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs({cfg.CHILD_STOP_TIMEOUT_MS // 1_000});'
         in chan_rs
     )
-    defaults_rs = (core_src / 'core' / 'defaults.rs').read_text(encoding='utf-8')
+    defaults_rs = (repo_root / 'core/src/core/defaults.rs').read_text(encoding='utf-8')
     assert (
         f'pub const CHILD_KILL_WAIT_MICROS: u64 = {cfg.LIVENESS_CHILD_KILL_WAIT_MS * 1_000:_};'
         in defaults_rs
     )
 
-    handler_rs = (core_src / 'worker' / 'executor' / 'handler_child' / 'mod.rs').read_text(encoding='utf-8')
+    handler_rs = (repo_root / 'core/src/worker/executor/handler_child/mod.rs').read_text(encoding='utf-8')
     assert (
         f'pub const HANDLER_STOP_FLUSH: Duration = Duration::from_secs({cfg.HANDLER_STOP_FLUSH_MS // 1_000});'
         in handler_rs
     )
     assert f'const STOP_KILL_WAITS: u32 = {cfg.HANDLER_STOP_KILL_WAITS};' in handler_rs
 
-    liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    liveness_rs = (repo_root / 'core/src/worker/liveness.rs').read_text(encoding='utf-8')
     assert (
         f'pub const SELF_STOPPED_BY_LIVENESS_EXIT_CODE: i32 = {cfg.LIVENESS_LOCK_LOST_EXIT_CODE};'
         in liveness_rs
@@ -5194,17 +5193,17 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     assert cfg.LIVENESS_LOCK_LOST_EXIT_CODE == verdicts_mod.LIVENESS_LOCK_LOST_EXIT_CODE
     assert 'pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(100);' in liveness_rs
 
-    beats_rs = (core_src / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    beats_rs = (repo_root / 'core/src/worker/runner_beats.rs').read_text(encoding='utf-8')
     assert 'DEFAULT_WATCH_INTERVAL' in beats_rs
 
-    probes_rs = (core_src / 'worker' / 'probes.rs').read_text(encoding='utf-8')
+    probes_rs = (repo_root / 'core/src/worker/probes.rs').read_text(encoding='utf-8')
     assert f'"{l20_l21_mod.LIVEZ_STOPPING_BODY}\\n"' in probes_rs
     assert f'"{l20_l21_mod.READYZ_STOPPING_BODY}\\n"' in probes_rs
 
-    owner_gone_rs = (core_src / 'worker' / 'recovery' / 'owner_gone.rs').read_text(encoding='utf-8')
+    owner_gone_rs = (repo_root / 'core/src/worker/recovery/owner_gone.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_REAP_WORKERS_PER_READ: i64 = 16;' in owner_gone_rs
     assert 'SET dead_at = greatest(perennial.perennial_now(), alive_at)' in owner_gone_rs
-    recovery_rs = (core_src / 'worker' / 'recovery.rs').read_text(encoding='utf-8')
+    recovery_rs = (repo_root / 'core/src/worker/recovery.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs
 
     # Verify derived ProfileTiming stop bounds against core/src/worker/stop_bounds.rs.
@@ -5611,10 +5610,9 @@ def test_l22_l23_constants_pinned_to_core() -> None:
     from faults.tier1.tests import test_l22_l23_lock_and_ddl as l22_l23_mod
 
     repo_root = Path(__file__).resolve().parents[3]
-    core_src = repo_root / 'core' / 'src'
-    assert core_src.is_dir(), f'Expected core/src mount at {core_src}'
+    assert (repo_root / 'core/src').is_dir(), f'Expected core/src mount in {repo_root}'
 
-    stmt_rs = (core_src / 'db' / 'statement.rs').read_text(encoding='utf-8')
+    stmt_rs = (repo_root / 'core/src/db/statement.rs').read_text(encoding='utf-8')
     assert (
         f'pub const CANCEL_GRACE: Duration = Duration::from_secs({cfg.CANCEL_GRACE_MS // 1_000});'
         in stmt_rs
@@ -5624,7 +5622,7 @@ def test_l22_l23_constants_pinned_to_core() -> None:
         in stmt_rs
     )
 
-    beats_rs = (core_src / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
+    beats_rs = (repo_root / 'core/src/worker/runner_beats.rs').read_text(encoding='utf-8')
     assert (
         f'const BEAT_RETRY_FIRST_DELAY: Duration = Duration::from_millis({cfg.BEAT_RETRY_FIRST_DELAY_MS});'
         in beats_rs
@@ -5633,10 +5631,10 @@ def test_l22_l23_constants_pinned_to_core() -> None:
         f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
         in beats_rs
     )
-    liveness_rs = (core_src / 'worker' / 'liveness.rs').read_text(encoding='utf-8')
+    liveness_rs = (repo_root / 'core/src/worker/liveness.rs').read_text(encoding='utf-8')
     assert l22_l23_mod.RUNNER_BEAT_SQL_FRAGMENT in liveness_rs
 
-    migrations_rs = (core_src / 'broker' / 'migrations.rs').read_text(encoding='utf-8')
+    migrations_rs = (repo_root / 'core/src/broker/migrations.rs').read_text(encoding='utf-8')
     assert '"migration_1_baseline_row_rules"' in migrations_rs
 
     # The fault app keeps the profile outage tolerance without an obsolete env override.
@@ -5999,10 +5997,10 @@ def test_parse_cgroup_memory_snapshot_safety_sole_worker_and_bounds() -> None:
     )
 
     exit_watch_rs = (
-        REPO_ROOT / 'core' / 'src' / 'worker' / 'executor' / 'supervisor' / 'exit_watch.rs'
+        REPO_ROOT / 'core/src/worker/executor/supervisor/exit_watch.rs'
     ).read_text(encoding='utf-8')
     channel_rs = (
-        REPO_ROOT / 'core' / 'src' / 'worker' / 'executor' / 'supervisor' / 'channel.rs'
+        REPO_ROOT / 'core/src/worker/executor/supervisor/channel.rs'
     ).read_text(encoding='utf-8')
     assert f'POLLED_EXIT_INTERVAL: Duration = Duration::from_millis({CHILD_POLLED_EXIT_INTERVAL_MS})' in exit_watch_rs
     assert f'CHANNEL_LOST_GRACE: Duration = Duration::from_millis({CHILD_CHANNEL_LOST_GRACE_MS})' in channel_rs
@@ -6065,7 +6063,7 @@ def test_parse_children_replaced_and_catalog_pin() -> None:
     assert parse_children_replaced(sample, execution='SHARED_ASYNC') == 4
     assert parse_children_replaced(sample, execution='SHARED_THREAD') == 0
 
-    catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+    catalog_path = REPO_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
     assert catalog_path.is_file()
     assert 'perennial_worker_children_replaced_total' in catalog_path.read_text(encoding='utf-8')
 
@@ -6404,7 +6402,7 @@ def test_parse_finalize_span_ended_total_and_catalog_pin() -> None:
     assert parse_recovery_tasks(sample, action='running_retried') == 5
     assert parse_recovery_tasks(sample, action='claim_requeued') == 0
 
-    catalog_path = REPO_ROOT / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+    catalog_path = REPO_ROOT / 'core/src/telemetry/catalog_snapshot.txt'
     assert catalog_path.is_file()
     catalog_text = catalog_path.read_text(encoding='utf-8')
     assert 'perennial_end_path_span_ended_total' in catalog_text
@@ -7072,16 +7070,16 @@ def test_l5_run_lease_constants_match_core_and_bounds() -> None:
 
     repo_root = Path(__file__).resolve().parents[3]
     run_lease_rs = (
-        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'child_host' / 'run_lease.rs'
+        repo_root / 'core/src/worker/executor/child_host/run_lease.rs'
     ).read_text(encoding='utf-8')
     runner_beats_rs = (
-        repo_root / 'core' / 'src' / 'worker' / 'runner_beats.rs'
+        repo_root / 'core/src/worker/runner_beats.rs'
     ).read_text(encoding='utf-8')
     recovery_rs = (
-        repo_root / 'core' / 'src' / 'core' / 'config' / 'recovery.rs'
+        repo_root / 'core/src/core/config/recovery.rs'
     ).read_text(encoding='utf-8')
     exit_codes_rs = (
-        repo_root / 'core' / 'src' / 'worker' / 'executor' / 'protocol' / 'exit_codes.rs'
+        repo_root / 'core/src/worker/executor/protocol/exit_codes.rs'
     ).read_text(encoding='utf-8')
 
     tick_match = re.search(r'const LEASE_WATCH_TICK:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)', run_lease_rs)
@@ -8274,7 +8272,7 @@ def test_end_send_wait_pinned_to_core() -> None:
     from faults.tier1.app import config as cfg
 
     repo_root = Path(__file__).resolve().parents[3]
-    rs = (repo_root / 'core' / 'src' / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    rs = (repo_root / 'core/src/workflow_engine/durable/inline_step.rs').read_text(encoding='utf-8')
     assert (
         f'pub const END_RESEND_FIRST_WAIT: Duration = '
         f'Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
@@ -8733,7 +8731,7 @@ def test_lost_attempt_end_span_follows_the_core() -> None:
     from faults.tier1.app.config import load_profile_timing
 
     liveness_rs = (
-        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'worker' / 'liveness.rs'
+        Path(__file__).resolve().parents[3] / 'core/src/worker/liveness.rs'
     ).read_text(encoding='utf-8')
     assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
 
@@ -8750,7 +8748,7 @@ def test_caller_work_bound_pinned_to_core() -> None:
     from faults.tier1.app.config import CALLER_WORK_BOUND_MS
 
     pools_rs = (
-        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'pools.rs'
+        Path(__file__).resolve().parents[3] / 'core/src/broker/pools.rs'
     ).read_text(encoding='utf-8')
     bound_match = re.search(
         r'const CALLER_WORK_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
@@ -8770,7 +8768,7 @@ def test_finalizing_marker_bound_pinned_to_core() -> None:
     )
 
     deadline_rs = (
-        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'db' / 'deadline.rs'
+        Path(__file__).resolve().parents[3] / 'core/src/db/deadline.rs'
     ).read_text(encoding='utf-8')
     marker_match = re.search(
         r'const FINALIZING_MARKER_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',

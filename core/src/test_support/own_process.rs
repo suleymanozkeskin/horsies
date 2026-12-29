@@ -161,14 +161,31 @@ mod tests {
         after_the_open_quote.split_once('"')
     }
 
+    /// The Rust files of each crate of the core (`core/tests/fixtures/crates.toml`).
+    fn rust_files_of_the_core() -> Vec<PathBuf> {
+        let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let list = fs::read_to_string(core.join("tests/fixtures/crates.toml"))
+            .expect("the list of the crates of the core");
+        let list: toml::Table = list.parse().expect("the list of the crates is TOML");
+        let repository = core
+            .parent()
+            .expect("the core is a folder of the repository");
+        list["crate"]
+            .as_array()
+            .expect("a list of crates")
+            .iter()
+            .map(|entry| entry["folder"].as_str().expect("the folder of a crate"))
+            .flat_map(|folder| rust_files_below(&repository.join(folder).join("src")))
+            .collect()
+    }
+
     /// The module and the database tag of each [`CALL`] in the source files of
-    /// the crate, without this file.
+    /// the core, without this file.
     fn modules_and_tags() -> Vec<(String, String)> {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let this_file = source.join("test_support").join("own_process.rs");
+        let this_file = Path::new("test_support").join("own_process.rs");
         let mut found = Vec::new();
-        for file in rust_files_below(&source) {
-            if file == this_file {
+        for file in rust_files_of_the_core() {
+            if file.ends_with(&this_file) {
                 continue;
             }
             let text = fs::read_to_string(&file)
