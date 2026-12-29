@@ -887,8 +887,8 @@ kind = "ROW"
 note = "Direct worker docker network disconnect with server keepalive off/on; proves child stop before attempt 2 start and fail-closed exit"
 
 [[entry]]
-cell = "L17/db-clock-forward"
-guarantee = "L17"
+cell = "L1/db-clock-forward"
+guarantee = "L1"
 client = "python"
 runner = "harness-row"
 id = "L19-claim-loss"
@@ -3267,8 +3267,8 @@ kind = "ROW"
 note = "Planned fault row B5 (scale host) not built yet"
 
 [[entry]]
-cell = "L4/long-outage"
-guarantee = "L4"
+cell = "D60p/long-outage"
+guarantee = "D60p"
 client = "python"
 runner = "harness-row"
 id = "L39"
