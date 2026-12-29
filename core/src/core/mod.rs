@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod boot_failure;
+pub(crate) mod client_family;
 pub mod codec;
 pub mod config;
 pub(crate) mod cut_text;
@@ -8,13 +9,19 @@ pub(crate) mod declarations;
 pub mod defaults;
 pub mod error;
 pub(crate) mod history;
+pub(crate) mod id_texts;
+pub(crate) mod keys;
 pub(crate) mod length;
 pub mod lifecycle;
+pub(crate) mod periods;
 pub mod python_text;
 pub mod registry;
+pub(crate) mod rerun_error_code;
+pub(crate) mod sql_state;
 pub mod task;
 pub mod types;
 pub mod value_codec;
+pub(crate) mod wake_up_fence;
 pub(crate) mod width;
 pub mod workflow;
 
