@@ -251,23 +251,22 @@ impl SlotCountWidth {
         }
     }
 
-    /// Appends `count` to `out`.
+    /// Encodes `count` into a stack buffer and returns `(buf, len)`.
     ///
     /// Errors: a count that the width does not hold.
-    fn write(self, count: usize, out: &mut Vec<u8>) -> Result<(), String> {
+    fn encode_stack(self, count: usize) -> Result<([u8; 4], usize), String> {
         match self {
             Self::OneByte => {
                 let count = u8::try_from(count)
                     .map_err(|_| format!("journal slot count {count} exceeds 255"))?;
-                out.push(count);
+                Ok(([count, 0, 0, 0], 1))
             }
             Self::FourBytes => {
                 let count = u32::try_from(count)
                     .map_err(|_| format!("journal slot count {count} exceeds u32"))?;
-                out.extend_from_slice(&count.to_be_bytes());
+                Ok((count.to_be_bytes(), 4))
             }
         }
-        Ok(())
     }
 
     /// The count at the start of `bytes`.
@@ -314,7 +313,11 @@ const WAIT_ANSWER_FRAME: FrameForm = FrameForm {
     slot_count: SlotCountWidth::FourBytes,
 };
 
-fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<u8>, String> {
+fn encode_framed<M: Serialize>(
+    form: &FrameForm,
+    meta: &M,
+    slots: &[&[u8]],
+) -> Result<Vec<u8>, String> {
     let meta_bytes = serde_json::to_vec(meta)
         .map_err(|err| format!("journal metadata did not encode: {err}"))?;
     if meta_bytes.len() > form.metadata_maximum {
@@ -324,9 +327,8 @@ fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<
             form.metadata_maximum
         ));
     }
-    let mut slot_count = Vec::with_capacity(form.slot_count.bytes());
-    form.slot_count.write(slots.len(), &mut slot_count)?;
-    let mut total_len: usize = 4 + 4 + meta_bytes.len() + slot_count.len();
+    let (slot_count_buf, slot_count_bytes) = form.slot_count.encode_stack(slots.len())?;
+    let mut total_len: usize = 4 + 4 + meta_bytes.len() + slot_count_bytes;
     for slot in slots {
         total_len = total_len
             .checked_add(4)
@@ -344,7 +346,7 @@ fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<
         .map_err(|_| "journal metadata length exceeds u32".to_owned())?;
     out.extend_from_slice(&meta_len.to_be_bytes());
     out.extend_from_slice(&meta_bytes);
-    out.extend_from_slice(&slot_count);
+    out.extend_from_slice(&slot_count_buf[..slot_count_bytes]);
     for slot in slots {
         let slot_len =
             u32::try_from(slot.len()).map_err(|_| "journal slot length exceeds u32".to_owned())?;
@@ -354,7 +356,10 @@ fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<
     Ok(out)
 }
 
-fn decode_framed<'a>(form: &FrameForm, bytes: &'a [u8]) -> Result<(Value, Vec<&'a [u8]>), String> {
+fn decode_framed<'a, M: serde::de::DeserializeOwned>(
+    form: &FrameForm,
+    bytes: &'a [u8],
+) -> Result<(M, Vec<&'a [u8]>), String> {
     if bytes.len() > STORED_WRAPPER_MAXIMUM {
         return Err(format!(
             "journal frame size {} exceeds STORED_WRAPPER_MAXIMUM ({STORED_WRAPPER_MAXIMUM})",
@@ -375,7 +380,7 @@ fn decode_framed<'a>(form: &FrameForm, bytes: &'a [u8]) -> Result<(Value, Vec<&'
         .checked_add(meta_len)
         .filter(|&end| end < bytes.len())
         .ok_or_else(|| "truncated journal metadata".to_owned())?;
-    let meta: Value = serde_json::from_slice(&bytes[8..meta_end])
+    let meta: M = serde_json::from_slice(&bytes[8..meta_end])
         .map_err(|err| format!("journal metadata JSON did not decode: {err}"))?;
     let slot_count = form.slot_count.read(&bytes[meta_end..])?;
     let mut pos = meta_end + form.slot_count.bytes();
@@ -1306,16 +1311,12 @@ impl StoredRecordedRead {
                 refusal: refusal.clone(),
             },
         };
-        let meta_val = serde_json::to_value(&meta)
-            .map_err(|err| format!("recorded read metadata did not serialize: {err}"))?;
-        encode_framed(&READ_FRAME, &meta_val, &slots)
+        encode_framed(&READ_FRAME, &meta, &slots)
     }
 
     /// Decodes an `HJR1` binary-framed journal envelope.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(&READ_FRAME, bytes)?;
-        let meta: RecordedReadMeta = serde_json::from_value(meta_val)
-            .map_err(|err| format!("recorded read metadata did not decode: {err}"))?;
+        let (meta, slots): (RecordedReadMeta, _) = decode_framed(&READ_FRAME, bytes)?;
         Ok(match meta {
             RecordedReadMeta::WorkflowState { state } => Self::WorkflowState {
                 state: Box::new(unpack_workflow_state(state, &slots)?),
@@ -1371,9 +1372,7 @@ impl StoredChangeAnswer {
     pub(crate) fn encode_member_answer(&self) -> Result<Vec<u8>, String> {
         let mut slots: Vec<&[u8]> = Vec::new();
         let meta = pack_change_answer(self, &mut slots)?;
-        let meta_val = serde_json::to_value(&meta)
-            .map_err(|err| format!("wait member metadata did not serialize: {err}"))?;
-        encode_framed(&MEMBER_ANSWER_FRAME, &meta_val, &slots)
+        encode_framed(&MEMBER_ANSWER_FRAME, &meta, &slots)
     }
 
     /// The size of the `HWR2` frame of this answer, with no copy of its values.
@@ -1415,9 +1414,7 @@ impl StoredChangeAnswer {
 
     /// Decodes one `HWR2` open `WaitAll` member answer.
     pub(crate) fn decode_member_answer(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(&MEMBER_ANSWER_FRAME, bytes)?;
-        let meta: ChangeAnswerMeta = serde_json::from_value(meta_val)
-            .map_err(|err| format!("wait member metadata did not decode: {err}"))?;
+        let (meta, slots): (ChangeAnswerMeta, _) = decode_framed(&MEMBER_ANSWER_FRAME, bytes)?;
         unpack_change_answer(meta, &slots)
     }
 
@@ -1473,16 +1470,12 @@ impl StoredRecordedWaitAnswer {
                 RecordedWaitAnswerMeta::AllEnded { changes: packed }
             }
         };
-        let meta_val = serde_json::to_value(&meta)
-            .map_err(|err| format!("wait answer metadata did not serialize: {err}"))?;
-        encode_framed(&WAIT_ANSWER_FRAME, &meta_val, &slots)
+        encode_framed(&WAIT_ANSWER_FRAME, &meta, &slots)
     }
 
     /// Decodes an `HWA3` recorded wait outcome.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(&WAIT_ANSWER_FRAME, bytes)?;
-        let meta: RecordedWaitAnswerMeta = serde_json::from_value(meta_val)
-            .map_err(|err| format!("wait answer metadata did not decode: {err}"))?;
+        let (meta, slots): (RecordedWaitAnswerMeta, _) = decode_framed(&WAIT_ANSWER_FRAME, bytes)?;
         Ok(match meta {
             RecordedWaitAnswerMeta::StepEnded { member } => Self::StepEnded { member },
             RecordedWaitAnswerMeta::TimeReached { reached_at_micros } => {
@@ -2021,5 +2014,30 @@ mod pure_tests {
         };
         let err = read.encode().expect_err("oversized key must fail closed");
         assert!(err.contains("exceeds bound"), "{err}");
+    }
+
+    #[test]
+    fn journal_state_framed_encode_and_decode_skip_intermediate_value_dom() {
+        use crate::test_support::allocator::alloc_count_of_this_thread;
+
+        let answer = StoredRecordedWaitAnswer::StepEnded { member: 3 };
+        let before_encode = alloc_count_of_this_thread();
+        let encoded = answer.encode().expect("encode wait answer");
+        let encode_allocs = alloc_count_of_this_thread() - before_encode;
+        // Now only meta_bytes + out buffer (2 allocs).
+        assert_eq!(
+            encode_allocs, 2,
+            "direct framed encode of StepEnded must make 2 allocs (meta + out), got {encode_allocs}"
+        );
+
+        let before_decode = alloc_count_of_this_thread();
+        let decoded = StoredRecordedWaitAnswer::decode(&encoded).expect("decode wait answer");
+        let decode_allocs = alloc_count_of_this_thread() - before_decode;
+        assert_eq!(decoded, answer);
+        // Now deserializes directly (1 alloc for serde's internally tagged enum buffer).
+        assert_eq!(
+            decode_allocs, 1,
+            "direct framed decode of StepEnded must make 1 heap alloc (no Value DOM), got {decode_allocs}"
+        );
     }
 }

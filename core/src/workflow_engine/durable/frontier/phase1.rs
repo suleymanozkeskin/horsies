@@ -38,7 +38,9 @@ use crate::workflow_engine::child_cascade::{
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
 };
-use crate::workflow_engine::durable::waits::{LockedTargets, OpenWaitSettled};
+use crate::workflow_engine::durable::waits::{
+    LockedTargets, OpenWait, OpenWaitSettled, Phase1Locked,
+};
 use crate::workflow_engine::slice_work::SlicePiece;
 use crate::workflow_engine::step_events::{
     record_duplicate_inbox_item_in, record_durable_step_change_in, DroppedInboxKind,
@@ -75,6 +77,8 @@ pub(super) struct BodyJournal {
 
 pub(super) struct Phase1Output {
     pub(super) run: DurableRunRow,
+    /// The input of `run`, for the body.
+    pub(super) input: LoadedRunInput,
     pub(super) version_meta: VersionMeta,
     pub(super) stored_value_limit: usize,
     pub(super) steps: Vec<RecordedStepRow>,
@@ -178,7 +182,9 @@ struct UnwrittenEnds {
 /// What phase 1 read before it changes anything.
 struct Phase1Loaded {
     state: Phase1State,
+    run_input: LoadedRunInput,
     locked_targets: LockedTargets,
+    open_wait: Option<OpenWait>,
     version_meta: VersionMeta,
     stored_value_limit: usize,
     db_now: DateTime<Utc>,
@@ -268,7 +274,13 @@ pub(super) async fn phase1_reconcile_in_tx(
     let LeafAnswer::Answered(inbox) = consume_inbox(tx, &cx, &mut loaded).await? else {
         return Ok(Phase1Result::RunAbsent);
     };
-    let settle = settle_wait(tx, &cx, &mut loaded.state, &inbox);
+    let settle = settle_wait(
+        tx,
+        &cx,
+        &mut loaded.state,
+        loaded.open_wait.as_ref(),
+        &inbox,
+    );
     let LeafAnswer::Answered(not_storable) = settle.await? else {
         return Ok(Phase1Result::RunAbsent);
     };
@@ -393,6 +405,34 @@ fn index_of(steps: &[RecordedStepRow]) -> HashMap<i32, usize> {
         .collect()
 }
 
+/// The location of the run of the wake-up `begun`. Pure.
+const fn own_location_of(begun: &BegunWakeUp) -> WorkflowRunLocation {
+    WorkflowRunLocation {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+    }
+}
+
+/// Reads and locks the run of the wake-up with its input, or with the input that an
+/// earlier turn kept.
+///
+/// Errors: as [`load_durable_run_row_in`].
+async fn load_own_run(
+    tx: &mut Transaction<'_>,
+    input: &Phase1Input<'_>,
+) -> Result<LeafAnswer<Option<DurableRunWithInput>>, BrokerError> {
+    load_durable_run_row_in(
+        tx,
+        input.log,
+        &input.leaves.run_leaf,
+        own_location_of(input.begun),
+        input.kept_front.input(),
+        true,
+        input.deadline,
+    )
+    .await
+}
+
 /// Reads the run, its version, its active segment steps and the hook plan of
 /// its open steps, under the fence of the wake-up. A leaf that is gone ends
 /// phase 1 as a run with no row does.
@@ -407,20 +447,22 @@ async fn load_phase1(
         deadline,
         ..
     } = *input;
-    let (run_id, class_id) = (begun.workflow_run_id, begun.retention_class_id);
-    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run_id, class_id, true, deadline);
-    let run = match load.await? {
-        LeafAnswer::Answered(Some(run)) => run,
+    let own_location = own_location_of(begun);
+    let DurableRunWithInput {
+        run,
+        input: run_input,
+    } = match load_own_run(tx, input).await? {
+        LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => {
             return Ok(Phase1Load::Ended(Phase1Result::RunAbsent))
         }
     };
-    let own_location = WorkflowRunLocation {
-        workflow_run_id: begun.workflow_run_id,
-        retention_class_id: begun.retention_class_id,
-    };
     let lock = lock_targets_and_read_on(tx, input, &run, own_location);
-    let LeafAnswer::Answered(locked_targets) = lock.await? else {
+    let LeafAnswer::Answered(Phase1Locked {
+        targets: locked_targets,
+        open_wait,
+    }) = lock.await?
+    else {
         return Ok(Phase1Load::Ended(Phase1Result::RunAbsent));
     };
     if !run.is_claimed_by(begun) {
@@ -453,7 +495,9 @@ async fn load_phase1(
             unwritten_end: None,
             unwritten: UnwrittenEnds::default(),
         },
+        run_input,
         locked_targets,
+        open_wait,
         version_meta,
         stored_value_limit,
         db_now,
@@ -472,7 +516,7 @@ async fn lock_targets_and_read_on(
     input: &Phase1Input<'_>,
     run: &DurableRunRow,
     own_location: WorkflowRunLocation,
-) -> Result<LeafAnswer<LockedTargets>, BrokerError> {
+) -> Result<LeafAnswer<Phase1Locked>, BrokerError> {
     let Phase1Input {
         log,
         leaves,
@@ -722,6 +766,7 @@ async fn store_segment_step_limit_in(
 fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -> Phase1Result {
     let Phase1Loaded {
         state,
+        run_input,
         version_meta,
         stored_value_limit,
         step_hooks,
@@ -731,6 +776,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
     } = loaded;
     Phase1Result::Ready(Box::new(Phase1Output {
         run: state.run,
+        input: run_input,
         version_meta,
         stored_value_limit,
         steps: state.steps,
@@ -1609,6 +1655,7 @@ async fn settle_wait(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
     state: &mut Phase1State,
+    open_wait: Option<&OpenWait>,
     inbox: &WaitInbox,
 ) -> Result<LeafAnswer<Option<QuarantineDetail>>, BrokerError> {
     let own_location = WorkflowRunLocation {
@@ -1631,6 +1678,7 @@ async fn settle_wait(
             settled_items: inbox.settled,
             look: cx.look,
         },
+        open_wait,
         &mut state.steps,
         &mut wait_counters,
         cx.deadline,
