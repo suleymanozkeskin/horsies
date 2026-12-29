@@ -36,7 +36,7 @@ pub(crate) mod tests;
 
 pub use call_field::CallField;
 pub use code::RefusalCode;
-pub use convert::RefusalOf;
+pub(crate) use convert::RefusalOf;
 pub use defect::{
     defect_of_panic, AbortNotConfirmed, ContractDefect, CoreComponent, DefectCause,
     DefectCauseCode, DefectSubject, PerennialDefect, StoredWhat, UnclassifiedSqlState, WirePath,
