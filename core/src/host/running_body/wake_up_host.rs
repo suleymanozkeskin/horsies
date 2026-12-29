@@ -398,6 +398,10 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
 }
 
 impl WakeUpCommitter for PostgresWakeUpCommitter {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over the ways a wake-up ends; each arm builds the request of its own statement"
+    )]
     fn commit<'a>(
         &'a self,
         request: &'a WakeUpCommitRequest,
@@ -894,6 +898,11 @@ async fn commit_with_reconciliation(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::wildcard_enum_match_arm,
+    reason = "a test shows one whole turn; its last arm fails the test with the outcome that came"
+)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
