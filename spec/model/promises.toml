@@ -1938,6 +1938,24 @@ promise = "Release-line fencing of the schema (advance, withdraw, self-healing).
 reason = "Release-line schema fencing was deleted under the 0.9.0 clean break."
 
 [[promises]]
+id = "P11"
+area = "SQL contracts"
+status = "released"
+promise = "A build runs only with a schema that serves it. A schema that needs a newer build refuses an older one with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, and a later migration that serves the build does not. A refused installation changes nothing in the database."
+
+[[promises]]
+id = "P12"
+area = "SQL contracts"
+status = "released"
+promise = "Perennial runs behind a transaction pooler when `pooler_session_url` names a direct or session-mode URL of the same database. A worker whose session URL keeps no session state refuses to start. A restart of the pooler loses no task end."
+
+[[promises]]
+id = "P13"
+area = "SQL contracts"
+status = "released"
+promise = "With synchronous replication, a failover to the synchronous standby loses no commit that Perennial acknowledged. A write that the standby does not confirm ends at its time limit and is not acknowledged. With asynchronous replication, a failover can lose the last commits."
+
+[[promises]]
 id = "R01p"
 area = "The shared run"
 status = "planned"
@@ -2582,6 +2600,12 @@ id = "S22"
 area = "Send and keys"
 status = "released"
 promise = "The insert sends the queue wake and the status event."
+
+[[promises]]
+id = "S23"
+area = "Send and keys"
+status = "released"
+promise = "A send whose reply is lost once is repaired inside the call, up to `give_up_after`. After that it answers `MaybeSent`, and `app.repeat` of this answer gives the run of the first call, never a second run."
 
 [[promises]]
 id = "SC1"

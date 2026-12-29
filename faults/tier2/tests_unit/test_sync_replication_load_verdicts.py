@@ -237,7 +237,7 @@ def test_release_row_manifest_entries_and_markers() -> None:
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded
     expected = {
-        'B1': ('sync-replication-no-loss/under-load', (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)),
+        'B1': ('P13/under-load', (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)),
         'B6': ('H1/days', (Requirement.DOCKER_TIER2,)),
     }
     for row_id, (cell, requires) in expected.items():

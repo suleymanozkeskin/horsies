@@ -816,7 +816,7 @@ def test_l27_manifest_markers_and_fault_plan_contract() -> None:
     by_id = {e.id: e for e in loaded.value.entries if e.id in {'L27-task-end', 'L27-standby-lost'}}
     assert set(by_id.keys()) == {'L27-task-end', 'L27-standby-lost'}
     assert by_id['L27-task-end'].cell == 'L4/standby-lost'
-    assert by_id['L27-standby-lost'].cell == 'sync-replication-no-loss/standby-lost'
+    assert by_id['L27-standby-lost'].cell == 'P13/standby-lost'
     for entry in by_id.values():
         assert entry.runner is RunnerKind.HARNESS_ROW
 

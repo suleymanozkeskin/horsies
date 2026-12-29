@@ -18,19 +18,15 @@ guarantees = [
   "S8", "S1", "S2", "O22p", "O15p", "O18p", "R03p", "RR1", "D03p", "R14p", "D01p", "D60p",
   "R28p", "G4", "G6", "G8", "R38p", "G9", "W5", "G15", "SC2", "SC3", "SC5", "SC9",
   "O20p", "K12", "H2", "H1", "S9", "C4", "R08p", "O13", "O3", "K10", "K11", "K4",
-  "D26p",
+  "D26p", "P11", "P12", "P13", "S23",
   # No promise of spec/model/promises.toml states these. Their entries say what the tests check.
   "async-failover-loss-bounded",
   "fencing-token",
   "cancel",
   "db-clock",
-  "send-resend-same-task",
   "retention-horizons",
-  "sync-replication-no-loss",
   "liveness-after-failover",
-  "pooler-support",
   "connection-bounds",
-  "schema-version-gate",
   "type-contract",
 ]
 
@@ -2221,8 +2217,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "send-resend-same-task/lost-reply"
-guarantee = "send-resend-same-task"
+cell = "S23/lost-reply"
+guarantee = "S23"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run"
@@ -2231,8 +2227,8 @@ kind = "LINK"
 note = "FLT-08: a reply lost once on a send, a keyed send, a batch, a start and a signal is repaired in the call and each call makes one run (the runs that the answers name are exactly the runs that exist)."
 
 [[entry]]
-cell = "send-resend-same-task/lost-reply"
-guarantee = "send-resend-same-task"
+cell = "S23/lost-reply"
+guarantee = "S23"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/e2e/scenarios/test_flt_08_lost_replies.py::test_flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run"
@@ -2241,8 +2237,8 @@ kind = "LINK"
 note = "FLT-08: after the commit the caller sees MaybeSent; app.repeat answers the same run id, also twice; no second run."
 
 [[entry]]
-cell = "send-resend-same-task/clients"
-guarantee = "send-resend-same-task"
+cell = "S23/clients"
+guarantee = "S23"
 client = "rust"
 runner = "cargo"
 id = "perennial-e2e --exact flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_one_run"
@@ -2253,8 +2249,8 @@ cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
 note = "FLT-08, Rust twin."
 
 [[entry]]
-cell = "send-resend-same-task/clients"
-guarantee = "send-resend-same-task"
+cell = "S23/clients"
+guarantee = "S23"
 client = "rust"
 runner = "cargo"
 id = "perennial-e2e --exact flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run"
@@ -2265,8 +2261,8 @@ cargo_manifest = "clients/rust/tests/e2e/Cargo.toml"
 note = "FLT-08 maybe outcome and repair, Rust twin."
 
 [[entry]]
-cell = "send-resend-same-task/clients"
-guarantee = "send-resend-same-task"
+cell = "S23/clients"
+guarantee = "S23"
 client = "typescript"
 runner = "ts-e2e"
 id = "clients/typescript/tests/e2e/scenarios/test_flt_08_lost_replies.test.ts::flt_08_a_lost_reply_after_the_commit_gives_the_maybe_outcome_and_the_repair_keeps_the_run"
@@ -2317,8 +2313,8 @@ kind = "LINK"
 note = "Replaces retired crossclient/parity send_retry (e2e catalog FLT-08; runs on Node and Bun)."
 
 [[entry]]
-cell = "send-resend-same-task/bound-rust-ts"
-guarantee = "send-resend-same-task"
+cell = "S23/bound-rust-ts"
+guarantee = "S23"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact client::give_up::tests::the_pause_doubles_to_the_ceiling"
@@ -2328,8 +2324,8 @@ cargo_target = "lib"
 note = "In 0.9.0 the send retry of the Rust and TypeScript clients is the retry of the shared client core, not a client loop of 4 broker calls: the pause doubles from 25 ms to the 500 ms ceiling, bounded by give_up_after."
 
 [[entry]]
-cell = "send-resend-same-task/bound-rust-ts"
-guarantee = "send-resend-same-task"
+cell = "S23/bound-rust-ts"
+guarantee = "S23"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact client::client_core::tests::a_call_of_the_app_retries_a_transient_fault_inside_give_up_after"
@@ -2339,8 +2335,8 @@ cargo_target = "lib"
 note = "A transient fault is retried inside give_up_after."
 
 [[entry]]
-cell = "send-resend-same-task/bound-rust-ts"
-guarantee = "send-resend-same-task"
+cell = "S23/bound-rust-ts"
+guarantee = "S23"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact client::client_core::tests::a_transient_refusal_of_the_lazy_connect_is_retried_until_give_up_after_and_then_answered"
@@ -2350,8 +2346,8 @@ cargo_target = "lib"
 note = "A refusal that stays is answered when give_up_after passes."
 
 [[entry]]
-cell = "send-resend-same-task/bound-rust-ts"
-guarantee = "send-resend-same-task"
+cell = "S23/bound-rust-ts"
+guarantee = "S23"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact client::client_core::tests::a_call_with_its_own_give_up_after_shorter_than_the_app_bound_gives_up_at_its_own"
@@ -2361,8 +2357,8 @@ cargo_target = "lib"
 note = "The bound of a call is its own give_up_after."
 
 [[entry]]
-cell = "send-resend-same-task/bound-rust-ts"
-guarantee = "send-resend-same-task"
+cell = "S23/bound-rust-ts"
+guarantee = "S23"
 client = "typescript"
 runner = "ts-unit"
 id = "clients/typescript/tests/integration/writes.test.ts::loseReplyUntilGiveUp: the app sees MAYBE_SENT with the run of the lost send"
@@ -3639,8 +3635,8 @@ cargo_target = "lib"
 note = "Multi-tick scheduler catch-up drains >100 missed slots cleanly across bounded ticks without stalling"
 
 [[entry]]
-cell = "sync-replication-no-loss/short-failover"
-guarantee = "sync-replication-no-loss"
+cell = "P13/short-failover"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L24-no-loss"
@@ -3649,8 +3645,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PostgreSQL failover with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill] survive, plus held ends and diamond phase-2 stored once on promoted standby"
 
 [[entry]]
-cell = "sync-replication-no-loss/short-failover"
-guarantee = "sync-replication-no-loss"
+cell = "P13/short-failover"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L24-deadline-below-rtt"
@@ -3659,8 +3655,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PostgreSQL failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves perennial_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
 
 [[entry]]
-cell = "sync-replication-no-loss/long-failover"
-guarantee = "sync-replication-no-loss"
+cell = "P13/long-failover"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L25-no-loss"
@@ -3669,8 +3665,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); sync PostgreSQL failover past exit_upper_bound_s with profile-derived pg-repl latency toxic D = min(2500ms, end_write_deadline - 350ms) (650ms on fast, 2.5s on default-bounds) + paired async control (synchronous_standby_names='' loses 4/4): proves plain send, keyed send, task end, and workflow advance each independently committed inside [t_kill-D, t_kill], plus pre-failover workflow, survive with zero lost commits"
 
 [[entry]]
-cell = "sync-replication-no-loss/frozen-old-primary"
-guarantee = "sync-replication-no-loss"
+cell = "P13/frozen-old-primary"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L26"
@@ -3680,8 +3676,8 @@ fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
 note = "Linux Docker host (Docker socket); docker pause sync PostgreSQL primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
 
 [[entry]]
-cell = "sync-replication-no-loss/standby-lost"
-guarantee = "sync-replication-no-loss"
+cell = "P13/standby-lost"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "L27-standby-lost"
@@ -3691,8 +3687,8 @@ fast_inconclusive_reasons = ["held_ends_not_proven"]
 note = "A producer send that waits for the standby ends at its statement bound of 30 s, which is above the 25 s after which the worker of the fast profile stops itself: so default-bounds. Linux Docker host (Docker socket); stop synchronous PostgreSQL standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
 
 [[entry]]
-cell = "sync-replication-no-loss/under-load"
-guarantee = "sync-replication-no-loss"
+cell = "P13/under-load"
+guarantee = "P13"
 client = "python"
 runner = "harness-row"
 id = "B1"
@@ -3744,8 +3740,8 @@ kind = "ROW"
 note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s; the fast profile cannot reach the pre-regain probe because self_stop_after equals liveness_regain_bound_s (25s) and the 28s outage exits the worker (exit 5) before worker-pg is restored"
 
 [[entry]]
-cell = "pooler-support/smoke"
-guarantee = "pooler-support"
+cell = "P12/smoke"
+guarantee = "P12"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results"
@@ -3753,8 +3749,8 @@ requires = ["postgres-createdb", "pgbouncer"]
 kind = "LINK"
 
 [[entry]]
-cell = "pooler-support/smoke"
-guarantee = "pooler-support"
+cell = "P12/smoke"
+guarantee = "P12"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::pgbouncer_contract_tests::a_transaction_pool_with_a_direct_session_installs_checks_locks_and_sends"
@@ -3777,8 +3773,8 @@ cargo_target = "lib"
 note = "The module is ported. Needs the PgBouncer fixture; not run in this task."
 
 [[entry]]
-cell = "pooler-support/smoke"
-guarantee = "pooler-support"
+cell = "P12/smoke"
+guarantee = "P12"
 client = "typescript"
 runner = "ts-e2e"
 id = "clients/typescript/tests/e2e/pooler_smoke_live.test.ts::a worker behind a transaction pooler with a direct session URL runs a task and a graph to their results"
@@ -3786,8 +3782,8 @@ requires = ["postgres-createdb", "pgbouncer"]
 kind = "LINK"
 
 [[entry]]
-cell = "pooler-support/restart"
-guarantee = "pooler-support"
+cell = "P12/restart"
+guarantee = "P12"
 client = "python"
 runner = "harness-row"
 id = "L41"
@@ -3796,8 +3792,8 @@ kind = "ROW"
 note = "PgBouncer restart under load with a split session URL (test_l41_pgbouncer_restart.py): zero task ends lost below T_self, and the worker reconnects and resumes"
 
 [[entry]]
-cell = "pooler-support/cancel"
-guarantee = "pooler-support"
+cell = "P12/cancel"
+guarantee = "P12"
 client = "python"
 runner = "harness-row"
 id = "L28-peered"
@@ -3806,8 +3802,8 @@ kind = "ROW"
 note = "Linux Docker host (Docker socket); statement cancel through two peered PgBouncer v1.24.1 transaction-mode processes with deterministic wire-level CancelRequest routing to peer 2: proves warm-connection reuse, pg_locks waiter cleared while locked, retryable CoreServerError(sqlstate=57014) within [P - 0.25s, P + CANCEL_GRACE - 1s], 0 rows committed, and connection discard on follow-up (preventing any late cancel from affecting the next statement)"
 
 [[entry]]
-cell = "pooler-support/cancel"
-guarantee = "pooler-support"
+cell = "P12/cancel"
+guarantee = "P12"
 client = "python"
 runner = "harness-row"
 id = "L28-unpeered"
@@ -3906,8 +3902,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::checksum_mismatch_is_refused_without_modifying_database"
@@ -3916,8 +3912,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::other_client_family_is_refused_without_modifying_database"
@@ -3926,8 +3922,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::install_waits_for_held_lock_and_respects_wait_bound"
@@ -3936,8 +3932,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::each_bookkeeping_state_is_classified_by_its_own_cause"
@@ -3946,8 +3942,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::fresh_default_install_creates_baseline_and_bookkeeping"
@@ -3956,8 +3952,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/refusal"
-guarantee = "schema-version-gate"
+cell = "P11/refusal"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::tests::second_install_is_idempotent_and_leaves_bookkeeping_unchanged"
@@ -3966,8 +3962,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact broker::migrations::schema_rule_tests::a_later_migration_that_every_build_serves_applies_beside_a_live_older_worker"
@@ -3976,8 +3972,8 @@ kind = "LINK"
 cargo_target = "lib"
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact web::schema_gate_tests::the_schema_probe_matches_beside_a_later_migration_that_this_build_serves"
@@ -3988,8 +3984,8 @@ cargo_target = "lib"
 note = "The web schema probe admits a database with a later migration row whose min_compatible_version this build meets: meta reports MATCH and ENABLED, a read answers 200. Fails with the admission rule of the chain off."
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact web::schema_gate_tests::a_ledger_above_this_build_answers_409_newer_than_client"
@@ -4000,8 +3996,8 @@ cargo_target = "lib"
 note = "A later migration whose minimum is above this build: every read answers 409 DATABASE_SCHEMA_NEWER_THAN_CLIENT."
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "core"
 runner = "cargo"
 id = "perennial-core --exact web::schema_gate_tests::the_meta_route_reports_each_schema_state_of_the_page_with_200"
@@ -4012,8 +4008,8 @@ cargo_target = "lib"
 note = "The page reports NEWER with actions DISABLED."
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/integration/test_install_and_admission.py::test_a_later_migration_that_stays_compatible_with_this_build_admits_the_database_and_keeps_the_bookkeeping"
@@ -4021,8 +4017,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/integration/test_web_ui_routes.py::test_a_matching_schema_reports_its_version_enables_commands_and_a_read_only_app_disables_them"
@@ -4030,8 +4026,8 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 
 [[entry]]
-cell = "schema-version-gate/same-line-later-migrations"
-guarantee = "schema-version-gate"
+cell = "P11/same-line-later-migrations"
+guarantee = "P11"
 client = "python"
 runner = "pytest"
 id = "clients/python/tests/integration/test_pt_web_shell.py::test_the_meta_route_reports_the_mount_the_switch_the_schema_the_trace_link_and_the_commands"

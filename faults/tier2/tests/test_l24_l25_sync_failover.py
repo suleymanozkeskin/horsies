@@ -1,7 +1,7 @@
 """Tier 2 Fault Rows L24 and L25: synchronous PostgreSQL failover below tolerance and past regain bound.
 
 Per-cell manifest rows produced by this module:
-- ``L24-no-loss`` (``sync-replication-no-loss/short-failover``): pairs an async control
+- ``L24-no-loss`` (``P13/short-failover``): pairs an async control
   (``synchronous_standby_names=''`` with profile-derived latency toxic ``D`` on ``pg-repl``,
   ``D = min(2500 ms, end_write_deadline_ms - 350 ms)`` — ``650 ms`` on ``fast``, ``2500 ms`` on
   ``default-bounds`` — losing all 4 commit kinds) against synchronous failover (same toxic ``D``,
@@ -11,7 +11,7 @@ Per-cell manifest rows produced by this module:
   right before each ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
   The held ends are read during the outage as ``perennial_finalize_held_ends`` summed over the
   ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
-- ``L24-deadline-below-rtt`` (``sync-replication-no-loss/short-failover``): installs latency toxic
+- ``L24-deadline-below-rtt`` (``P13/short-failover``): installs latency toxic
   ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
   ``default-bounds``) strictly above the profile's end-write deadline so ``perennial_complete_tasks_fused``
   cancels ``SyncRepWaitForLSN`` at ``WorkDeadline`` and replays; proves the worker never emits
@@ -27,7 +27,7 @@ Per-cell manifest rows produced by this module:
   on ``default-bounds``), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
   standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
   zero ``OWNER_GONE`` recovery and worker liveness regain with a newer generation.
-- ``L25-no-loss`` (``sync-replication-no-loss/long-failover``): paired async control + profile-derived
+- ``L25-no-loss`` (``P13/long-failover``): paired async control + profile-derived
   latency-``D`` sync commit probes (plain send, keyed send, task end, workflow advance) across a
   long failover past ``exit_upper_bound_s``.
 - ``L25-past-bound`` (``L5/past-bound``): proves worker holding only ended

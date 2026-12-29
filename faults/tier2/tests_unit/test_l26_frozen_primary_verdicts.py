@@ -562,7 +562,7 @@ def test_l26_manifest_markers_and_fault_plan_contract() -> None:
     entries = [e for e in loaded.value.entries if e.id == 'L26']
     assert len(entries) == 1
     entry = entries[0]
-    assert entry.cell == 'sync-replication-no-loss/frozen-old-primary'
+    assert entry.cell == 'P13/frozen-old-primary'
     assert entry.runner is RunnerKind.HARNESS_ROW
     assert entry.requires == (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)
 

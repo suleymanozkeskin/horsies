@@ -95,11 +95,7 @@ WITHOUT_A_PROMISE = frozenset(
         'db-clock',
         'fencing-token',
         'liveness-after-failover',
-        'pooler-support',
         'retention-horizons',
-        'schema-version-gate',
-        'send-resend-same-task',
-        'sync-replication-no-loss',
         'type-contract',
     },
 )
@@ -131,7 +127,7 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert isinstance(res, Ok), res
     manifest = res.value
 
-    # 73 promises of spec/model/promises.toml and the 12 names of WITHOUT_A_PROMISE
+    # 77 promises of spec/model/promises.toml and the 8 names of WITHOUT_A_PROMISE
     assert len(manifest.guarantees) == 85
 
     # Every cell in the matrix (195 distinct cells after retiring the 17
@@ -154,7 +150,7 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert cell_kind_by_cell['L5/sql-faults'] is CellKind.LINK
     assert cell_kind_by_cell['L1/logic'] is CellKind.LINK
     assert cell_kind_by_cell['H2/detach'] is CellKind.LINK
-    assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
+    assert cell_kind_by_cell['P11/refusal'] is CellKind.LINK
     assert cell_kind_by_cell['X1/isolated'] is CellKind.LINK
     assert cell_kind_by_cell['R14/solo-probation-and-fresh-confirm'] is CellKind.LINK
     assert cell_kind_by_cell['R15/in-worker'] is CellKind.LINK
@@ -444,8 +440,8 @@ def test_manifest_schema_accepts_a_judge_policy(tmp_path: Path, body: str) -> No
 def test_safety_requires_explicit_opt_in_and_strict_db_variables() -> None:
     db_entry = _sample_entry(requires=(Requirement.POSTGRES_CREATEDB,))
     pgb_entry = _sample_entry(
-        cell='pooler-support/smoke',
-        guarantee='pooler-support',
+        cell='P12/smoke',
+        guarantee='P12',
         requires=(Requirement.POSTGRES_CREATEDB, Requirement.PGBOUNCER),
     )
 
@@ -673,8 +669,8 @@ def test_missing_requirements_names_all_unmet_capabilities() -> None:
     assert missing_requirements_for(missing_entry, caps) == ('unbuilt',)
 
     tier2_entry = _sample_entry(
-        cell='sync-replication-no-loss/short-failover',
-        guarantee='sync-replication-no-loss',
+        cell='P13/short-failover',
+        guarantee='P13',
         runner=RunnerKind.HARNESS_ROW,
         entry_id='L24',
         requires=(Requirement.DOCKER_TIER2,),

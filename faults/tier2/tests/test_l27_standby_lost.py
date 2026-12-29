@@ -10,7 +10,7 @@ Proves both matrix cells independently with zero shared verdict coloring:
   replay sends for every task (``>= 2 * expected_tasks``), keeps ``perennial_finalize_held_ends >= 2``
   through the end of the observe window, and completes each task once with exact result once
   ``pg-standby`` returns inside the derived held span.
-- ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``): with ``pg-standby`` stopped,
+- ``L27-standby-lost`` (``P13/standby-lost``): with ``pg-standby`` stopped,
   3/3 delayed short-deadline producer ``send_async`` calls and 1 ``ISOLATED`` worker end write
   commit locally on ``pg-primary`` and cancel in ``SyncRepWaitForLSN`` within
   ``[deadline - tolerance, deadline + E]`` on the server clock, yet return retryable
@@ -1023,7 +1023,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
 
 
 # --------------------------------------------------------------------------- #
-# L27-standby-lost (sync-replication-no-loss/standby-lost)
+# L27-standby-lost (P13/standby-lost)
 # --------------------------------------------------------------------------- #
 
 

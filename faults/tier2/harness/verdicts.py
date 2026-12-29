@@ -728,7 +728,7 @@ def _l24_shared_failover_gate(obs: L24Observation) -> Tier2VerdictDecision | Non
 
 
 def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
-    """Decide ``L24-no-loss`` (``sync-replication-no-loss/short-failover``). Pure."""
+    """Decide ``L24-no-loss`` (``P13/short-failover``). Pure."""
     gate = _l24_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -1098,7 +1098,7 @@ def _l25_shared_failover_gate(obs: L25Observation) -> Tier2VerdictDecision | Non
 
 
 def decide_l25_no_loss_verdict(obs: L25Observation) -> Tier2VerdictDecision:
-    """Decide ``L25-no-loss`` (``sync-replication-no-loss/long-failover``). Pure."""
+    """Decide ``L25-no-loss`` (``P13/long-failover``). Pure."""
     gate = _l25_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -1720,7 +1720,7 @@ def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecis
 
 @dataclass(frozen=True, slots=True)
 class L27StandbyLostObservation:
-    """Observed public state of ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``)."""
+    """Observed public state of ``L27-standby-lost`` (``P13/standby-lost``)."""
 
     setup_failed: bool
     post_fault_error: str | None
@@ -2172,7 +2172,7 @@ def derive_l28_cancel_bounds() -> L28CancelBounds:
 
 @dataclass(frozen=True, slots=True)
 class L28PeeredObservation:
-    """Observed public state for ``L28-peered`` (``pooler-support/cancel`` with PgBouncer peering)."""
+    """Observed public state for ``L28-peered`` (``P12/cancel`` with PgBouncer peering)."""
 
     bounds: L28CancelBounds
     setup_failed: bool
@@ -2200,7 +2200,7 @@ class L28PeeredObservation:
 
 @dataclass(frozen=True, slots=True)
 class L28UnpeeredObservation:
-    """Observed public state for ``L28-unpeered`` (``pooler-support/cancel`` without PgBouncer peering)."""
+    """Observed public state for ``L28-unpeered`` (``P12/cancel`` without PgBouncer peering)."""
 
     bounds: L28CancelBounds
     setup_failed: bool
@@ -3834,7 +3834,7 @@ def _l26_held_ends_proven(evidence: L26HeldEndsDuringPause) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class L26FrozenPrimaryObservation:
-    """Observed public state of ``L26`` (``sync-replication-no-loss/frozen-old-primary``)."""
+    """Observed public state of ``L26`` (``P13/frozen-old-primary``)."""
 
     setup_failed: bool
     post_fault_error: str | None
