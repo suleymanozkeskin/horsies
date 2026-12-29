@@ -54,7 +54,7 @@ const REPEAT_MODE: CallMode = CallMode {
 };
 
 async fn connected(fixture: &TaskSendFixture) -> Connected {
-    Connected::for_test_url(fixture.pool.url(), 4).await
+    Connected::for_test_url(fixture.pool.url()).await
 }
 
 fn config() -> PrepareSendConfig<'static> {
@@ -292,7 +292,6 @@ async fn a_send_on_an_unreachable_database_is_refused_transient() {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     );
     let op = SendTask::prepare(
         &TaskSendItem::new("plain_task", 1, b"{}".to_vec()),

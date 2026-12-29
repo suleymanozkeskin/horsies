@@ -70,7 +70,6 @@ fn scripted_connection() -> Connected {
             log: StatementLog::Off,
         },
         Arc::new(NoValueCodec),
-        4,
     )
 }
 
@@ -897,7 +896,7 @@ impl TestFaultHooks for FaultScript {
 
 async fn sent_under(steps: Vec<Step>) -> (TaskSendFixture, Uuid, Arc<FaultScript>, RepairCounts) {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let mut item = TaskSendItem::new(
         "plain_task",
         fixture.period_14d_class,
@@ -990,7 +989,7 @@ async fn repaired_under<O: CoreOperation>(
 async fn a_keyed_send_whose_reply_is_lost_after_the_commit_is_called_again_and_answers_its_own_run()
 {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let mut item = TaskSendItem::new(
         "plain_task",
         fixture.period_14d_class,
@@ -1070,7 +1069,7 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
             .observing_all_definitions(),
     )
     .await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let run = h.start_graph("dur.repair", 1, b"{}").await;
     let request = SignalSendRequest {
         target: WorkflowRunLocation {
@@ -1179,7 +1178,7 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
         .with_workflow(durable)
         .observing_all_definitions();
     let h = GraphTestHarness::new(cfg).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
     let run = first.new_run_id();
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
@@ -1284,7 +1283,7 @@ async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_i
         .with_workflow(durable)
         .observing_all_definitions();
     let h = GraphTestHarness::new(cfg).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
     let run = first.new_run_id();
     let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
@@ -1341,7 +1340,7 @@ async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_
         ..WorkflowSpecConfig::graph("dur.repair")
     };
     let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let mut item =
         WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
     item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
