@@ -29,6 +29,8 @@ pub use runs::ListRunsRequest;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use self::ops::mint_command_id;
 use crate::client::ConnectWait;
 use crate::operations::feed::{
