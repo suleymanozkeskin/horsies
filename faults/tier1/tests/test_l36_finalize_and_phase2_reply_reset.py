@@ -72,7 +72,7 @@ async def test_l36_finalize_and_phase2_reply_reset(fault_env: FaultEnv) -> None:
         f'and multi-mode workflow phase-2 burst (toxicity={WORKFLOW_RESET_TOXICITY:g})'
     )
     invariant_label = (
-        'Each result stored once with zero WORKER_CRASHED or lost payloads; '
+        'Each result stored once with zero lost attempts or payloads; '
         'Wave 1 dependents advance once under reset, Wave 2 ISOLATED workflow '
         'nodes finish phase 1/2 under reset (fan-in held until clear), and worker stays up'
     )

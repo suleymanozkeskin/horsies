@@ -12,12 +12,10 @@ Covers four independent sub-case rows under ``task-end-survives-outage/failover-
    RSS when it builds the frame of an end, while that result is alive.
 2. ``L49-count-fill`` (variant b): 64 KiB results; the count fills first (16 held ends per
    worker); the same parent memory, batch cap, queue_full, span-end and durability claims.
-3. ``L49-above-budget`` (variant c): 40 MiB (fast) / 300 MiB (default) results (> M) with all 64
-   seats busy (1 oversized + 15 small per worker). Each oversized end's single send is proven
-   to end inside the outage (its span-ended event, or its ``unheld_ends`` count seen at least
-   ``min(I, F) + E`` before the repoint); else INCONCLUSIVE. Claims: ``unheld_ends`` equals the
-   oversized count, each oversized end is sent at most once on the wire, emits
-   ``AttemptRecordEndWriteSpanEnded``, and is recovered ``WORKER_CRASHED`` by recovery.
+3. ``L49-above-budget``: one worker of ``ISOLATED`` seats returns results near the largest stored
+   value, one more than ``HELD_ENDS_BYTE_BOUND`` has room for. Claims: an end past the bound is
+   refused (not held, not sent); the worker stops with exit code 5; no end is acknowledged in the
+   outage; ``dead_at`` is set; recovery ends each attempt once with ``ATTEMPT_LOST_WITH_WORKER``.
 4. ``L49-past-span``: an outage longer than ``self_stop_after`` under load. All 64 seats are busy;
    seats 9-16 of each worker finish before the cut, and the bodies of the other 32 end in the
    outage, so the workers hold their ends. The reaper and the producer move to the promoted

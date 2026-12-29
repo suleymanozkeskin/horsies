@@ -12,9 +12,9 @@ Proof comes strictly from external observables (zero log inspection):
   table lock is still held,
 - Last attempt-1 tick bounded within ``[0, fail_closed_window + margin]`` from
   lock acquisition,
-- Worker exit code in ``{1, 77}``, and
+- Worker exit code from 1 to 5, and
 - Recovery to ``COMPLETED`` with attempts ``[1, 2]`` and attempt 1 recorded as
-  ``WORKER_FAILURE`` / ``WORKER_CRASHED`` via public APIs.
+  a worker failure via public APIs.
 """
 
 from __future__ import annotations
@@ -121,7 +121,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
             lock_conn.close()
     t_unlock = time.monotonic()
 
-    # After unlock, worker commits failed attempt and finishes fail-closed stop (exit 1 or 77).
+    # After unlock, worker commits failed attempt and finishes fail-closed stop (exit 1 to 5).
     exit_after_unlock = (
         exit_during_lock
         if exit_during_lock is not None
@@ -204,7 +204,7 @@ async def test_l17_lock_table_fail_closed(fault_env: FaultEnv) -> None:
         fault='LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE held past fail-closed window',
         invariant=(
             'Runner beats block on perennial_tasks lock; watchdog kills held children at '
-            'fail_closed_window and worker stops (exit 1 within 120s grace or 77 after grace); '
+            'fail_closed_window and worker stops (exit 1 to 5); '
             'task recovers cleanly'
         ),
         clients='Python',

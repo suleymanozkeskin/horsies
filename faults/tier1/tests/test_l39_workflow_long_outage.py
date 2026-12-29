@@ -21,7 +21,7 @@
      failure counter.
   4. Re-enables ``worker-session-pg`` and ``worker-pg``. A supervisor monitors
      ``worker`` only to finish waiting on workflows and record any spontaneous
-     exit; ``L39`` requires zero fail-closed restarts (any exit ``79`` makes
+     exit; ``L39`` requires zero fail-closed restarts (any exit ``5`` makes
      ``L39`` ``RED`` with proof naming ``L39B``, and reaching the supervisor
      restart cap also yields ``RED`` rather than an uncaught timeout). Verifies
      zero ``RUN_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows

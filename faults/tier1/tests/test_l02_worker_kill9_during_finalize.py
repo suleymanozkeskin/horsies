@@ -7,8 +7,8 @@ sends ``SIGKILL`` to the ``worker`` container (asserting exit code 137) and
 drops buffered proxy traffic before clearing the toxic. Exercises both:
 
 - Non-retryable task (``max_retries=0``): verifies ``reaper`` transitions the
-  orphaned task to ``FAILED`` (``WORKER_CRASHED``) and records recovery latency.
-- Retryable task (``retry_for=[OperationalCode.WORKER_CRASHED]``): verifies
+  orphaned task to ``FAILED`` (``ATTEMPT_LOST_WITH_WORKER``) and records recovery latency.
+- Retryable task (it retries a lost attempt): verifies
   ``reaper`` reruns attempt 2 to ``COMPLETED`` while the fenced external table
   accepts only one commit across attempts.
 """
