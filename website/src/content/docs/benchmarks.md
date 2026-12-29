@@ -67,6 +67,22 @@ A crash leaves a record of the step that was running.
 ./bench run durable perennial_inline perennial_queued temporal temporal_raised_limits hatchet
 ```
 
+### The Three Clients Side by Side
+
+The Python, TypeScript and Rust clients ran the same workload: a function with 10 steps that do no work. The same PostgreSQL database is under all three, and each client writes the same records. The numbers are from the two tables above.
+
+| Open runs | A step runs | Python, runs per second | TypeScript (Bun), runs per second | Rust, runs per second | Python, step median, ms | TypeScript (Bun), step median, ms | Rust, step median, ms |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 8 | in the process of the function | 238 | 244 | 257 | 2.32 | 2.24 | 2.04 |
+| 8 | dispatched to a worker | 64.1 | 64.2 | 68.1 | 11.3 | 11.2 | 10.6 |
+| 96 | in the process of the function | 272 | 267 | 266 | 12.1 | 12.4 | 12.3 |
+| 96 | dispatched to a worker | 115 | 115 | 115 | 83.4 | 82.5 | 85.0 |
+
+- With 96 open runs, the clients are within 2 % of each other for inline steps, and equal for dispatched steps.
+- With 8 open runs, the Rust client ends 8 % more inline runs and 6 % more dispatched runs than the Python client.
+- The speed of the server changes by up to 15 % between rounds, so these differences do not rank the clients. All rows are from the sessions of 29 December at 01:15 and 01:53. See [Conditions](#conditions).
+- The clients differ more in the [queue with 1 job in each process](#no-work-8-processes--1-job-each): 8,155 jobs per second with Rust, 6,384 with Python and 5,325 with TypeScript. With [100 jobs in each process](#no-work-8-processes--100-jobs-each) they are within 4 %.
+
 ### A Step on Record Only After It Ends
 
 A crash leaves no record of the step that was running, and the step runs again.
@@ -140,13 +156,15 @@ What is on record for one step, and what a crash does to it:
 |---|---|---|
 | **Before the step runs** | The step, its input, its first attempt and a started event | The [scheduled activity](https://docs.temporal.io/references/events#activitytaskscheduled), with its input, timeouts and retry policy |
 | **While it runs** | Which attempt runs, and since when | No start in its history: it is written [only when the activity closes](https://docs.temporal.io/references/events#activitytaskstarted). The current attempt is in its workflow state |
-| **A committed step survives a crash** | Yes | Yes |
-| **Attempt history** | Every attempt, with its start, end and cause (immutable) | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) (mutable) |
-| **Crash semantics** | A recorded loss, retried only if your retry policy lists its code. A worker that loses its beat stops itself before its work goes to another worker. Each attempt has a fencing token | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout). The default retry policy has [no attempt limit](https://docs.temporal.io/encyclopedia/retry-policies#maximum-attempts) |
-| **Durability with your data** | One commit in your own PostgreSQL database: a workflow start in your transaction, and a database step with your rows | A [separate service](https://docs.temporal.io/temporal-service): your commit and the workflow start are two writes |
+| **A committed step survives a crash** | [Yes](/perennial/concepts/guarantees/#guarantee-replay-sends-no-step-again) | Yes |
+| **Attempt history** | [Every attempt](/perennial/concepts/guarantees/#guarantee-attempt-lost-with-worker), with its start, end and cause (immutable) | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) (mutable) |
+| **Crash semantics** | [A recorded loss](/perennial/concepts/guarantees/#guarantee-attempt-lost-with-worker), retried only if your retry policy lists its code. A worker that loses its beat stops itself before its work goes to another worker. Each attempt has a [fencing token](/perennial/concepts/guarantees/#guarantee-fencing-token) | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout). The default retry policy has [no attempt limit](https://docs.temporal.io/encyclopedia/retry-policies#maximum-attempts) |
+| **Durability with your data** | One commit in your own PostgreSQL database: [a workflow start in your transaction](/perennial/concepts/guarantees/#guarantee-unkeyed-send-in-transaction), and [a database step with your rows](/perennial/concepts/guarantees/#guarantee-database-step-atomic) | A [separate service](https://docs.temporal.io/temporal-service): your commit and the workflow start are two writes |
 | **Speed** (runs/s, 10 steps each) | **238 runs/s** at 8 runs open, **272** at 96 (**4.60×** and **4.45×**) | 51.9 runs/s at 8 runs open, 61.2 at 96 (with raised request limits) |
 
 An inline step runs in the process of the function, and an activity goes to a worker. When Perennial also sends each step to a worker, it has 1.24× the speed of Temporal's activities at 8 open runs and 1.88× at 96, with the same record of every attempt. While an activity runs, Temporal's Describe API shows it with its [attempt count](https://docs.temporal.io/encyclopedia/retry-policies#event-history). The speed is through the Python clients; at 96 open runs Temporal has raised request limits.
+
+The links in the Perennial column go to the rows of the [Guarantees](/perennial/concepts/guarantees/) page. Each row states the claim, its precondition, its tests and what they do not cover. The row on a lost attempt is about a task whose worker is killed; the page has no row yet for an inline step that a crash stops.
 
 ### What Each Engine Promises
 
@@ -183,6 +201,12 @@ Perennial is the only library here with "yes" in every yes-or-no column. This is
 | Taskiq 0.13.0 | [**yes**](https://github.com/taskiq-python/taskiq-redis/blob/1.2.4/README.md#redisasyncresultbackend-configuration), in Redis, with no end by default | [partly](https://github.com/taskiq-python/taskiq/blob/0.13.0/docs/guide/cli.md#type-casts), the input, by the type checker; a wrong value still runs | [no](https://github.com/taskiq-python/taskiq/blob/0.13.0/taskiq/kicker.py#L68), a repeated id is not checked | [no](https://github.com/taskiq-python/taskiq/blob/0.13.0/taskiq/result/result.py#L19), the last result | [Runs again](https://github.com/taskiq-python/taskiq-redis/blob/1.2.4/taskiq_redis/redis_broker.py#L304), after 10 minutes by default, with Redis streams | [no](https://github.com/taskiq-python/taskiq-redis/blob/1.2.4/taskiq_redis/redis_backend.py#L94), it writes its result | [partly](https://github.com/taskiq-python/taskiq/blob/0.13.0/docs/extending-taskiq/middleware.md?plain=1#L31), pipelines, a separate package | [no](https://github.com/taskiq-python/taskiq/blob/0.13.0/docs/available-components/brokers.md) | [no](https://github.com/taskiq-python/taskiq/blob/0.13.0/docs/available-components/middlewares.md#prometheus-middleware), metrics for Prometheus |
 
 "Runs again" means that the side effects of the job can happen twice.
+
+The [Guarantees](/perennial/concepts/guarantees/) page has the preconditions and the tests behind these answers of Perennial:
+
+- idempotency key on send: [a key conflict writes nothing](/perennial/concepts/guarantees/#guarantee-key-conflict-writes-nothing), and [a key replays inside its keep window](/perennial/concepts/guarantees/#guarantee-key-replay-window)
+- every attempt on record, and a worker that dies during a job: [an attempt that is lost with its worker](/perennial/concepts/guarantees/#guarantee-attempt-lost-with-worker)
+- send in your own transaction: [without a key](/perennial/concepts/guarantees/#guarantee-unkeyed-send-in-transaction), and [with a key](/perennial/concepts/guarantees/#guarantee-keyed-send-start-signal-in-transaction), which a relay applies after your commit
 
 Each cell links to its source: the docs or the code of that version. "Partly" says what is missing or what you must add. "No" means that the docs and the code of that version have no such part. A separate package counts only when the docs of the library name it.
 
