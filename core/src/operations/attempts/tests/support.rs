@@ -130,7 +130,6 @@ pub(super) fn connected_with(url: &str, codec: Arc<dyn ValueCodec>) -> Arc<Conne
             log: StatementLog::Off,
         },
         codec,
-        4,
     ))
 }
 

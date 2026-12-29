@@ -195,7 +195,7 @@ async fn the_repeat_of_a_lost_send_finds_its_first_copy_before_it_reads_the_regi
     .await
     .expect("the stored options of the task are changed");
     assert_eq!(unreadable.rows_affected(), 1, "the options of the task");
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let read = task_send_defaults(&on, SendTask::CALL, PLAIN_TASK, &[]).await;
     assert!(
         read.is_err(),
@@ -396,7 +396,7 @@ pub(super) fn causes_of_no_write(capture: &LogCapture, wrote_nothing: &str) -> V
 #[tokio::test]
 async fn a_send_with_remembered_options_whose_key_exists_is_answered_by_its_transaction() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let now = fixture.db_now().await;
     let no_faults = FaultSeam::Production;
     let warm = send_made_with_the_defaults_of_now(&on, now, None).await;
@@ -440,7 +440,7 @@ async fn a_send_with_remembered_options_whose_key_exists_is_answered_by_its_tran
 #[tokio::test]
 async fn a_batch_with_remembered_options_that_the_statement_does_not_serve_takes_its_transaction() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let now = fixture.db_now().await;
     let defaults = task_send_defaults(&on, SendTaskBatch::CALL, PLAIN_TASK, &[])
         .await
@@ -519,7 +519,7 @@ pub(super) async fn refusal_of_the_repeat(on: &Connected, text: &str) -> Refusal
 #[tokio::test]
 async fn the_repeat_of_a_lost_send_writes_no_option_that_the_registry_has_no_more() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
     let run = send.task_run_id().uuid();
     deploy_another_priority(&fixture).await;
@@ -575,7 +575,7 @@ async fn deploy_another_priority(fixture: &TaskSendFixture) {
 #[tokio::test]
 async fn a_repeat_inside_its_call_that_finds_no_run_and_other_options_asks_for_a_new_build() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
     let run = send.task_run_id().uuid();
     deploy_another_priority(&fixture).await;
@@ -615,7 +615,7 @@ async fn a_repeat_inside_its_call_that_finds_no_run_and_other_options_asks_for_a
 #[tokio::test]
 async fn a_send_made_with_remembered_options_writes_nothing_where_no_call_builds_it_again() {
     let fixture = TaskSendFixture::new().await;
-    let on = Connected::for_test_url(fixture.pool.url(), 4).await;
+    let on = Connected::for_test_url(fixture.pool.url()).await;
     let send = send_made_with_the_defaults_of_now(&on, fixture.db_now().await, None).await;
     let run = send.task_run_id().uuid();
     deploy_another_priority(&fixture).await;

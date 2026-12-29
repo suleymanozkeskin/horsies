@@ -140,7 +140,7 @@ fn a_name_or_key_that_the_read_refused_is_an_invalid_call_of_its_argument() {
 #[tokio::test]
 async fn a_task_key_with_no_row_answers_no_key_row() {
     let fx = TaskSendFixture::new().await;
-    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let connected = Connected::for_test_url(fx.pool.url()).await;
     let answer = dispatch(
         &connected,
         TaskRunForKey {
@@ -158,7 +158,7 @@ async fn a_task_key_with_no_row_answers_no_key_row() {
 #[tokio::test]
 async fn a_task_key_with_an_open_run_answers_that_run() {
     let fx = TaskSendFixture::new().await;
-    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let connected = Connected::for_test_url(fx.pool.url()).await;
     let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"k\":1}".to_vec());
     item.once = Some(SendOnce::new("open-key", 3_600).expect("a key"));
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
@@ -199,7 +199,7 @@ async fn a_task_key_with_an_open_run_answers_that_run() {
 #[tokio::test]
 async fn a_workflow_key_with_no_row_answers_no_key_row() {
     let fx = TaskSendFixture::new().await;
-    let connected = Connected::for_test_url(fx.pool.url(), 4).await;
+    let connected = Connected::for_test_url(fx.pool.url()).await;
     let answer = dispatch(
         &connected,
         WorkflowRunForKey {

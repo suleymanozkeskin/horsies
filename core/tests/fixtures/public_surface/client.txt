@@ -87,15 +87,12 @@ use RecoveryFuture
 use RecycleAboveMemory
 use RecycleAfterCount
 use RecycleSettings
-use RegisteredNameCache
-use RegistryId
 use RelayCalls
 use RelayFuture
 use RelayLink
 use RelayOutcome
 use RelayPollEveryMicros
 use RelayWakeManifest
-use Remembered
 use RepairCounts
 use RepairCountsSnapshot
 use RepairEvent

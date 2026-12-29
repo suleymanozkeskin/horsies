@@ -234,7 +234,7 @@ async fn replay(
     code: Arc<AppCode>,
     max_runs: u32,
 ) -> Result<ReplayReport, crate::refusal::Refusal> {
-    let connected = Connected::for_test_url(fx.db.url(), 8).await;
+    let connected = Connected::for_test_url(fx.db.url()).await;
     dispatch(
         &connected,
         ReplayTest::new(code, definitions(), max_runs),
