@@ -201,8 +201,6 @@ impl ClientCore {
             self_stop: Arc::new(ProcessExitSelfStopHook(config.process_exit.clone())),
             app: self.attempt_app(),
             served_app: self.served_app(),
-            #[cfg(test)]
-            loop_fault: Default::default(),
         };
         match run_worker(start, stop.clone()).await {
             Ok(end) => stopped_answer(end, &stop),
