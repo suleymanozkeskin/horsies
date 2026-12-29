@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::kept_front::KeptFront;
@@ -51,6 +51,49 @@ async fn turn(fx: &DurableFixture, begun: &BegunWakeUp, kept: &KeptFront) -> Dur
     .await
     .expect("the turn runs")
     .outcome
+}
+
+/// A later turn of a wake-up gives its body the input bytes that the first turn
+/// decoded: no second read, decode or copy of them.
+#[tokio::test]
+async fn a_later_turn_gives_the_body_the_kept_input() {
+    let fx = DurableFixture::new().await;
+    let input = [b"\"", vec![b'a'; 64 * 1024].as_slice(), b"\""].concat();
+    let _run = fx.start_parent(&input).await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let kept = KeptFront::default();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    for _turn in 0..3 {
+        let options = DurableRunOptions {
+            linger: LingerWindow::open_for(Duration::from_secs(60)),
+            kept_front: kept.clone(),
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        };
+        let (seen, expected) = (Arc::clone(&seen), input.clone());
+        let report = run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &options,
+            move |ctx| {
+                assert_eq!(ctx.input(), expected);
+                seen.lock()
+                    .expect("the seen inputs")
+                    .push(ctx.input().as_ptr() as usize);
+                Box::pin(steps_in_a_row(ctx))
+            },
+        )
+        .await
+        .expect("the turn runs");
+        assert!(
+            matches!(report.outcome, DurableTurnOutcome::Lingering { .. }),
+            "{:?}",
+            report.outcome
+        );
+    }
+    // `kept` holds the bytes for the whole test, so no other buffer can have their address.
+    let held = kept.input().expect("a turn kept the input").plain.as_ptr() as usize;
+    assert_eq!(*seen.lock().expect("the seen inputs"), vec![held; 3]);
 }
 
 /// After each end of a step, the turn that reads only the later steps knows what a
