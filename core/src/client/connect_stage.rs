@@ -34,7 +34,7 @@ use crate::broker::connect::{
     connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError,
 };
 use crate::broker::pools::CloseOutcome as PoolsCloseOutcome;
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::connected::SchemaCheckRefused;
 use crate::client::{Connected, ConnectedScope};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
@@ -217,7 +217,7 @@ fn connect_site(call: CallName) -> CallSite {
 
 /// The shared parts of a client that a connect attempt and a close both read.
 pub(crate) struct ClientShared {
-    pub(crate) checked: CheckedClient,
+    pub(crate) settings: CheckedSettings,
     /// Shared with the attempts of the worker of the client: their
     /// `attempt.app` calls need the client open.
     pub(crate) stage: Arc<StageCell>,
@@ -298,8 +298,8 @@ async fn run_attempt(
         result: sender.subscribe(),
     };
     let connect = connect_until_stopped(
-        shared.checked.config().connect(),
-        shared.checked.family(),
+        shared.settings.config().connect(),
+        shared.settings.family(),
         ConnectingProcess::App,
         &stop,
     );
@@ -318,8 +318,8 @@ async fn run_attempt(
         Ok(ConnectEnd::Connected(connection)) => {
             let connected = Arc::new(Connected::new(
                 ConnectedScope::Client(connection),
-                value_codec_of(&shared.checked.config().codec),
-                name_capacity_of(shared.checked.definitions()),
+                value_codec_of(&shared.settings.config().codec),
+                name_capacity_of(shared.settings.definitions()),
             ));
             settle_connected(&shared, connected).await
         }

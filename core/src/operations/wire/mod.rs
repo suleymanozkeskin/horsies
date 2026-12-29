@@ -37,8 +37,9 @@ pub mod write;
 
 pub mod context;
 pub mod families;
+pub(crate) mod frame_bounds;
 
-use crate::operations::list::OPERATION_SCHEMAS;
+use crate::operations::call_list::CALL_SCHEMAS;
 pub use families::attempts::relayed::read_reply;
 pub use operation::{
     BuildContext, ReachedFrom, WireAnswer, WireCallKind, WireCallerOperation, WireOperation,
@@ -58,18 +59,22 @@ pub use write::{WireOut, WriteWire};
 /// its worst (6 bytes for each text byte) and every list at its count bound.
 /// The test `wire_meta_maximum_is_the_widest_legal_call_of_the_operation_list`
 /// states the operation and the sum of the current widest call.
-pub const WIRE_META_MAXIMUM: usize = widest_meta_bytes(OPERATION_SCHEMAS);
+pub const WIRE_META_MAXIMUM: usize = widest_meta_bytes(&CALL_SCHEMAS);
 
-/// The most bytes of the metadata of one call of `schemas`. Pure.
-const fn widest_meta_bytes(schemas: &[OperationSchema]) -> usize {
+/// The most bytes of the metadata of one call of the families `families`. Pure.
+pub(crate) const fn widest_meta_bytes(families: &[&[OperationSchema]]) -> usize {
     let mut widest = 0;
-    let mut index = 0;
-    while index < schemas.len() {
-        let bytes = schemas[index].max_meta_bytes();
-        if bytes > widest {
-            widest = bytes;
+    let mut family = 0;
+    while family < families.len() {
+        let mut index = 0;
+        while index < families[family].len() {
+            let bytes = families[family][index].max_meta_bytes();
+            if bytes > widest {
+                widest = bytes;
+            }
+            index += 1;
         }
-        index += 1;
+        family += 1;
     }
     widest
 }

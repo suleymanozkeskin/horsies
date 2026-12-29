@@ -1238,7 +1238,7 @@ pub(crate) async fn health(shared: &ClientShared) -> Result<HealthReport, OpsRea
 pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer, OpsReadReason> {
     use perennial_core::operations::ops::check_live::{CheckLive, LiveCheck as Core};
     use perennial_core::operations::wire::families::feed_ops::NoArguments;
-    match shared.link.run::<CheckLive>(NoArguments {}).await {
+    match shared.link.run_app_code::<CheckLive>(NoArguments {}).await {
         Ok(Core::Passed(_, reach)) => Ok(LiveCheckAnswer::LiveCheckPassed {
             installation: reach.installation.to_string(),
             short_samples: short_samples_of(reach.short_samples),
@@ -1342,7 +1342,7 @@ pub(crate) async fn replay_test(
         .map_err(reason_of_invalid::<ReplayTestReason>)?;
     match shared
         .link
-        .run::<ReplayTest>(ReplayTestRequest {
+        .run_app_code::<ReplayTest>(ReplayTestRequest {
             max_runs: max_runs_wire,
         })
         .await

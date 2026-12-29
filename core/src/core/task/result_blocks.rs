@@ -16,7 +16,7 @@ use crate::core::codec::{
 };
 use crate::core::task::error::TaskError;
 use crate::core::task::result::TaskResult;
-use crate::worker::executor::protocol::MAX_BODY_BYTES;
+use crate::host::running_body::bounded_values::MAX_BODY_BYTES;
 
 /// The size of a block: a block is full at this many bytes, and the next
 /// append starts a new block. A full block is never written again.

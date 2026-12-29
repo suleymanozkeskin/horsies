@@ -31,7 +31,7 @@
 use crate::broker::outbox::{install_app_outbox, AppOutbox, OutboxError, OutboxInstallState};
 use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
 use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::check::CheckedClient;
+use crate::client::checked_settings::CheckedSettings;
 use crate::client::Connected;
 use crate::core::config::app_databases::{
     AppDatabaseLocation, AppDatabaseName, SeparateAppDatabase,
@@ -65,13 +65,13 @@ impl sealed::Sealed for InstallOutbox {}
 
 impl InstallOutbox {
     /// The install of the declared app database `name` of the client of
-    /// `checked`. Pure: reads no file and opens no connection.
+    /// `settings`. Pure: reads no file and opens no connection.
     ///
     /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)` for a name that the
     /// app does not declare, and `DeployError(APP_DATABASE_IS_ENGINE_DATABASE)`
     /// for an entry that is the Perennial database itself.
-    pub fn of_client(checked: &CheckedClient, name: &str) -> Result<Self, Failure> {
-        let databases = checked.config().app_databases.app_databases();
+    pub fn of_client(settings: &CheckedSettings, name: &str) -> Result<Self, Failure> {
+        let databases = settings.config().app_databases.app_databases();
         let declared = databases.declared(name).map_err(|error| {
             Failure::refused(
                 RefusalKind::InvalidCall {
@@ -92,7 +92,7 @@ impl InstallOutbox {
             AppDatabaseLocation::Separate(separate) => Ok(Self {
                 database: declared.name().clone(),
                 declared: separate.clone(),
-                database_config: checked.config().connect().config().clone(),
+                database_config: settings.config().connect().config().clone(),
             }),
         }
     }
