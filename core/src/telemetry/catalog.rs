@@ -12,10 +12,9 @@
 
 use std::time::Duration;
 
-use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
+use crate::events::feed_codes::{FeedEventKind, HookNotStartedCause, ScheduleRefusalCause};
 use crate::events::{HeldCallRefusalNotice, HeldCallVerbNotice};
-use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
     FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
@@ -23,7 +22,6 @@ use crate::telemetry::labels::{
     RefusedBeginState, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
     SignalOutcome, WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
-use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
 
 /// The upper bounds of the buckets of the histograms of the durations that

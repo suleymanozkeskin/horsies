@@ -13,8 +13,6 @@
 use tracing::field::DisplayValue;
 use uuid::Uuid;
 
-use crate::worker::executor::protocol::RunWorkflow;
-
 /// The step that the attempt of a log record runs. A record about an attempt
 /// writes both fields (`workflow_run_id = step.run_field()`,
 /// `step_seq = step.seq_field()`), and a task run that is no step leaves both
@@ -78,22 +76,6 @@ impl LoggedStep {
         match self {
             Self::NotAStep | Self::PositionNotRead { .. } => None,
             Self::Step { step_seq, .. } => Some(step_seq),
-        }
-    }
-}
-
-impl From<RunWorkflow> for LoggedStep {
-    fn from(workflow: RunWorkflow) -> Self {
-        match workflow {
-            RunWorkflow::NotInWorkflow => Self::NotAStep,
-            RunWorkflow::InWorkflow {
-                workflow_id,
-                step_seq,
-                root_workflow_id: _,
-            } => Self::Step {
-                workflow_run_id: workflow_id,
-                step_seq: i64::from(step_seq.get()),
-            },
         }
     }
 }
