@@ -32,6 +32,7 @@ Documentation pages live in `src/content/docs/` as `.md` or `.mdx` files. Each f
 | `troubleshooting/` | PgBouncer |
 | `internals/` | Database schema, serialization, performance |
 | `cli.md` | CLI reference |
+| `benchmarks.md` | Speed beside other engines and libraries, their crash promises, and how to run the benchmarks |
 | `questions-and-answers.md` | Questions and answers |
 | `changelog.md` | Changelog |
 

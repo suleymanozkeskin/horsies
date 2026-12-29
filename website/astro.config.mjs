@@ -196,6 +196,7 @@ export default defineConfig({
 								{ label: 'Operational Indexes', slug: 'internals/operational-indexes' },
 							],
 						},
+						{ label: 'Benchmarks', slug: 'benchmarks' },
 						{ label: 'Questions & Answers', slug: 'questions-and-answers' },
 					],
 				},

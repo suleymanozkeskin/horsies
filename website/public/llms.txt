@@ -65,6 +65,7 @@ Each client ships one skill folder named `perennial`.
 - Performance -- The round trips of each hot path, the storage settings of the live tables, and the bounds of the claim loop, the notices and the feed. -> /perennial/internals/performance/
 - Serialization -- The stored form of every user value, the codec header and the value codec, the strict JSON rules of the core, and where task results and errors are stored. -> /perennial/internals/serialization/
 - Operational Indexes -- Which indexes the fact tables carry, how leaf partitions get them, and how to add an index for a query of your own. -> /perennial/internals/operational-indexes/
+- Benchmarks -- How fast Perennial 0.9.0 runs durable functions and drains a queue, beside other engines and libraries, what each engine promises after a crash, and how to run the same benchmarks. -> /perennial/benchmarks/
 - Questions & Answers -- Short answers about design choices, the database requirement, failure behavior and the two workflow forms. -> /perennial/questions-and-answers/
 
 ## Python API
