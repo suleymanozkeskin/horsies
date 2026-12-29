@@ -379,6 +379,7 @@ impl PostgresWakeUpCommitter {
             | SeatEndCode::StuckChildKilled => self.record_blamed_crash(request).await,
             SeatEndCode::WorkerShutdownDrainBound
             | SeatEndCode::WorkerLost
+            | SeatEndCode::NotHeldByWorker
             | SeatEndCode::LostWithSharedChildProcess
             | SeatEndCode::KilledAsNeighbourOfBlockedLoop
             | SeatEndCode::EndNotRecorded

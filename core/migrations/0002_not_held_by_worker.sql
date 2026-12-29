@@ -1,9 +1,10 @@
--- Migration version 2: an attempt can end with the seat end 15 END_NOT_RECORDED.
+-- Migration version 2: the seat end 31 NOT_HELD_BY_WORKER, for an attempt and for a wake-up.
 --
--- A living worker finds an attempt that the database shows as begun and that it does not hold. It ends the attempt with
--- the error code ATTEMPT_LOST_NOT_HELD_BY_WORKER and this seat end. In version 1 only a wake-up could have it.
+-- A living worker finds an attempt or a wake-up that the database shows as begun by it and that it does not hold. It
+-- ends the attempt with this seat end and the error code ATTEMPT_LOST_NOT_HELD_BY_WORKER, and the wake-up with this seat
+-- end. An inline step that was lost in such a wake-up gets the same error code.
 --
--- min_compatible_version is 2: a build of version 1 cannot read the error code.
+-- min_compatible_version is 2: a build of version 1 can read neither the seat end nor the error code.
 --
 -- The rules and the function below keep every other word of version 1. The checksum of version 1 pins their stored
 -- text, so this migration changes the stored text, and it stops when a part does not occur as often as it states.
@@ -15,15 +16,16 @@ DECLARE
 BEGIN
     FOR v_change IN
         SELECT * FROM (VALUES
-            -- the seat ends of a task run end and of a superseded attempt: once in the test of all rules, once in the
-            -- test of the one rule
-            ('perennial_task_run_ends_row_rules', '14, 16, 19, 20,', '14, 15, 16, 19, 20,', 2),
-            ('perennial_task_run_superseded_attempts_row_rules', '14, 16, 19, 21,', '14, 15, 16, 19, 21,', 2),
+            -- the seat ends of a task run end, a superseded attempt and a wake-up: once in the test of all rules, once
+            -- in the test of the one rule
+            ('perennial_task_run_ends_row_rules', '24, 25, 27))', '24, 25, 27, 31))', 2),
+            ('perennial_task_run_superseded_attempts_row_rules', '24, 25, 27))', '24, 25, 27, 31))', 2),
+            ('perennial_workflow_run_wake_ups_row_rules', '28, 29, 30))', '28, 29, 30, 31))', 2),
             -- an attempt with a requested stop ends as cancelled, and its seat end says whether the worker or the
-            -- recovery wrote the end: 15 is an end of the recovery, as 10 is
+            -- recovery wrote the end: 31 is an end of the recovery, as 10 is
             ('perennial_end_task_run_batch', 'v_end.ended_how IS DISTINCT FROM 10)',
-             '(v_end.ended_how IN (10, 15)) IS NOT TRUE)', 1),
-            ('perennial_end_task_run_batch', 'v_end.ended_how = 10)', 'v_end.ended_how IN (10, 15))', 1)
+             '(v_end.ended_how IN (10, 31)) IS NOT TRUE)', 1),
+            ('perennial_end_task_run_batch', 'v_end.ended_how = 10)', 'v_end.ended_how IN (10, 31))', 1)
         ) AS change(function_name, old_part, new_part, times)
     LOOP
         SELECT pg_get_functiondef(p.oid) INTO v_text
@@ -40,14 +42,19 @@ BEGIN
     END LOOP;
 
     FOR v_change IN
-        SELECT c.conrelid::regclass AS table_name, c.conname, pg_get_constraintdef(c.oid) AS definition
-        FROM pg_constraint c
-        WHERE c.conname IN ('perennial_task_run_ends_ended_how_known',
-                            'perennial_task_run_superseded_attempts_ended_how_known')
-          AND c.conrelid IN ('perennial.perennial_task_run_ends'::regclass,
-                             'perennial.perennial_task_run_superseded_attempts'::regclass)
+        SELECT c.conrelid::regclass AS table_name, c.conname, pg_get_constraintdef(c.oid) AS definition,
+               change.old_part, change.new_part
+        FROM (VALUES
+            ('perennial.perennial_task_run_ends', 'perennial_task_run_ends_ended_how_known',
+             'ARRAY[7,', 'ARRAY[31, 7,'),
+            ('perennial.perennial_task_run_superseded_attempts',
+             'perennial_task_run_superseded_attempts_ended_how_known', 'ARRAY[7,', 'ARRAY[31, 7,'),
+            ('perennial.perennial_workflow_run_wake_ups', 'perennial_workflow_run_wake_ups_how_known',
+             'ARRAY[21,', 'ARRAY[31, 21,')
+        ) AS change(table_name, conname, old_part, new_part)
+        JOIN pg_constraint c ON c.conrelid = change.table_name::regclass AND c.conname = change.conname
     LOOP
-        v_text := replace(v_change.definition, 'ARRAY[7,', 'ARRAY[15, 7,');
+        v_text := replace(v_change.definition, v_change.old_part, v_change.new_part);
         IF v_text = v_change.definition THEN
             RAISE EXCEPTION 'migration 2: the CHECK % has another text: %', v_change.conname, v_change.definition;
         END IF;

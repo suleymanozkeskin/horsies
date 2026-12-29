@@ -379,6 +379,7 @@ fn child_exit_error_message(
         | SeatEndCode::CrashedAloneInFreshChildProcess
         | SeatEndCode::TimeLimitAloneInOwnCode
         | SeatEndCode::WorkerLost
+        | SeatEndCode::NotHeldByWorker
         | SeatEndCode::LostWithSharedChildProcess
         | SeatEndCode::StuckChildKilled
         | SeatEndCode::EndNotRecorded

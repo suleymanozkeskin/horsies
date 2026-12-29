@@ -87,7 +87,7 @@ async fn a_lost_end_is_ended_by_the_second_look_and_not_before_the_confirm_time(
             RunEndKind::Failed.to_db_code(),
             BuiltInCode::AttemptLostNotHeldByWorker.as_str().to_owned(),
             AttemptEndedBy::Recovery.to_db_code(),
-            SeatEndCode::EndNotRecorded.to_db_code(),
+            SeatEndCode::NotHeldByWorker.to_db_code(),
         ))
     );
 
@@ -284,7 +284,7 @@ async fn retry_on(fx: &TaskSendFixture, run: Uuid, options_id: i32, code: BuiltI
 }
 
 /// The body has normally run to its end: only a policy that names the code runs
-/// it again, and the history says that the end of the attempt is not recorded.
+/// it again, and the history says that its worker did not hold it.
 #[tokio::test]
 async fn only_a_policy_that_names_the_code_retries_a_lost_end() {
     let fx = TaskSendFixture::new().await;
@@ -324,7 +324,7 @@ async fn only_a_policy_that_names_the_code_retries_a_lost_end() {
     .fetch_one(&fx.pool)
     .await
     .expect("read the first attempt");
-    assert_eq!(replaced, SeatEndCode::EndNotRecorded.to_db_code());
+    assert_eq!(replaced, SeatEndCode::NotHeldByWorker.to_db_code());
 }
 
 /// No code list of a lost process holds the code of a lost end.
@@ -357,7 +357,7 @@ async fn a_lost_end_with_a_requested_stop_ends_cancelled_by_the_recovery() {
     assert_eq!(ended.expect("the end is written"), 1);
     let end = end_of(&fx, run).await.expect("the run ended");
     assert_eq!(end.0, RunEndKind::Cancelled.to_db_code());
-    assert_eq!(end.3, SeatEndCode::EndNotRecorded.to_db_code());
+    assert_eq!(end.3, SeatEndCode::NotHeldByWorker.to_db_code());
 
     let generation = turn.ready_to_dispatch[0].attempt.claim_generation;
     let fence = AttemptFence::new(run, generation, fx.ids.worker_id, 1).expect("a fence");

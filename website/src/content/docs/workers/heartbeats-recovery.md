@@ -95,7 +95,7 @@ A claim that a worker does not renew expires after `claim_lease` (default 60 s).
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
-A failover to a standby can lose the record of an end. The new primary then shows an attempt begun that its worker does not hold any more. The worker looks for such attempts after its listener connects again, once in each death span, and at its stop. It ends an attempt that two looks find with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code: name it in the retry policy only when a second run of finished work is right.
+A failover to a standby can lose the record of an end. The new primary then shows an attempt begun that its worker does not hold any more. The worker looks for such attempts after its listener connects again, once in each death span, and at its stop. It ends an attempt that two looks find with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`. An inline step that ran in a turn of this kind gets the same code. The body has normally run to its end, so `PROCESS_LOSS_CODES` does not hold this code: name it in the retry policy only when a second run of finished work is right.
 
 ## Settings
 

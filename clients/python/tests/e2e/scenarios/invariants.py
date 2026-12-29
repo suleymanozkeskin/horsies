@@ -863,6 +863,8 @@ def _attempt_code_for_wake_up(code: perennial.WakeUpEndCode) -> perennial.BuiltI
     match code:
         case perennial.WakeUpEndCode.WORKER_LOST:
             return perennial.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+        case perennial.WakeUpEndCode.NOT_HELD_BY_WORKER:
+            return perennial.BuiltInCode.ATTEMPT_LOST_NOT_HELD_BY_WORKER
         case perennial.WakeUpEndCode.LOST_WITH_SHARED_CHILD_PROCESS:
             return perennial.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS
         case perennial.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS:

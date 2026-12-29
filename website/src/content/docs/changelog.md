@@ -27,6 +27,15 @@ and there is no migration contract between pre-1.0 versions.
   worker lives and does not hold it. The body has normally run to its end and
   only the record of the end is lost, so `PROCESS_LOSS_CODES` does not hold
   the code: a retry policy retries it only when it names the code itself.
+- **The wake-up end code `NOT_HELD_BY_WORKER`**, in the three clients: the
+  same state for a turn of a workflow run.
+
+### Changed
+- **An inline step in this state ends with `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.**
+  0.9.0 ended it with `ATTEMPT_LOST_WITH_WORKER`. An inline step whose policy
+  has `PROCESS_LOSS_CODES` therefore no longer runs a second time by itself in
+  this state: the durable function gets the failure, unless the policy names
+  the new code.
 
 ### Fixed
 - **A failover to an asynchronous standby no longer leaves an attempt open

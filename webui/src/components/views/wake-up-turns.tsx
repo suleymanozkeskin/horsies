@@ -72,6 +72,7 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
       return 'cannot_go_on';
     case 'WORKER_SHUTDOWN_DRAIN_BOUND':
     case 'WORKER_LOST':
+    case 'NOT_HELD_BY_WORKER':
     case 'LOST_WITH_SHARED_CHILD_PROCESS':
     case 'KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP':
     case 'END_NOT_RECORDED':

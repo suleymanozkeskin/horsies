@@ -996,6 +996,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> perennial_core::catal
         BuiltInCode::AttemptLostWithWorker => {
             perennial_core::catalog::BuiltInCode::AttemptLostWithWorker
         }
+        BuiltInCode::AttemptLostNotHeldByWorker => {
+            perennial_core::catalog::BuiltInCode::AttemptLostNotHeldByWorker
+        }
         BuiltInCode::AttemptLostAtWorkerShutdown => {
             perennial_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown
         }
@@ -1101,6 +1104,9 @@ pub(crate) fn built_in_code_of_core(value: perennial_core::catalog::BuiltInCode)
         }
         perennial_core::catalog::BuiltInCode::AttemptLostWithWorker => {
             BuiltInCode::AttemptLostWithWorker
+        }
+        perennial_core::catalog::BuiltInCode::AttemptLostNotHeldByWorker => {
+            BuiltInCode::AttemptLostNotHeldByWorker
         }
         perennial_core::catalog::BuiltInCode::AttemptLostAtWorkerShutdown => {
             BuiltInCode::AttemptLostAtWorkerShutdown
@@ -3353,6 +3359,7 @@ pub(crate) fn reason_code_to_core(
         ReasonCode::AttemptLostWithSharedChildProcess => None,
         ReasonCode::AttemptLostWhenReusedChildProcessDied => None,
         ReasonCode::AttemptLostWithWorker => None,
+        ReasonCode::AttemptLostNotHeldByWorker => None,
         ReasonCode::AttemptLostAtWorkerShutdown => None,
         ReasonCode::AttemptLostSeatLeaseExpired => None,
         ReasonCode::AttemptLostSeatDefect => None,

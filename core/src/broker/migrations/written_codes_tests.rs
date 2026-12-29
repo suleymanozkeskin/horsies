@@ -81,7 +81,8 @@ const PINNED_SIZES: &[(i64, &[EnumSize])] = &[
             ("QuarantineReason", 24),
             ("RunEndKind", 4),
             ("AttemptEndedBy", 10),
-            ("SeatEndCode", 30),
+            // NOT_HELD_BY_WORKER
+            ("SeatEndCode", 31),
             ("ChildProcessExitKind", 5),
             ("WorkflowRunState", 10),
             ("PauseReason", 3),

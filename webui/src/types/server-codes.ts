@@ -241,6 +241,7 @@ export const WAKE_UP_ENDS = [
   'DATABASE_STATEMENT_REFUSED',
   'RECORD_UNREADABLE',
   'RESULT_REFUSED_BY_VALUE_CODEC',
+  'NOT_HELD_BY_WORKER',
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 

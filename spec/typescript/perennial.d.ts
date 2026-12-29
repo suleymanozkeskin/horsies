@@ -1953,7 +1953,10 @@ export type WakeUpEndCode =
   /** The value codec of the app failed on the value that ends the run: its output, or the data of its error. The run is
    * due again after 30 seconds. This end counts toward `wakeUpCrashLimit`. At the limit the run is quarantined with this
    * reason. */
-  | "RESULT_REFUSED_BY_VALUE_CODEC";
+  | "RESULT_REFUSED_BY_VALUE_CODEC"
+  /** The database showed the wake-up begun, and its worker lived and did not hold it: a failover lost the record of
+   * its end. */
+  | "NOT_HELD_BY_WORKER";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly runId: WorkflowRunId;

@@ -188,7 +188,8 @@ def _newer_migration_nobody_older_may_use(db_url: str) -> None:
     _sql(
         db_url,
         'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
-        "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, 2)",
+        "min_compatible_version) SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) + 1 "
+        'FROM perennial.perennial_migrations',
     )
 
 
@@ -256,14 +257,15 @@ async def test_a_later_migration_that_stays_compatible_with_this_build_admits_th
         _sql(
             db_url,
             'INSERT INTO perennial.perennial_migrations (version, description, installed_on, checksum, execution_time, '
-            "min_compatible_version) VALUES (2, 'later', now(), '\\x01'::bytea, 1, 1)",
+            "min_compatible_version) SELECT max(version) + 1, 'later', now(), '\\x01'::bytea, 1, max(version) "
+            'FROM perennial.perennial_migrations',
         )
         before = _rows(db_url, 'SELECT version, installed_on FROM perennial.perennial_migrations ORDER BY version')
         answer = await _send_through_a_second_handle(db_url)
         after = _rows(db_url, 'SELECT version, installed_on FROM perennial.perennial_migrations ORDER BY version')
         _ = rt
     assert isinstance(answer, perennial.Sent), answer
-    assert before == after and [row[0] for row in after] == [1, 2]
+    assert before == after and [row[0] for row in after] == [1, 2, 3]
 
 
 @pytest.mark.integration

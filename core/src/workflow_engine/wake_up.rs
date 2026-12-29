@@ -1440,7 +1440,7 @@ pub(crate) async fn read_recorded_steps(
 /// claim generations).
 ///
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
-/// with `SeatEndCode::WorkerLost` (`10`) (recording code 10 if begun, or
+/// with `SeatEndCode::NotHeldByWorker` (`31`) (recording code 31 if begun, or
 /// releasing permits with no wake-up fact if never begun).
 pub async fn reconcile_worker_claimed_wake_ups(
     pool: &CorePool,
@@ -1495,7 +1495,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             retention_class_id,
             worker_id,
             gen_id,
-            SeatEndCode::WorkerLost,
+            SeatEndCode::NotHeldByWorker,
             None,
             StepsRecorded::CountFromJournal,
             None,

@@ -242,7 +242,7 @@ impl LostAttemptCause {
     pub(crate) const fn seat_end(self) -> SeatEndCode {
         match self {
             Self::WorkerDied => SeatEndCode::WorkerLost,
-            Self::NotHeldByWorker => SeatEndCode::EndNotRecorded,
+            Self::NotHeldByWorker => SeatEndCode::NotHeldByWorker,
         }
     }
 

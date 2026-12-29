@@ -122,11 +122,11 @@ pub(crate) struct LaterMigration {
 /// ascending. 0.9.0 ships the baseline only.
 pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration {
     version: 2,
-    // The migration comes with the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`,
-    // which a build of version 1 cannot read.
+    // A build of version 1 reads neither the seat end `NOT_HELD_BY_WORKER` nor the
+    // error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`.
     min_compatible_version: 2,
-    description: "an attempt whose end is not recorded",
-    sql: include_str!("../../migrations/0002_attempt_end_not_recorded.sql"),
+    description: "work that its worker does not hold",
+    sql: include_str!("../../migrations/0002_not_held_by_worker.sql"),
 }];
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the default baseline install.
