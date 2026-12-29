@@ -274,8 +274,12 @@ TypeScript and Rust). Reads the exact same PostgreSQL tables your workers
 write — tasks, attempts, workflow graphs, durable turns, signals,
 quarantines, run limits, schedules, workers, and health — with no sidecar
 or exporter.
-- **Observability built in:** durable event feed, Prometheus metrics,
-structured logs, and OpenTelemetry trace propagation.
+- **Observability built in:** the core exports [OpenTelemetry
+spans](/perennial/observability/tracing/) of every workflow run, step, wait
+and task attempt over OTLP, with no SDK in your worker, and one trace follows
+a durable run across crashes and days of waiting. Prometheus metrics for each
+worker and the whole fleet, structured logs, a durable event feed, and a
+ready dashboard with alerts.
 - **High-availability schedules:** run as many schedulers as you want.
 Each fire time takes a lock in PostgreSQL and derives one fixed run ID,
 so two schedulers never double-fire a slot.
