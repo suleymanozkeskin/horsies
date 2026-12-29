@@ -15,6 +15,10 @@ and there is no migration contract between pre-1.0 versions.
   `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
+- **Rust: a statement of a caller transaction on `tokio-postgres` is one round
+  trip.** The server, not the adapter, refuses a parameter text that does not
+  fit its type: the error has the SQLSTATE of the server (`22P02`), and the
+  transaction is then aborted. The `sqlx` adapter does not change.
 
 ## [0.9.0] - 2026-12-29
 

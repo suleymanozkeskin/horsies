@@ -904,6 +904,11 @@ pub struct CallerStatementError {
 }
 
 /// The caller's own async driver connection, in an open transaction. Parameters use PostgreSQL `$1, $2, ...`.
+///
+/// The server reads each parameter text by the type that the statement gives it. It refuses a text that does not fit the
+/// type with its SQLSTATE (`22P02` for a text that is no number), and the transaction is then aborted: it can only roll back. The
+/// adapter for `sqlx` reads the text before it sends the statement: its refusal has an empty SQLSTATE, and the
+/// transaction goes on.
 pub trait CallerConnection: Send {
     /// Executes a statement and answers the number of rows affected.
     fn execute(

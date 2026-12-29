@@ -1071,12 +1071,12 @@ mod tests {
     }
 
     fn specs() -> CallSpecs {
-        CallSpecs {
-            tasks: Vec::new(),
-            database_steps: Vec::new(),
-            workflows: Vec::new(),
-            stored_value_limit: StoredValueLimit::Bytes(1 << 20),
-        }
+        CallSpecs::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            StoredValueLimit::Bytes(1 << 20),
+        )
     }
 
     fn builder() -> GraphBuilder {
