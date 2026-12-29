@@ -14,8 +14,8 @@
 )]
 
 use crate::broker::repeat::{
-    OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch, OutcomeUnknownWorkflowStart,
-    OutcomeUnknownWorkflowStartBatch, TextFormError,
+    decode_text_form, OutcomeUnknownTaskSend, OutcomeUnknownTaskSendBatch,
+    OutcomeUnknownWorkflowStart, OutcomeUnknownWorkflowStartBatch, TextFormError, TextFormKind,
 };
 use crate::broker::repeat_signal::signal_or_start_first_call_committed;
 use crate::client::Connected;
@@ -36,7 +36,7 @@ use crate::text_forms::signal::OutcomeUnknownSignal;
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
 use crate::text_forms::task_rerun::OutcomeUnknownTaskRerun;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
-use crate::text_forms::{subtag_of_text, LostCallSubtag};
+use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::signals::{prepare_held_signal_or_start, SignalSendAnswer};
 
 /// Whether the first call of a repeated call had committed.
@@ -83,11 +83,11 @@ fn task_rerun_was_committed_before(answer: &TaskRerunAnswer) -> bool {
 
 /// A call that a repeat runs again as the repeat copy.
 trait Repeatable: CoreOperation + Sized {
-    /// Runs the call as a repeat from `origin`. Answers the stored first
-    /// answer or the answer of the call applied now, with the state of the
-    /// first call.
+    /// Runs the call as a repeat from `origin` by borrowing `self`. Answers the
+    /// stored first answer or the answer of the call applied now, with the
+    /// state of the first call.
     fn repeat<'a>(
-        self,
+        &'a self,
         on: &'a Connected,
         origin: CallOrigin,
     ) -> OperationFuture<'a, (Self::Answer, FirstCall)>;
@@ -101,7 +101,7 @@ const fn repeat_mode(origin: CallOrigin) -> CallMode {
     }
 }
 
-/// Implements [`Repeatable`] for a call that runs by `apply` and states the
+/// Implements [`Repeatable`] for a call that runs by `apply_ref` and states the
 /// state of its first call in its answer: `$state` maps the answer (`$answer`)
 /// to a [`FirstCall`].
 macro_rules! repeatable_by_answer {
@@ -109,12 +109,12 @@ macro_rules! repeatable_by_answer {
         $(
             impl Repeatable for $op {
                 fn repeat<'a>(
-                    self,
+                    &'a self,
                     on: &'a Connected,
                     origin: CallOrigin,
                 ) -> OperationFuture<'a, (<$op as CoreOperation>::Answer, FirstCall)> {
                     Box::pin(async move {
-                        let answer = self.apply(on, repeat_mode(origin)).await?;
+                        let answer = self.apply_ref(on, repeat_mode(origin)).await?;
                         let state = {
                             let $answer = &answer;
                             $state
@@ -141,7 +141,7 @@ repeatable_by_answer! {
 
 impl Repeatable for SendTask {
     fn repeat<'a>(
-        self,
+        &'a self,
         on: &'a Connected,
         origin: CallOrigin,
     ) -> OperationFuture<'a, (<SendTask as CoreOperation>::Answer, FirstCall)> {
@@ -154,7 +154,7 @@ impl Repeatable for SendTask {
 
 impl Repeatable for SendTaskBatch {
     fn repeat<'a>(
-        self,
+        &'a self,
         on: &'a Connected,
         origin: CallOrigin,
     ) -> OperationFuture<'a, (<SendTaskBatch as CoreOperation>::Answer, FirstCall)> {
@@ -169,7 +169,7 @@ impl Repeatable for SendTaskBatch {
 /// again for a new build, and this call has no request to build from.
 impl Repeatable for StartWorkflow {
     fn repeat<'a>(
-        self,
+        &'a self,
         on: &'a Connected,
         origin: CallOrigin,
     ) -> OperationFuture<'a, (<StartWorkflow as CoreOperation>::Answer, FirstCall)> {
@@ -183,12 +183,12 @@ impl Repeatable for StartWorkflow {
 
 impl Repeatable for SignalOrStartWorkflow {
     fn repeat<'a>(
-        self,
+        &'a self,
         on: &'a Connected,
         origin: CallOrigin,
     ) -> OperationFuture<'a, (<SignalOrStartWorkflow as CoreOperation>::Answer, FirstCall)> {
         Box::pin(async move {
-            let answer = self.apply(on, repeat_mode(origin)).await?;
+            let answer = self.apply_ref(on, repeat_mode(origin)).await?;
             let committed = signal_or_start_first_call_committed(&answer);
             Ok((answer, FirstCall::of_committed(committed)))
         })
@@ -234,16 +234,16 @@ macro_rules! repeatable_calls {
                 }
             }
 
-            /// Runs the first call again as a repeat from `origin`.
-            pub(super) fn apply<'a>(
-                self,
+            /// Runs the first call again as a repeat from `origin` without cloning it.
+            pub(super) fn apply_ref<'a>(
+                &'a self,
                 on: &'a Connected,
                 origin: CallOrigin,
             ) -> OperationFuture<'a, RepeatAnswer> {
                 Box::pin(async move {
                     match self {
                         $( Self::$variant(call) => {
-                            let (answer, first_call) = (*call).repeat(on, origin).await?;
+                            let (answer, first_call) = call.repeat(on, origin).await?;
                             Ok(RepeatAnswer {
                                 answer: RepeatedAnswer::$variant(answer),
                                 first_call,
@@ -324,35 +324,49 @@ fn not_built_by(refusal: &crate::refusal::Refusal) -> LostCallUnreadable {
 }
 
 impl RepeatedCall {
-    /// Reads the text of a lost call.
+    /// Reads the text of a lost call, decoding the base64url envelope once for
+    /// send and start records.
     ///
     /// Errors: [`LostCallUnreadable`], one variant for each cause.
     pub(super) fn of_text(text: &str) -> Result<Self, LostCallUnreadable> {
-        Self::of_subtag(subtag_of_text(text)?, text)
+        let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
+        let &tag = bytes.first().ok_or(TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "empty OutcomeUnknown payload",
+        })?;
+        let subtag = LostCallSubtag::from_byte(tag).ok_or(TextFormError::Malformed {
+            expected: TextFormKind::OutcomeUnknown,
+            reason: "unknown OutcomeUnknown operation tag",
+        })?;
+        Self::of_subtag(subtag, &bytes, text)
     }
 
-    fn of_subtag(subtag: LostCallSubtag, text: &str) -> Result<Self, LostCallUnreadable> {
+    fn of_subtag(
+        subtag: LostCallSubtag,
+        bytes: &[u8],
+        text: &str,
+    ) -> Result<Self, LostCallUnreadable> {
         match subtag {
             LostCallSubtag::TaskSend => {
-                let lost = OutcomeUnknownTaskSend::parse(text)?;
+                let lost = OutcomeUnknownTaskSend::parse_bytes(bytes)?;
                 let call = SendTask::of_lost_call(lost.send, lost.options)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSend(Box::new(call)))
             }
             LostCallSubtag::TaskSendBatch => {
-                let lost = OutcomeUnknownTaskSendBatch::parse(text)?;
+                let lost = OutcomeUnknownTaskSendBatch::parse_bytes(bytes)?;
                 let call = SendTaskBatch::of_lost_call(lost.batch, lost.options)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::TaskSendBatch(Box::new(call)))
             }
             LostCallSubtag::WorkflowStart => {
-                let lost = OutcomeUnknownWorkflowStart::parse(text)?;
+                let lost = OutcomeUnknownWorkflowStart::parse_bytes(bytes)?;
                 let call = StartWorkflow::of_lost_call(lost.start, lost.form, lost.class)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStart(Box::new(call)))
             }
             LostCallSubtag::WorkflowStartBatch => {
-                let lost = OutcomeUnknownWorkflowStartBatch::parse(text)?;
+                let lost = OutcomeUnknownWorkflowStartBatch::parse_bytes(bytes)?;
                 let call = StartWorkflowBatch::of_prepared(lost.batch, lost.form)
                     .map_err(|refusal| not_built_by(&refusal))?;
                 Ok(Self::WorkflowStartBatch(Box::new(call)))

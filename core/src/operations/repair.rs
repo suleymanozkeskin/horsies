@@ -61,7 +61,6 @@
     clippy::unused_result_ok
 )]
 
-use std::borrow::Cow;
 use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
@@ -72,17 +71,14 @@ use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
 use crate::operations::caller::failure::perennial_database_fault;
 use crate::operations::dispatch::{
-    apply_losing_armed_reply, first_copy_of_a_clock_behind, new_build_asked_where_none_follows,
-    settle, Applied, Dispatched, TryEnd,
+    apply_future_under_seam, first_copy_of_a_clock_behind, lose_armed_reply, lost_reply_kind,
+    new_build_asked_where_none_follows, settle, AllowedRefusals, Applied, Dispatched, OpSettleMeta,
+    TryEnd,
 };
 use crate::operations::operation::{EarlierCall, OutsideWait, Tried, WaitTry};
-use crate::operations::{
-    sealed, CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
-};
+use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, OperationFuture};
 use crate::refusal::WhyUnknown;
-use crate::refusal::{
-    Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, SubjectTarget,
-};
+use crate::refusal::{Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.
@@ -463,84 +459,25 @@ impl CallClock {
     }
 }
 
-/// One try of `op` under the clock of its call.
-#[derive(Clone)]
-struct TryOf<O> {
-    op: O,
-    wait_try: TryKind,
-}
-
-/// How a try runs.
-#[derive(Clone)]
-enum TryKind {
-    /// As the operation runs.
-    Work,
-    /// As one try of an outside wait.
-    Wait(WaitTry),
-}
-
-impl<O: CoreOperation> TryOf<O> {
-    /// The next try of `op` in the call `within`.
-    fn next(op: O, clock: &CallClock, within: &CallBound<'_>) -> Self {
-        let wait_try = match clock {
-            CallClock::Work => TryKind::Work,
-            CallClock::Wait {
-                length, good_reads, ..
-            } => TryKind::Wait(WaitTry {
+/// Builds the future for one try of `&op` without cloning `op`.
+fn try_future<'a, O: CoreOperation>(
+    op: &'a O,
+    on: &'a Connected,
+    mode: CallMode,
+    clock: &CallClock,
+    within: &CallBound<'_>,
+) -> OperationFuture<'a, Tried<O::Answer>> {
+    match clock {
+        CallClock::Work => op.apply_or_build_again_ref(on, mode),
+        CallClock::Wait {
+            length, good_reads, ..
+        } => {
+            let wait_try = WaitTry {
                 left: length.saturating_sub(within.started.elapsed()),
                 good_reads: good_reads.clone(),
-            }),
-        };
-        Self { op, wait_try }
-    }
-}
-
-impl<O: CoreOperation> sealed::Sealed for TryOf<O> {}
-
-impl<O: CoreOperation> CoreOperation for TryOf<O> {
-    const CALL: CallName = O::CALL;
-    const REFUSALS: &'static [RefusalCode] = O::REFUSALS;
-    type Answer = O::Answer;
-    const PROGRESS_WRITE_ANSWER: Option<fn() -> O::Answer> = O::PROGRESS_WRITE_ANSWER;
-    const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> O::Answer> = O::ANSWER_ON_NEVER_INSTALLED;
-    const SAME_CALL_AGAIN_RUNS: CallCopy = O::SAME_CALL_AGAIN_RUNS;
-
-    fn target(&self) -> SubjectTarget {
-        self.op.target()
-    }
-
-    fn lost_reply(&self) -> LostReplyRepair {
-        self.op.lost_reply()
-    }
-
-    fn earlier_call(&self) -> EarlierCall {
-        self.op.earlier_call()
-    }
-
-    fn outside_wait(&self) -> OutsideWait {
-        self.op.outside_wait()
-    }
-
-    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, O::Answer> {
-        match self.wait_try {
-            TryKind::Work => self.op.apply(on, mode),
-            TryKind::Wait(wait_try) => self.op.apply_try_of_wait(on, mode, wait_try),
-        }
-    }
-
-    /// A try of work asks its operation, which may ask for a new build. A try of
-    /// an outside wait writes nothing and asks for none.
-    fn apply_or_build_again<'a>(
-        self,
-        on: &'a Connected,
-        mode: CallMode,
-    ) -> OperationFuture<'a, Tried<O::Answer>> {
-        match self.wait_try {
-            TryKind::Work => self.op.apply_or_build_again(on, mode),
-            TryKind::Wait(wait_try) => {
-                let waited = self.op.apply_try_of_wait(on, mode, wait_try);
-                Box::pin(async move { waited.await.map(Tried::Answered) })
-            }
+            };
+            let waited = op.apply_try_of_wait_ref(on, mode, wait_try);
+            Box::pin(async move { waited.await.map(Tried::Answered) })
         }
     }
 }
@@ -582,43 +519,52 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
     mode: CallMode,
     faults: &FaultSeam,
     within: &CallBound<'_>,
-) -> TryEnd<O::Answer> {
-    let subject = RefusalSubject {
-        call: O::CALL,
-        target: op.target(),
-    };
+) -> (O, TryEnd<O::Answer>) {
     let (mut reach, mut lost) = before_the_first_try(op.earlier_call());
     let mut copy = mode.copy;
     let mut tries: u32 = 0;
     let mut clock = CallClock::of(op.outside_wait(), within.started);
+    let mut subject: Option<RefusalSubject> = None;
     loop {
         let run_mode = CallMode {
             origin: mode.origin,
             copy,
         };
-        let next = TryOf::next(op.clone(), &clock, within);
-        let applied = match apply_losing_armed_reply(on, next, run_mode, faults).await {
-            TryEnd::BuildAgain => return new_build_after(copy, reach),
-            TryEnd::Applied(applied) => {
-                first_copy_of_a_clock_behind(applied, O::CALL, run_mode, &op.lost_reply())
-            }
-        };
+        let next = try_future(&op, on, run_mode, &clock, within);
+        let raw = apply_future_under_seam::<O>(next, faults).await;
+        let applied =
+            match lose_armed_reply(raw, O::CALL, faults, || lost_reply_kind(op.lost_reply())) {
+                TryEnd::BuildAgain => return (op, new_build_after(copy, reach)),
+                TryEnd::Applied(applied) => {
+                    first_copy_of_a_clock_behind(applied, O::CALL, run_mode, || op.lost_reply())
+                }
+            };
         tries = tries.saturating_add(1);
         let again = match judge(applied, copy, reach, O::SAME_CALL_AGAIN_RUNS) {
-            Judged::Finished(applied) => return TryEnd::Applied(applied),
+            Judged::Finished(applied) => return (op, TryEnd::Applied(applied)),
             Judged::Again(again) => again,
         };
         lost = lost_after(&again, lost);
+        let subject = subject.get_or_insert_with(|| RefusalSubject {
+            call: O::CALL,
+            target: op.target(),
+        });
         let left = match clock.left_after_fault(within) {
             TimeLeft::Left(left) => left,
             TimeLeft::Passed => {
-                return TryEnd::Applied(end_call(again, lost, within, &subject, tries))
+                return (
+                    op,
+                    TryEnd::Applied(end_call(again, lost, within, subject, tries)),
+                );
             }
         };
-        record_step(within.counts, again.event, &subject, tries);
+        record_step(within.counts, again.event, subject, tries);
         let pause = jittered_pause(tries - 1, left);
         if !pause_unless_closed(on, pause).await {
-            return TryEnd::Applied(end_call(again, lost, within, &subject, tries));
+            return (
+                op,
+                TryEnd::Applied(end_call(again, lost, within, subject, tries)),
+            );
         }
         copy = again.copy;
         reach = again.reach;
@@ -658,42 +604,26 @@ fn end_call<A>(
     Applied::Failed(failure)
 }
 
-/// The refusals of a call that its caller asked for as `copy`. The caller of a
-/// repeat learns also that the record of the first call is gone
-/// (`OutcomeUnknowable`); no first copy gives that answer. Pure.
-fn refusals_of_copy(
-    copy: CallCopy,
-    refusals: &'static [RefusalCode],
-) -> Cow<'static, [RefusalCode]> {
-    match copy {
-        CallCopy::First => Cow::Borrowed(refusals),
-        CallCopy::Repeat => Cow::Owned(
-            refusals
-                .iter()
-                .copied()
-                .chain([RefusalCode::OutcomeUnknowable])
-                .collect(),
-        ),
-    }
-}
-
 /// The final try as the answer of a call that refuses with `allowed`: a repeat
 /// that found that the outcome of the lost try cannot be known answers
 /// `lost_kind`, the lost reply of that try, when the call has no
 /// `OutcomeUnknowable`. Every other outcome is unchanged. Pure.
+///
+/// `lost_kind` is evaluated only when `applied` is `OutcomeUnknowable` and
+/// `allowed` excludes it.
 fn as_answer_of_the_call<A>(
     applied: Applied<A>,
-    lost_kind: &RefusalKind,
-    allowed: &[RefusalCode],
+    lost_kind: impl FnOnce() -> RefusalKind,
+    allowed: AllowedRefusals<'_>,
 ) -> Applied<A> {
     match applied {
         Applied::Failed(Failure::Refused {
             kind: RefusalKind::OutcomeUnknowable { .. },
             detail,
             target,
-        }) if !allowed.contains(&RefusalCode::OutcomeUnknowable) => {
+        }) if !allowed.contains(RefusalCode::OutcomeUnknowable) => {
             Applied::Failed(Failure::Refused {
-                kind: lost_kind.clone(),
+                kind: lost_kind(),
                 detail,
                 target,
             })
@@ -740,22 +670,19 @@ pub(crate) async fn dispatch_within_bound_or_build_again<O: CoreOperation>(
     faults: &FaultSeam,
     within: &CallBound<'_>,
 ) -> Dispatched<O::Answer> {
-    let subject = RefusalSubject {
-        call: O::CALL,
-        target: op.target(),
-    };
-    let lost_kind = crate::operations::dispatch::lost_reply_kind(&op.lost_reply());
-    let refusals = refusals_of_copy(mode.copy, O::REFUSALS);
-    let applied = match apply_within_bound(on, op, mode, faults, within).await {
+    let allowed = AllowedRefusals::of_copy(mode.copy, O::REFUSALS);
+    let (op, try_end) = apply_within_bound(on, op, mode, faults, within).await;
+    let applied = match try_end {
         TryEnd::BuildAgain => return Dispatched::BuildAgain,
-        TryEnd::Applied(applied) => as_answer_of_the_call(applied, &lost_kind, &refusals),
+        TryEnd::Applied(applied) => {
+            as_answer_of_the_call(applied, || lost_reply_kind(op.lost_reply()), allowed)
+        }
     };
     let answered = settle(
         applied,
         O::CALL,
-        subject,
-        lost_kind,
-        &refusals,
+        OpSettleMeta(op),
+        allowed,
         faults,
         O::PROGRESS_WRITE_ANSWER,
     )

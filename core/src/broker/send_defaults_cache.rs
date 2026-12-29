@@ -90,9 +90,9 @@ struct Remembered {
     /// The defaults of each task, with no named queue.
     tasks: HashMap<String, TaskSendDefaults>,
     queue_priorities: HashMap<String, i16>,
-    /// The retention class of each workflow version, by the name of the workflow and the
-    /// version.
-    workflow_classes: HashMap<(String, i16), i16>,
+    /// The retention class of each workflow version, keyed by workflow name so
+    /// lookups borrow `&str` without allocating a `String`.
+    workflow_classes: HashMap<String, Vec<(i16, i16)>>,
     classes: HashMap<(i16, i16, Option<i16>), i16>,
 }
 
@@ -146,21 +146,45 @@ impl SendDefaultsCache {
     /// read of the registry gave it. It is a guess: only a start that compares it with the
     /// registry may use it.
     pub(crate) fn workflow_class(&self, workflow_name: &str, version: i16) -> Option<i16> {
-        let key = (workflow_name.to_owned(), version);
-        self.lock().workflow_classes.get(&key).copied()
+        let remembered = self.lock();
+        remembered
+            .workflow_classes
+            .get(workflow_name)?
+            .iter()
+            .find(|(v, _)| *v == version)
+            .map(|(_, class_id)| *class_id)
     }
 
     /// Keeps `class_id`, which a read of the registry just gave as the retention class of
     /// version `version` of the workflow `workflow_name`.
     pub(crate) fn remember_workflow_class(&self, workflow_name: &str, version: i16, class_id: i16) {
-        let key = (workflow_name.to_owned(), version);
-        let _earlier: Option<i16> = self.lock().workflow_classes.insert(key, class_id);
+        let mut remembered = self.lock();
+        if let Some(versions) = remembered.workflow_classes.get_mut(workflow_name) {
+            if let Some((_, existing)) = versions.iter_mut().find(|(v, _)| *v == version) {
+                *existing = class_id;
+            } else {
+                versions.push((version, class_id));
+            }
+            return;
+        }
+        let _earlier = remembered
+            .workflow_classes
+            .insert(workflow_name.to_owned(), vec![(version, class_id)]);
     }
 
     /// Forgets the retention class of version `version` of the workflow `workflow_name`.
     pub(crate) fn forget_workflow_class(&self, workflow_name: &str, version: i16) {
-        let key = (workflow_name.to_owned(), version);
-        let _known: Option<i16> = self.lock().workflow_classes.remove(&key);
+        let mut remembered = self.lock();
+        let empty = match remembered.workflow_classes.get_mut(workflow_name) {
+            Some(versions) => {
+                versions.retain(|(v, _)| *v != version);
+                versions.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            let _removed = remembered.workflow_classes.remove(workflow_name);
+        }
     }
 
     /// The id of the retention class `kind` of `family`, when a read found it.
@@ -232,5 +256,41 @@ mod tests {
         cache.forget_workflow_class("flow", 1);
         assert_eq!(cache.workflow_class("flow", 1), None);
         assert_eq!(cache.workflow_class("flow", 2), Some(4));
+    }
+
+    #[test]
+    fn workflow_class_lookup_and_version_update_reuse_stored_name_key() {
+        let cache = SendDefaultsCache::default();
+        cache.remember_workflow_class("orders.checkout", 1, 3);
+        let key_ptr = {
+            let guard = cache.lock();
+            guard
+                .workflow_classes
+                .get_key_value("orders.checkout")
+                .expect("stored key")
+                .0
+                .as_ptr()
+        };
+
+        cache.remember_workflow_class("orders.checkout", 2, 4);
+        cache.remember_workflow_class("orders.checkout", 1, 5);
+        for _ in 0..100 {
+            assert_eq!(cache.workflow_class("orders.checkout", 1), Some(5));
+            assert_eq!(cache.workflow_class("orders.checkout", 2), Some(4));
+        }
+
+        let after_ptr = {
+            let guard = cache.lock();
+            guard
+                .workflow_classes
+                .get_key_value("orders.checkout")
+                .expect("stored key")
+                .0
+                .as_ptr()
+        };
+        assert_eq!(
+            after_ptr, key_ptr,
+            "updates and lookups must reuse the stored workflow name key without reallocating"
+        );
     }
 }
