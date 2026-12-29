@@ -234,12 +234,21 @@ async fn only_a_begin_that_must_set_the_bound_carries_it() {
     }
     for command in [
         TransactionCommand::Commit(PermitReturns::AtOnce),
-        TransactionCommand::Commit(PermitReturns::OwedUntilCommit),
         TransactionCommand::Rollback(SessionLocks::Kept),
         TransactionCommand::Rollback(SessionLocks::Released),
     ] {
         assert_eq!(command.text(server(0), deadline), command.sql());
     }
+    // A commit that owes its permit returns limits the statement of the returns to
+    // the time left.
+    let owing_commit = TransactionCommand::Commit(PermitReturns::OwedUntilCommit);
+    assert_eq!(
+        owing_commit.text(server(0), deadline),
+        format!(
+            "SET LOCAL statement_timeout = '30000ms'; {}",
+            owing_commit.sql()
+        ),
+    );
     // A begin that owes its permit returns carries the bound after its own setting.
     let owing = TransactionCommand::Begin(
         IsolationLevel::ReadCommitted,

@@ -20,7 +20,9 @@
 //!   its client and its driver task at once. A run whose future was dropped
 //!   before its reply discards its connection too. A dropped open
 //!   transaction discards its connection (the server rolls the transaction
-//!   back when the socket closes). A refusal with `read_only_sql_transaction`
+//!   back when the socket closes). A connection whose `COMMIT` has no answer is
+//!   not discarded: it waits for the answer in its place of the pool
+//!   ([`kept_commits`]). A refusal with `read_only_sql_transaction`
 //!   (25006) discards its connection too: its server takes no writes, and
 //!   the pool hands the newest returned connection out first, so a kept
 //!   connection would meet the same refusal at the next write.
@@ -40,6 +42,10 @@
 //!   guard drops: the guard takes it out of the pool and ends its client and
 //!   its driver task at once, so the driver's buffers are freed with them.
 //!   Inside a transaction the connection stays usable until its guard drops.
+//! - A `COMMIT` never gets a cancel request: the request could end its wait for
+//!   a synchronous standby, and others would then read a commit that a failover
+//!   takes back. At its deadline its outcome is unknown
+//!   ([`UnknownOutcomeCause::CommitNotAnswered`]).
 //! - A cancel request names a session, not a statement, and the protocol does
 //!   not answer it: a request can reach the server after the statement that
 //!   it was for. A connection that a run of this module cancelled runs nothing
@@ -64,6 +70,7 @@ use tokio::time::Instant;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{AsyncMessage, CancelToken, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
+use tokio_util::sync::CancellationToken;
 
 use super::connect::{open_connection, ConnectPlan, DriverConnection};
 use super::ddl::PartitionDdl;
@@ -93,7 +100,7 @@ use super::statement::{
     CountedRows, FirstAnswer, FollowerAttempt, LargestRow, LeafRun, ParameterBytes, ParameterType,
     SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
-use super::transaction::{TransactionCommand, BEGIN_STATEMENT_NAME};
+use super::transaction::{PermitReturns, TransactionCommand, BEGIN_STATEMENT_NAME};
 #[cfg(test)]
 use super::transaction::{COMMIT_STATEMENT_NAME, ROLLBACK_STATEMENT_NAME};
 pub use crate::core::config::child_sizing::WORKER_RESERVED_CONNECTIONS;
@@ -1003,6 +1010,10 @@ pub struct CorePool {
     retention_classes: Arc<RetentionClassCache>,
     /// The registry facts that the sends of this pool remember.
     send_defaults: SendDefaultsCache,
+    /// The runtime of the connections of this pool.
+    home: ConnectionHome,
+    /// Ends the waits of the connections whose commit has no answer, with the pool.
+    kept_commits: kept_commits::KeptCommits,
 }
 
 /// What [`CorePool::tap_feed`] did.
@@ -1176,6 +1187,8 @@ impl CorePool {
             leaf_statements_prepared: LeafPrepares::default(),
             retention_classes: Arc::new(RetentionClassCache::default()),
             send_defaults: SendDefaultsCache::default(),
+            home,
+            kept_commits: kept_commits::KeptCommits::default(),
         }
     }
 
@@ -1417,7 +1430,9 @@ impl CorePool {
             #[cfg(test)]
             in_transaction: false,
             retention_classes: Arc::clone(&self.retention_classes),
-            _permit: permit,
+            home: self.home,
+            pool_closing: self.kept_commits.closing(),
+            permit,
         };
         let role = self.plan.role;
         let connect = &self.connect;
@@ -1484,9 +1499,11 @@ impl CorePool {
     }
 
     /// Closes the pool: every later checkout fails with `PoolClosed`. Checked
-    /// out connections end when their guards drop.
+    /// out connections end when their guards drop. A connection that waits for
+    /// the answer to its commit closes now.
     pub fn close(&self) {
         self.pool.close();
+        self.kept_commits.end();
         match &self.gate {
             ReserveGate::Ungated => {}
             ReserveGate::KeepFree { batch_permits } => batch_permits.close(),
@@ -1588,6 +1605,10 @@ pub(crate) enum Disposition {
     /// Out of the pool: the state is unknown (a lost reply, a statement that
     /// may still run, a broken session, a run whose future was dropped).
     Discard,
+    /// A `COMMIT` was sent and has no answer. The connection runs nothing more
+    /// for this checkout. It keeps its place in the pool until the server
+    /// answers ([`kept_commits`]).
+    CommitWaits,
 }
 
 /// Whether a cancel request that another task sent for the session of a
@@ -1647,9 +1668,12 @@ pub struct PooledConnection {
     #[cfg(test)]
     in_transaction: bool,
     retention_classes: Arc<RetentionClassCache>,
+    home: ConnectionHome,
+    /// Cancelled when the pool closes or drops.
+    pool_closing: CancellationToken,
     /// Released after the connection went back to the pool (fields drop in
     /// order).
-    _permit: GatePermit,
+    permit: GatePermit,
 }
 
 /// The answer of a statement that ran with a follower
@@ -2048,7 +2072,7 @@ impl PooledConnection {
         }
         match self.disposition {
             Disposition::Reusable => {}
-            Disposition::Discard => return,
+            Disposition::Discard | Disposition::CommitWaits => return,
         }
         let Ok(bounding) = self.bounding(name, deadline) else {
             return;
@@ -2170,9 +2194,14 @@ impl PooledConnection {
         self.fit = self.fit.after(statement, payload);
     }
 
-    /// Marks the connection to be discarded when the guard drops.
+    /// Marks the connection to be discarded when the guard drops. A connection
+    /// whose commit has no answer goes on waiting for it: a transaction that is
+    /// dropped inside its commit discards its connection too.
     pub(crate) fn discard(&mut self) {
-        self.disposition = Disposition::Discard;
+        self.disposition = match self.disposition {
+            Disposition::Reusable | Disposition::Discard => Disposition::Discard,
+            Disposition::CommitWaits => Disposition::CommitWaits,
+        };
     }
 
     /// Records that another task sent a cancel request to the
@@ -2289,8 +2318,19 @@ impl PooledConnection {
         statement: &'static str,
         outcome: BoundedOutcome<T>,
     ) -> Result<T, StatementFailure> {
-        use super::statement_sites::AfterReply;
         let answer = self.settle(statement, outcome);
+        self.answer_at_its_site(statement, answer).await
+    }
+
+    /// Tests only: `answer` as the watch of this database says
+    /// ([`Self::settle_at_its_site`]).
+    #[cfg(test)]
+    async fn answer_at_its_site<T>(
+        &mut self,
+        statement: &'static str,
+        answer: Result<T, StatementFailure>,
+    ) -> Result<T, StatementFailure> {
+        use super::statement_sites::AfterReply;
         match std::mem::replace(&mut self.after_reply, AfterReply::Give) {
             AfterReply::Give => answer,
             AfterReply::HoldThenGive(hold) => {
@@ -2326,10 +2366,12 @@ impl PooledConnection {
     /// Refuses to send on a discarded or closed connection.
     fn ensure_usable(&mut self, statement: &'static str) -> Result<(), StatementFailure> {
         match (self.disposition, self.pooled().client.is_closed()) {
-            (Disposition::Discard, _) => Err(StatementFailure::NotSent {
-                statement,
-                cause: NotSentCause::ConnectionDiscarded,
-            }),
+            (Disposition::Discard | Disposition::CommitWaits, _) => {
+                Err(StatementFailure::NotSent {
+                    statement,
+                    cause: NotSentCause::ConnectionDiscarded,
+                })
+            }
             (Disposition::Reusable, true) => {
                 self.discard();
                 Err(StatementFailure::NotSent {
@@ -2355,8 +2397,7 @@ impl PooledConnection {
 
     /// Runs one transaction-control command (simple query protocol, no
     /// parameters) within `deadline`, with the same three outcomes as a
-    /// statement. A `COMMIT` that has no reply at its deadline and its cancel
-    /// grace is `OutcomeUnknown`.
+    /// statement. A `COMMIT` is never cancelled ([`Self::commit_command`]).
     pub(crate) async fn command(
         &mut self,
         command: TransactionCommand,
@@ -2366,14 +2407,65 @@ impl PooledConnection {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.before_statement(name).await?;
+        let text = command.text(self.pooled().idle_bound_at_begin, deadline);
+        if let TransactionCommand::Commit(returns) = command {
+            return self.commit_command(name, &text, returns, deadline).await;
+        }
         let bounding = self.bounding(name, deadline)?;
         self.start_run();
-        let text = command.text(self.pooled().idle_bound_at_begin, deadline);
         let outcome = run_bounded(run_command(&self.pooled().client, &text), bounding).await;
         #[cfg(not(test))]
         let answer = self.settle(name, outcome);
         #[cfg(test)]
         let answer = self.settle_at_its_site(name, outcome).await;
+        answer
+    }
+
+    /// Runs the commit command `text` within `deadline`, and never cancels it.
+    ///
+    /// The command of a transaction that owes permits first runs a statement
+    /// that can wait for a lock. The server ends that statement at the deadline
+    /// (the command sets the limit), so the answer has [`CANCEL_GRACE`] more to
+    /// come.
+    ///
+    /// Errors: `NotSent` when the deadline passed before the command;
+    /// `StatementRefused`: nothing committed; `OutcomeUnknown`: the reply was
+    /// lost, or it did not come in time
+    /// ([`UnknownOutcomeCause::CommitNotAnswered`]). After the last one, and
+    /// after a drop of this future, the connection waits for the answer
+    /// ([`kept_commits`]).
+    async fn commit_command(
+        &mut self,
+        name: &'static str,
+        text: &str,
+        returns: PermitReturns,
+        deadline: WorkDeadline,
+    ) -> Result<(), StatementFailure> {
+        let left = self.time_left(name, deadline)?;
+        let bound = deadline.statement_bound();
+        let (wait, refused_at_limit) = match returns {
+            PermitReturns::AtOnce => (left, CancelContext::NotCancelled),
+            PermitReturns::OwedUntilCommit => (
+                left.saturating_add(CANCEL_GRACE),
+                CancelContext::CancelledAfter(bound),
+            ),
+        };
+        self.start_run();
+        self.disposition = Disposition::CommitWaits;
+        let command = run_command(&self.pooled().client, text);
+        let answer = match tokio::time::timeout(wait, command).await {
+            Ok(Ok(())) => self.settle(name, BoundedOutcome::Completed(Ok(()))),
+            Ok(Err(attempt)) => {
+                self.disposition = Disposition::Reusable;
+                Err(self.classify(name, attempt, refused_at_limit))
+            }
+            Err(_elapsed) => Err(StatementFailure::OutcomeUnknown {
+                statement: name,
+                cause: UnknownOutcomeCause::CommitNotAnswered { bound },
+            }),
+        };
+        #[cfg(test)]
+        let answer = self.answer_at_its_site(name, answer).await;
         answer
     }
 
@@ -2919,19 +3011,28 @@ impl PooledConnection {
         statement: &'static str,
         deadline: WorkDeadline,
     ) -> Result<Bounding, StatementFailure> {
-        let Some(left) = deadline.statement_left() else {
-            return Err(StatementFailure::NotSent {
-                statement,
-                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
-                    role: self.plan.role,
-                    waited: Duration::ZERO,
-                }),
-            });
-        };
         Ok(Bounding::CancelAfter {
-            left,
+            left: self.time_left(statement, deadline)?,
             bound: deadline.statement_bound(),
             target: Box::new(self.cancel_target()),
+        })
+    }
+
+    /// The time that `deadline` leaves for `statement`.
+    ///
+    /// Errors: `NotSent` (a checkout `TimedOut`) when the deadline passed
+    /// before the statement; nothing was sent.
+    fn time_left(
+        &self,
+        statement: &'static str,
+        deadline: WorkDeadline,
+    ) -> Result<Duration, StatementFailure> {
+        deadline.statement_left().ok_or(StatementFailure::NotSent {
+            statement,
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
+                role: self.plan.role,
+                waited: Duration::ZERO,
+            }),
         })
     }
 
@@ -3088,6 +3189,7 @@ fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
 /// | `Reusable` | `NotPossible` | `EvictOnReturn` | out of the pool now ([`close_out_of_pool`]); counted |
 /// | `Reusable` | `Possible` | either | out of the pool now; not counted (the request could end a statement of the next checkout) |
 /// | `Discard` | either | either | out of the pool now; not counted (the failure, or the drop of a run before its end, discarded it) |
+/// | `CommitWaits` | either | either | waits for the answer in its place ([`kept_commits`]); then back to the pool, or out of it as a `Reusable` one of its row |
 impl Drop for PooledConnection {
     fn drop(&mut self) {
         let Some(mut object) = self.object.take() else {
@@ -3108,6 +3210,23 @@ impl Drop for PooledConnection {
             }
             (Disposition::Reusable, LateCancel::Possible, _) | (Disposition::Discard, _, _) => {
                 close_out_of_pool(object);
+            }
+            (Disposition::CommitWaits, late_cancel, fit) => {
+                let after = match (late_cancel, fit) {
+                    (LateCancel::NotPossible, PayloadFit::WithinLimit) => {
+                        AfterTheAnswer::BackToPool
+                    }
+                    (LateCancel::NotPossible, PayloadFit::EvictOnReturn(_))
+                    | (LateCancel::Possible, _) => AfterTheAnswer::OutOfPool,
+                };
+                kept_commits::keep_until_answered(
+                    object,
+                    std::mem::replace(&mut self.permit, GatePermit::NotGated),
+                    after,
+                    self.pool_closing.clone(),
+                    self.home,
+                    self.plan.role,
+                );
             }
         }
     }
@@ -3330,6 +3449,12 @@ where
         }
     }
 }
+
+mod kept_commits;
+use kept_commits::AfterTheAnswer;
+
+#[cfg(test)]
+mod kept_commit_tests;
 
 #[cfg(test)]
 mod eviction_tests;
