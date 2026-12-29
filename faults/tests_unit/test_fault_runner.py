@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import tomllib
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -85,12 +86,29 @@ from faults.runner.safety import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_PATH = REPO_ROOT / 'faults' / 'manifest.toml'
+# What no active promise of spec/model/promises.toml states. A name leaves this set when a promise states it.
+WITHOUT_A_PROMISE = frozenset(
+    {
+        'async-failover-loss-bounded',
+        'cancel',
+        'connection-bounds',
+        'db-clock',
+        'fencing-token',
+        'liveness-after-failover',
+        'pooler-support',
+        'retention-horizons',
+        'schema-version-gate',
+        'send-resend-same-task',
+        'sync-replication-no-loss',
+        'type-contract',
+    },
+)
 
 
 def _sample_entry(
     *,
-    cell: str = 'task-end-once/fence-logic',
-    guarantee: str = 'task-end-once',
+    cell: str = 'E3/fence-logic',
+    guarantee: str = 'C20',
     client: ClientKind = ClientKind.CORE,
     runner: RunnerKind = RunnerKind.PYTEST,
     entry_id: str = 'clients/python/tests/unit/test_workflow_limits.py::TestNodeLimit::test_a_spec_over_the_limit_raises_hrs_038',
@@ -113,51 +131,49 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
     assert isinstance(res, Ok), res
     manifest = res.value
 
-    # 44 catalog guarantees + send-in (4 cells) + D26p of spec/model/promises.toml (2 cells)
-    assert len(manifest.guarantees) == 46
-    assert 'task-end-once' in manifest.guarantees
-    assert 'send-in' in manifest.guarantees
-    assert 'type-contract' in manifest.guarantees
+    # 73 promises of spec/model/promises.toml and the 12 names of WITHOUT_A_PROMISE
+    assert len(manifest.guarantees) == 85
 
-    # Every cell in the matrix (189 distinct cells after retiring the 17
+    # Every cell in the matrix (195 distinct cells after retiring the 17
     # 0.8.2 rows L14, L18*, L23, L29-L35 and adding core baseline, task-path,
     # wake-up, lost-reply repeat, refused begin, rerun token and suspend race proof cells), deriving each cell's
     # kind from every entry in that cell.
     cell_kind_by_cell = cell_kinds_by_cell(manifest.entries)
 
-    assert len(cell_kind_by_cell) == 189
+    assert len(cell_kind_by_cell) == 195
     kind_counts = Counter(cell_kind_by_cell.values())
-    assert kind_counts[CellKind.ROW] == 78
+    assert kind_counts[CellKind.ROW] == 79
     assert kind_counts[CellKind.ROW_CALIBRATION] == 3
-    assert kind_counts[CellKind.LINK] == 108
+    assert kind_counts[CellKind.LINK] == 113
     assert kind_counts[CellKind.SUITE_GAP] == 0
     assert kind_counts[CellKind.UNMAPPED] == 0
 
     # Cells that are fully LINK stay LINK; cells with any deferred missing
     # entry take the gap kind regardless of entry order.
-    assert cell_kind_by_cell['worker-fails-closed/lock-fast'] is CellKind.LINK
-    assert cell_kind_by_cell['worker-fails-closed/sql-faults'] is CellKind.LINK
-    assert cell_kind_by_cell['owner-gone-rule/logic'] is CellKind.LINK
-    assert cell_kind_by_cell['partition-coverage/detach'] is CellKind.LINK
+    assert cell_kind_by_cell['L5/lock-fast'] is CellKind.LINK
+    assert cell_kind_by_cell['L5/sql-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['L1/logic'] is CellKind.LINK
+    assert cell_kind_by_cell['H2/detach'] is CellKind.LINK
     assert cell_kind_by_cell['schema-version-gate/refusal'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/isolated'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/solo-probation-and-fresh-confirm'] is CellKind.LINK
-    assert cell_kind_by_cell['no-overlapping-attempts/in-worker'] is CellKind.LINK
-    assert cell_kind_by_cell['child-containment/parent-death'] is CellKind.LINK
-    assert cell_kind_by_cell['rerun-in-caller-tx/commit-rollback'] is CellKind.LINK
-    assert cell_kind_by_cell['unstarted-is-not-a-crash/lost-begin-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['task-end-once/live-output-chunk-fence'] is CellKind.LINK
-    assert cell_kind_by_cell['send-in/app-outbox-relay-crash-recovery'] is CellKind.LINK
-    assert cell_kind_by_cell['caps-and-priority/run-limit-concurrency-and-grow'] is CellKind.LINK
-    assert cell_kind_by_cell['task-end-survives-outage/kill-in-finalize'] is CellKind.ROW
-    assert cell_kind_by_cell['workflow-cancel/crash-while-draining'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/wire-faults'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/reply-reset'] is CellKind.ROW
-    assert cell_kind_by_cell['workflow-terminates/reconcile'] is CellKind.LINK
-    assert cell_kind_by_cell['workflow-start-once/lost-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['cancel/per-mode'] is CellKind.LINK
-    assert cell_kind_by_cell['node-advance-once/lost-reply'] is CellKind.LINK
-    assert cell_kind_by_cell['pause-resume/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['X1/isolated'] is CellKind.LINK
+    assert cell_kind_by_cell['R14/solo-probation-and-fresh-confirm'] is CellKind.LINK
+    assert cell_kind_by_cell['R15/in-worker'] is CellKind.LINK
+    assert cell_kind_by_cell['L11/parent-death'] is CellKind.LINK
+    assert cell_kind_by_cell['O22p/commit-rollback'] is CellKind.LINK
+    assert cell_kind_by_cell['C8/lost-begin-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['C20/live-output-chunk-fence'] is CellKind.LINK
+    assert cell_kind_by_cell['O18p/app-outbox-relay-crash-recovery'] is CellKind.LINK
+    assert cell_kind_by_cell['R08p/run-limit-concurrency-and-grow'] is CellKind.LINK
+    assert cell_kind_by_cell['L2/kill-in-finalize'] is CellKind.ROW
+    assert cell_kind_by_cell['G9/crash-while-draining'] is CellKind.LINK
+    assert cell_kind_by_cell['D03p/wire-faults'] is CellKind.LINK
+    assert cell_kind_by_cell['RR1/reply-reset'] is CellKind.ROW
+    assert cell_kind_by_cell['R28p/reconcile'] is CellKind.LINK
+    assert cell_kind_by_cell['G4/reconcile'] is CellKind.LINK
+    assert cell_kind_by_cell['R03p/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['C16/per-mode'] is CellKind.LINK
+    assert cell_kind_by_cell['R14p/lost-reply'] is CellKind.LINK
+    assert cell_kind_by_cell['R38p/lost-reply'] is CellKind.LINK
 
     # Retired monolithic L1 id and retired 0.8.2 rows must not linger on any entry.
     assert all(e.id != 'L1' for e in manifest.entries)
@@ -183,9 +199,21 @@ def test_real_manifest_loads_with_expected_guarantee_and_cell_counts() -> None:
         'perennial-core --exact sql_tests::release_line_sql::single_session_cases',
     )
     assert all(not any(e.id == r for r in retired_entry_ids) for e in manifest.entries)
-    lock_entries = [e for e in manifest.entries if e.cell == 'task-end-survives-outage/lock']
+    lock_entries = [e for e in manifest.entries if e.cell == 'L4/lock']
     assert len(lock_entries) == 1
     assert lock_entries[0].id == 'L1-lock'
+
+
+def test_every_guarantee_is_an_active_promise_or_a_name_without_one() -> None:
+    manifest = load_manifest(MANIFEST_PATH)
+    assert isinstance(manifest, Ok), manifest
+    promises = tomllib.loads((REPO_ROOT / 'spec' / 'model' / 'promises.toml').read_text(encoding='utf-8'))['promises']
+    active = {promise['id'] for promise in promises if promise['status'] != 'retired'}
+    listed = set(manifest.value.guarantees)
+
+    assert listed - active == WITHOUT_A_PROMISE
+    assert listed == {entry.guarantee for entry in manifest.value.entries}
+    assert [entry.cell for entry in manifest.value.entries if not entry.cell.startswith(f'{entry.guarantee}/')] == []
 
 
 def test_derive_cell_kind_uses_every_entry() -> None:
@@ -283,12 +311,12 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
 
     scoped_core = select_entries(
         manifest,
-        SelectGuarantee(guarantees=('worker-fails-closed',), client=ClientKind.CORE),
+        SelectGuarantee(guarantees=('L5',), client=ClientKind.CORE),
     )
     assert isinstance(scoped_core, Ok)
     assert scoped_core.value
     assert {e.client for e in scoped_core.value} == {ClientKind.CORE}
-    assert {e.guarantee for e in scoped_core.value} == {'worker-fails-closed'}
+    assert {e.guarantee for e in scoped_core.value} == {'L5'}
 
     unknown = select_entries(manifest, SelectGuarantee(guarantees=('no-such-guarantee',)))
     assert isinstance(unknown, Err)
@@ -301,7 +329,7 @@ def test_select_entries_client_includes_core_and_excludes_other_clients() -> Non
     # --all cannot be combined with --client or --guarantee
     assert run_cli(['--all', '--client', 'core'], repo_root=REPO_ROOT, env={}) == EXIT_USAGE_OR_REFUSED
     assert (
-        run_cli(['--all', '--guarantee', 'worker-fails-closed'], repo_root=REPO_ROOT, env={})
+        run_cli(['--all', '--guarantee', 'L5'], repo_root=REPO_ROOT, env={})
         == EXIT_USAGE_OR_REFUSED
     )
 
@@ -827,9 +855,9 @@ def test_cli_refuses_execution_without_opt_in_and_allows_resolve_only_with_empty
     mini = tmp_path / 'mini.toml'
     mini.write_text(
         'version = 1\n'
-        'guarantees = ["workflow-limits"]\n\n'
+        'guarantees = ["W5"]\n\n'
         '[[entry]]\n'
-        'cell = "workflow-limits/depth-nodes"\nguarantee = "workflow-limits"\n'
+        'cell = "W5/depth-nodes"\nguarantee = "W5"\n'
         'client = "typescript"\nrunner = "ts-unit"\n'
         'id = "clients/typescript/tests/e2e/thread_seat_isolation_live.test.ts::a child of a CLI worker ends with its parent while a seat body runs"\n'
         'requires = []\nkind = "LINK"\n',

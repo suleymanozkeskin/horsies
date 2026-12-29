@@ -464,9 +464,9 @@ def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     assert 'pg-faketime' in execute_text and 'config' in execute_text and '--services' in execute_text
 
     expected_cells = {
-        'L19-claim-loss': 'no-overlapping-attempts/db-clock-forward',
-        'L19-db-forward': 'db-clock/db-forward',
-        'L19-schedule-slot': 'schedule-slot-once/clock',
+        'L19-claim-loss': 'L17/db-clock-forward',
+        'L19-db-forward': 'L1/db-forward',
+        'L19-schedule-slot': 'SC3/clock',
     }
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded

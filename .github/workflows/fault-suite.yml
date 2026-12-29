@@ -107,11 +107,11 @@ jobs:
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
-            --guarantee worker-fails-closed,owner-gone-rule,beats-independent-of-task-code,drain-on-stop,connection-bounds,config-refused-at-boot,type-contract \
+            --guarantee L5,R7,L10,L12,connection-bounds,K12,type-contract,L1 \
             --client core \
             --assert-all-green
           uv run --with "psycopg[binary]" python faults/run \
-            --guarantee partition-coverage,schema-version-gate,retention-horizons,db-clock \
+            --guarantee SC6,C13,schema-version-gate,H2,H11,S9,H1,retention-horizons \
             --client core
 
   core-task-path-faults:
@@ -181,7 +181,7 @@ jobs:
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
-            --guarantee task-end-once,task-end-survives-outage,crash-retry-bounded,unstarted-is-not-a-crash,crash-detected,child-containment,timeout-per-mode,cancel,send-resend-same-task,send-key-once,send-refused-writes-nothing,send-in,rerun-in-caller-tx,schedule-slot-once,schedule-catch-up,caps-and-priority \
+            --guarantee E3,C20,R1,R8,C8,R15,X1,R14,R16,C16,cancel,P8-8,send-resend-same-task,S6,P8-9,S1,O18p,O22p,SC2,SC3,SC5,SC9,C4,R08p,L2 \
             --client core \
             --assert-all-green
 
@@ -254,11 +254,11 @@ jobs:
           PERENNIAL_TEST_DATABASE_PREFIX: perennial_fault_
         run: |
           uv run --with "psycopg[binary]" python faults/run \
-            --guarantee node-advance-once,pause-resume,workflow-limits \
+            --guarantee D03p,R14p,D01p,G6,G8,R38p,W5 \
             --client core \
             --assert-all-green
           uv run --with "psycopg[binary]" python faults/run \
-            --guarantee workflow-start-once,workflow-terminates \
+            --guarantee R03p,D60p,R28p,G4 \
             --client core
 
   python-wheel:

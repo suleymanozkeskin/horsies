@@ -18,11 +18,11 @@ Per-cell manifest rows produced by this module:
   ``AttemptRecordCompleted`` for an un-replicated end, keeps the end held across fenced primary
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
   zero worker restarts.
-- ``L24-regain`` (``liveness-after-failover/regain``): proves worker and reaper survive and
+- ``L24-regain`` (``L4/regain``): proves worker and reaper survive and
   regain strictly newer liveness generations within ``RB`` across an outage in ``(O + margin, T)``.
   On ``fast`` (``T=8s <= O=17s``), reports ``INCONCLUSIVE`` when healthy because ``T`` cannot
   separate from ``O``.
-- ``L24-owner-gone`` (``owner-gone-rule/failover``): repoints ``reaper`` + producer first while
+- ``L24-owner-gone`` (``L1/failover``): repoints ``reaper`` + producer first while
   keeping ``worker`` partitioned past ``check_interval + margin`` (and inside ``(O + margin, T)``
   on ``default-bounds``), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
   standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
@@ -30,7 +30,7 @@ Per-cell manifest rows produced by this module:
 - ``L25-no-loss`` (``sync-replication-no-loss/long-failover``): paired async control + profile-derived
   latency-``D`` sync commit probes (plain send, keyed send, task end, workflow advance) across a
   long failover past ``exit_upper_bound_s``.
-- ``L25-past-bound`` (``liveness-after-failover/past-bound``): proves worker holding only ended
+- ``L25-past-bound`` (``L5/past-bound``): proves worker holding only ended
   bodies self-stops with exit ``5`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]``
   (from 0.9.0 ``self_stop_after`` and ``beat_interval``) and peer reaper declares it dead after
   ``death_span`` and recovers both tasks as ``FAILED`` / ``ATTEMPT_LOST_WITH_WORKER`` strictly

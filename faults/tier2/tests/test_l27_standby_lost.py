@@ -1,7 +1,7 @@
 """Tier 2 Fault Row L27: synchronous standby stopped at commit (``ReplicationWaitCancelled``).
 
 Proves both matrix cells independently with zero shared verdict coloring:
-- ``L27-task-end`` (``task-end-survives-outage/standby-lost``): stopping ``pg-standby`` while
+- ``L27-task-end`` (``L4/standby-lost``): stopping ``pg-standby`` while
   ``ISOLATED`` tasks finish causes end writes (initial commit and replay) to block in
   ``SyncRepWaitForLSN`` and cancel on the server clock within ``[deadline - tolerance, deadline + E]``
   (recording per-waiter cancel-to-reply times and cancelled-commit count per run). Although
@@ -373,7 +373,7 @@ def _sample_waiters_once_on_conn(
 
 
 # --------------------------------------------------------------------------- #
-# L27-task-end (task-end-survives-outage/standby-lost)
+# L27-task-end (L4/standby-lost)
 # --------------------------------------------------------------------------- #
 
 

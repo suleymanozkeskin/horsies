@@ -1,6 +1,7 @@
 """Tier 2 Fault Row L49: synchronous failover under load through PgBouncer (4 workers x 16 seats).
 
-Covers four independent sub-case rows under ``task-end-survives-outage/failover-under-load``:
+Covers four independent sub-case rows under ``L4/failover-under-load`` (1, 2) and
+``L5/failover-under-load`` (3, 4):
 1. ``L49-bytes-fill`` (variant a): 4 MiB (fast) / 32 MiB (default) results; bytes fill first;
    the claim gate closes at 8 held ends per worker (free budget below one share); the memory of
    each worker parent within its holding, flush and post-drain bounds (``VmRSS`` on
