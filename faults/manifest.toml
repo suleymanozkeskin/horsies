@@ -4941,3 +4941,83 @@ requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
 note = "Both at once, 200 rounds."
+
+[[entry]]
+cell = "pooler-support/scenarios"
+guarantee = "pooler-support"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_01_order_intake_in_the_applications_own_transaction"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: a send, a start, a keyed start, a signal and a keyed send in a caller transaction, committed and rolled back."
+
+[[entry]]
+cell = "pooler-support/scenarios"
+guarantee = "pooler-support"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_sig_06_signal_at_suspend.py::test_sig_06_a_signal_that_waits_for_the_suspend_of_its_run_starts_the_next_wake_up"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: a signal that meets the suspend of its run."
+
+[[entry]]
+cell = "pooler-support/scenarios"
+guarantee = "pooler-support"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_dur_02_ledger.py::test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transaction"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: database steps of a durable function, and a worker kill in the open transaction."
+
+[[entry]]
+cell = "pooler-support/scenarios"
+guarantee = "pooler-support"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_ctl_04_reviews.py::test_ctl_04_task_cancel_scopes_on_runs_that_a_durable_function_made"
+requires = ["postgres-createdb", "pgbouncer"]
+kind = "LINK"
+note = "Through the pool: the cancel of a waiting and of a running task."
+
+[[entry]]
+cell = "task-end-survives-outage/boundaries"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_sent_again_beside_its_first_statement_that_still_runs_is_stored_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The connection dies while the server is inside the end statement; the worker sends the end again beside it."
+
+[[entry]]
+cell = "task-end-survives-outage/boundaries"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_an_end_whose_answer_is_lost_twice_is_stored_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The end commits and its answer is lost; the answer to the repeat is lost too."
+
+[[entry]]
+cell = "task-end-survives-outage/boundaries"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_of_the_two_ends"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The database comes back from 1 s before to 1 s after the self-stop: the end is stored, or the attempt is lost and the next one runs, never both."
+
+[[entry]]
+cell = "task-end-survives-outage/boundaries"
+guarantee = "task-end-survives-outage"
+client = "python"
+runner = "pytest"
+id = "clients/python/tests/e2e/scenarios/test_flt_11_end_write_losses.py::test_flt_11_a_recovery_that_loses_the_answer_to_its_own_write_ends_the_lost_attempt_once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "The recovering worker commits the end of a lost attempt and loses the answer."

@@ -125,6 +125,7 @@ import { PROFILE as manyOpenStepsProfile, WORKER_NAME as manyOpenStepsWorkerName
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
 import { installNoticeHandlers } from "./programs/console.ts";
+import { scenarioDatabase } from "./topology.ts";
 import { BUILD_VARIABLE as DEPLOY_CHECK_BUILD_VARIABLE, PERMIT_BUILD as DEPLOY_CHECK_PERMIT_BUILD, SHARED_WORKER_BUILD as DEPLOY_CHECK_SHARED_WORKER_BUILD, URL_VARIABLE as DEPLOY_CHECK_URL_VARIABLE, program as deployCheckProgram, registrarWorker as deployCheckRegistrarWorker, sharedAsyncWorker as deployCheckSharedAsyncWorker } from "./programs/deploy_check.ts";
 import { program as fulfilmentProgram, uniform as fulfilmentUniform, workerProfile as fulfilmentWorkerProfile } from "./programs/fulfilment.ts";
 import { BUILD_VARIABLE as LOANS_BUILD_VARIABLE, program as loansProgram, workerName as loansWorkerName, workerProfile as loansWorkerProfile } from "./programs/loans.ts";
@@ -1378,7 +1379,7 @@ const databaseUrl = scenarioName === "deploy_check"
   : (process.env["DATABASE_URL"] ?? "");
 
 const created = Perennial.create(definitions, {
-  database: { url: databaseUrl },
+  database: scenarioDatabase(databaseUrl),
   ...(built.worker === undefined ? {} : { worker: built.worker }),
   ...(built.scheduler === undefined ? {} : { scheduler: built.scheduler }),
   ...(built.telemetry === undefined ? {} : { telemetry: built.telemetry }),
