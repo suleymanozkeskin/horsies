@@ -2435,7 +2435,7 @@ def test_l49_compose_manifest_plan_and_readme_contracts() -> None:
     assert not re.search(r'^\s*ports\s*:', compose_text, re.MULTILINE)
     for svc in ('pgbouncer-l49:', 'l49-wire-tap:', *(f'{s}:' for s in L49_SERVICES)):
         assert svc in compose_text
-    assert 'ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:' in compose_text
+    assert 'ghcr.io/suleymanozkeskin/perennial/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     for i in range(1, L49_WORKER_COUNT + 1):
         assert f'@l49-wire-tap:16432/perennial_faults?sslmode=disable&application_name=fault_l49_w{i}\n' in compose_text
 

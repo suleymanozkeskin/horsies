@@ -5,61 +5,61 @@
       "source": "docker.io/library/postgres",
       "tag": "16",
       "digest": "sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/postgres"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/postgres"
     },
     {
       "source": "docker.io/library/postgres",
       "tag": "17",
       "digest": "sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/postgres"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/postgres"
     },
     {
       "source": "docker.io/library/postgres",
       "tag": "18",
       "digest": "sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/postgres"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/postgres"
     },
     {
       "source": "docker.io/edoburu/pgbouncer",
       "tag": "v1.24.1-p1",
       "digest": "sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/pgbouncer"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/pgbouncer"
     },
     {
       "source": "docker.io/oven/bun",
       "tag": "1.4.4-debian",
       "digest": "sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/bun"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/bun"
     },
     {
       "source": "docker.io/oven/bun",
       "tag": "1.4.4-alpine",
       "digest": "sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/bun"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/bun"
     },
     {
       "source": "docker.io/library/node",
       "tag": "26.13.1-trixie-slim",
       "digest": "sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/node"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/node"
     },
     {
       "source": "docker.io/library/node",
       "tag": "26.13.1-alpine3.23",
       "digest": "sha256:39d8c143e60e99ae98f014bebea1e72fc96d3c9bdf9504bc3a27af5c05bfa39f",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/node"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/node"
     },
     {
       "source": "docker.io/library/python",
       "tag": "3.13-slim-trixie",
       "digest": "sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/python"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/python"
     },
     {
       "source": "docker.io/library/python",
       "tag": "3.13-alpine",
       "digest": "sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e",
-      "copy": "ghcr.io/suleymanozkeskin/horsies/python"
+      "copy": "ghcr.io/suleymanozkeskin/perennial/python"
     }
   ]
 }
