@@ -5,10 +5,10 @@ API; ``compose.yaml`` uses ``init: true`` so the worker parent is not PID 1),
 keeping all four child processes unfrozen across every execution mode and both
 crash policies:
 
-1. ``isolated_retryable`` (``ISOLATED``, ``retry_for=[WORKER_CRASHED]``)
+1. ``isolated_retryable`` (``ISOLATED``, retries a lost attempt)
 2. ``isolated_default_policy`` (``ISOLATED``, default no-retry policy)
-3. ``shared_async`` (``SHARED_ASYNC``, ``retry_for=[WORKER_CRASHED]``)
-4. ``shared_thread`` (``SHARED_THREAD``, ``retry_for=[WORKER_CRASHED]``)
+3. ``shared_async`` (``SHARED_ASYNC``, retries a lost attempt)
+4. ``shared_thread`` (``SHARED_THREAD``, retries a lost attempt)
 
 Two ``@pytest.mark.asyncio`` tests execute the two run-lease phases and emit
 one independent ``RowRecord`` verdict per ``(phase, mode)`` (8 manifest IDs):
@@ -17,7 +17,7 @@ one independent ``RowRecord`` verdict per ``(phase, mode)`` (8 manifest IDs):
   ``SIGSTOP``s the parent; proves every child self-terminates with exit code
   ``83`` inside ``[lower_bound, upper_bound]`` strictly before attempt 2's
   PostgreSQL ``started_at`` (minus named margin) with zero overlap, exact
-  post-``SIGCONT`` parent exit ``79`` (0 restarts), and immutable attempt-1
+  post-``SIGCONT`` parent exit ``5`` (0 restarts), and immutable attempt-1
   history.
 - ``before-first-beat``: ``SIGSTOP``s the parent before the first runner beat
   pass (``0`` runner heartbeats in ``perennial_heartbeats``); proves run-frame

@@ -19,12 +19,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use super::child_start::ChildStartHook;
 use crate::check::CheckText;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::core::TaskRegistry;
 use crate::host::DurableContextHandle;
 use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};

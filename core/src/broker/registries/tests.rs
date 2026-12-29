@@ -153,41 +153,33 @@ pub(super) fn simple_version(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn retention_kind_leaf_days_bounds_and_formula() {
-    assert_eq!(
-        RetentionKind::Period { days: 1 }.leaf_days().unwrap(),
-        Some(1)
-    );
-    assert_eq!(
-        RetentionKind::Period { days: 16 }.leaf_days().unwrap(),
-        Some(1)
-    );
-    assert_eq!(
-        RetentionKind::Period { days: 17 }.leaf_days().unwrap(),
-        Some(2)
-    );
-    assert_eq!(
-        RetentionKind::Period { days: 100 }.leaf_days().unwrap(),
-        Some(7)
-    );
-    assert_eq!(
-        RetentionKind::Period { days: 18_250 }.leaf_days().unwrap(),
-        Some(1_141)
-    );
-    assert_eq!(RetentionKind::Forever.leaf_days().unwrap(), None);
+fn an_unknown_stored_code_keeps_its_column_its_code_and_its_text() {
+    let unknown = UnknownStoredCode {
+        column: "when_full",
+        code: 9,
+    };
+    let refused = RegistrationError::from(unknown);
+    assert_eq!(refused.to_string(), unknown.to_string());
+    assert!(matches!(
+        refused,
+        RegistrationError::StoredCodeUnexpected {
+            column: "when_full",
+            code: 9,
+        }
+    ));
+}
 
-    assert!(matches!(
-        RetentionKind::Period { days: 0 }.leaf_days(),
-        Err(RegistrationError::InvalidDeclaration(_))
-    ));
-    assert!(matches!(
-        RetentionKind::Period { days: -5 }.leaf_days(),
-        Err(RegistrationError::InvalidDeclaration(_))
-    ));
-    assert!(matches!(
-        RetentionKind::Period { days: 18_251 }.leaf_days(),
-        Err(RegistrationError::InvalidDeclaration(_))
-    ));
+#[test]
+fn a_retention_period_out_of_range_is_an_invalid_declaration() {
+    let refused = RegistrationError::from(RetentionPeriodOutOfRange { days: 0 });
+    assert!(
+        matches!(
+            &refused,
+            RegistrationError::InvalidDeclaration(text)
+                if text == "retention period_days 0 out of range 1..=18250"
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

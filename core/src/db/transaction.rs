@@ -46,11 +46,11 @@ use super::deadline::{WorkDeadline, WORST_END_AFTER_DEADLINE};
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::idle_transaction::IdleBoundAtBegin;
+use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
+use super::retention_class_cache::RetentionClassCache;
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
-use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
-use crate::broker::retention_class_cache::RetentionClassCache;
-use crate::core::history::rerun::SqlStateOf;
+use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -807,10 +807,10 @@ impl Transaction<'_> {
     /// in [`Transaction::query`].
     pub(crate) async fn run_schema_change(
         &mut self,
-        change: &SchemaChange<'_>,
+        change: &SqlScript,
         lock: &InstallLockHeld,
     ) -> Result<(), StatementFailure> {
-        let name = change.script().name();
+        let name = change.name();
         self.ensure_open(name)?;
         let result = self
             .connection
@@ -862,7 +862,7 @@ impl Transaction<'_> {
                 }
                 if result.is_ok() {
                     if let Some(rows) = span_rows {
-                        crate::telemetry::hierarchy::submit_commit_spans(&rows);
+                        crate::telemetry::hierarchy::commit::submit_commit_spans(&rows);
                     }
                 }
                 result
@@ -967,7 +967,7 @@ impl Transaction<'_> {
     async fn read_span_rows(
         &mut self,
         deadline: WorkDeadline,
-    ) -> Option<crate::telemetry::hierarchy::CommitSpanRows> {
+    ) -> Option<crate::telemetry::hierarchy::commit::CommitSpanRows> {
         let (run_id, class) = self.span_watch?;
         if !crate::telemetry::hierarchy::has_sink() {
             return None;
@@ -975,8 +975,10 @@ impl Transaction<'_> {
         let TransactionState::Open = self.state else {
             return None;
         };
-        match crate::telemetry::hierarchy::read_commit_span_rows_in(self, run_id, class, deadline)
-            .await
+        match crate::telemetry::hierarchy::commit::read_commit_span_rows_in(
+            self, run_id, class, deadline,
+        )
+        .await
         {
             Ok(rows) => Some(rows),
             Err(error) => {

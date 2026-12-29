@@ -35,6 +35,11 @@ use crate::core::task::{RawTaskResult, RefusedOutcome, RegisteredTask, TaskError
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::code::{AppCode, DatabaseStepBody};
 use crate::host::returned_output::{code_of_fault, output_refused_message};
+use crate::host::running_body::host_seat::run_on_host_seat;
+use crate::host::running_body::run_work::{
+    current_run, run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope, HostWork,
+    RunCancelSignal, RunHandleRefused,
+};
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
@@ -43,9 +48,6 @@ use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
 use crate::refusal::ids::{TaskRunId, WorkflowRunId};
 use crate::refusal::RegisteredName;
-use crate::worker::executor::child_host::{
-    current_run, run_on_host_seat, HostWork, RunCancelSignal, RunHandleRefused,
-};
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
@@ -299,8 +301,8 @@ async fn run_task_body(
             }
         }
         RegisteredTask::Blocking { task, .. } => {
-            let scope_attempt = crate::worker::executor::child_host::run_task_attempt().ok();
-            let scope_cancel = crate::worker::executor::child_host::run_cancel_signal().ok();
+            let scope_attempt = run_task_attempt().ok();
+            let scope_cancel = run_cancel_signal().ok();
             let held = hold_blocking_body()?;
             let runtime = tokio::runtime::Handle::current();
             let joined = tokio::task::spawn_blocking(move || {
@@ -313,11 +315,7 @@ async fn run_task_body(
                 run_on_host_seat(&on, task.as_ref(), &signal, tell, || {
                     match (scope_attempt, scope_cancel) {
                         (Some(run_attempt), Some(cancel)) => {
-                            crate::worker::executor::child_host::with_blocking_inline_step_scope(
-                                run_attempt,
-                                cancel,
-                                run,
-                            )
+                            with_blocking_inline_step_scope(run_attempt, cancel, run)
                         }
                         _ => run(),
                     }

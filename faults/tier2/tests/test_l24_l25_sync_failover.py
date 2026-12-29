@@ -1,7 +1,7 @@
 """Tier 2 Fault Rows L24 and L25: synchronous PostgreSQL failover below tolerance and past regain bound.
 
 Per-cell manifest rows produced by this module:
-- ``L24-no-loss`` (``sync-replication-no-loss/short-failover``): pairs an async control
+- ``L24-no-loss`` (``P13/short-failover``): pairs an async control
   (``synchronous_standby_names=''`` with profile-derived latency toxic ``D`` on ``pg-repl``,
   ``D = min(2500 ms, end_write_deadline_ms - 350 ms)`` — ``650 ms`` on ``fast``, ``2500 ms`` on
   ``default-bounds`` — losing all 4 commit kinds) against synchronous failover (same toxic ``D``,
@@ -11,26 +11,26 @@ Per-cell manifest rows produced by this module:
   right before each ``SIGKILL``) and proves zero commit loss plus held ends & phase-2 stored once.
   The held ends are read during the outage as ``perennial_finalize_held_ends`` summed over the
   ``worker`` and ``reaper`` containers, which both serve the held runs' queue.
-- ``L24-deadline-below-rtt`` (``sync-replication-no-loss/short-failover``): installs latency toxic
+- ``L24-deadline-below-rtt`` (``P13/short-failover``): installs latency toxic
   ``D_above = end_write_deadline_ms + 2500 ms`` (``3500 ms`` on ``fast``, ``32500 ms`` on
   ``default-bounds``) strictly above the profile's end-write deadline so ``perennial_complete_tasks_fused``
   cancels ``SyncRepWaitForLSN`` at ``WorkDeadline`` and replays; proves the worker never emits
   ``AttemptRecordCompleted`` for an un-replicated end, keeps the end held across fenced primary
   ``SIGKILL`` before ``D_above`` elapses, and completes the task once after standby promotion with
   zero worker restarts.
-- ``L24-regain`` (``liveness-after-failover/regain``): proves worker and reaper survive and
+- ``L24-regain`` (``L4/regain``): proves worker and reaper survive and
   regain strictly newer liveness generations within ``RB`` across an outage in ``(O + margin, T)``.
   On ``fast`` (``T=8s <= O=17s``), reports ``INCONCLUSIVE`` when healthy because ``T`` cannot
   separate from ``O``.
-- ``L24-owner-gone`` (``owner-gone-rule/failover``): repoints ``reaper`` + producer first while
+- ``L24-owner-gone`` (``L1/failover``): repoints ``reaper`` + producer first while
   keeping ``worker`` partitioned past ``check_interval + margin`` (and inside ``(O + margin, T)``
   on ``default-bounds``), proves ``public.perennial_unheld_worker_owners`` executed on the promoted
   standby (``delta >= 1`` from a verified zero baseline with zero prior clients), and confirms
   zero ``OWNER_GONE`` recovery and worker liveness regain with a newer generation.
-- ``L25-no-loss`` (``sync-replication-no-loss/long-failover``): paired async control + profile-derived
+- ``L25-no-loss`` (``P13/long-failover``): paired async control + profile-derived
   latency-``D`` sync commit probes (plain send, keyed send, task end, workflow advance) across a
   long failover past ``exit_upper_bound_s``.
-- ``L25-past-bound`` (``liveness-after-failover/past-bound``): proves worker holding only ended
+- ``L25-past-bound`` (``L5/past-bound``): proves worker holding only ended
   bodies self-stops with exit ``5`` inside derived ``[exit_lower_bound_s, exit_upper_bound_s]``
   (from 0.9.0 ``self_stop_after`` and ``beat_interval``) and peer reaper declares it dead after
   ``death_span`` and recovers both tasks as ``FAILED`` / ``ATTEMPT_LOST_WITH_WORKER`` strictly
@@ -2464,8 +2464,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             f'worker cut for derived {window.nominal_outage_s:g}s (> check_interval={timing.check_interval_s:g}s)'
         ),
         invariant=(
-            'Reaper runs public.perennial_unheld_worker_owners (delta >= 1 on promoted standby) while '
-            'worker is cut yet triggers zero OWNER_GONE recovery; worker regains with a newer '
+            'Reaper reads perennial.perennial_workers (scans >= 1 on promoted standby) while '
+            'worker is cut yet recovers none of its tasks; worker regains with a newer '
             'generation; fast profile reports INCONCLUSIVE when healthy because T <= O'
         ),
         clients='Python',
@@ -2835,7 +2835,7 @@ async def test_l25_sync_failover_past_regain_bound(tier2_env: Tier2FaultEnv) -> 
                 primary_killed_fenced, primary_kill_state = await _kill_and_fence_primary(tier2_env)
                 wf_before_kill_s = round(t_kill_mono - wf_ack_mono, 3)
 
-                # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 79).
+                # Immediately release task bodies so ONLY held ends remain in worker (isolates exit 5).
                 tier2_env.write_gate(run_id, f'{case_id}_go')
                 returning_markers: list[dict[str, Any]] = []
                 for idx in range(L25_HELD_TASK_COUNT):
@@ -3902,11 +3902,11 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         row='L24-deadline-below-rtt',
         fault=(
             f'Install pg-repl latency D={bounds.repl_latency_s:g}s strictly above profile '
-            f'end_write_deadline={bounds.end_write_deadline_s:g}s so perennial_complete_tasks_fused '
+            f'end_write_deadline={bounds.end_write_deadline_s:g}s so the end write '
             f'cancels SyncRepWaitForLSN and replays, then SIGKILL & fence sync primary strictly < D'
         ),
         invariant=(
-            'Worker never emits AttemptRecordCompleted for an un-replicated end across '
+            'Worker never acknowledges an un-replicated end across '
             'WorkDeadline cancel + replay; end stays held (held_ends >= 1, retries_delta >= 1) '
             'and completes once with exact result after standby promotion with 0 worker restarts'
         ),

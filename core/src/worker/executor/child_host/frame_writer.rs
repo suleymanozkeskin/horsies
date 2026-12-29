@@ -53,7 +53,7 @@ use tokio::sync::{oneshot, Notify};
 
 use super::link::write_frame;
 use crate::caught_future::Panicked;
-use crate::host::running_body::LatchWatcher;
+use crate::host::running_body::latch_watcher::LatchWatcher;
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, EndProgressFrame, EndWork, IsolatedEndPathFrame,

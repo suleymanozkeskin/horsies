@@ -14,7 +14,6 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::terminalization::truncate_utf8_to_bytes;
 use crate::refusal::text::TRUNCATION_MARK;
 
 /// The text `text` cut to at most `max_bytes` bytes on a character boundary. A
@@ -32,9 +31,28 @@ pub fn cut_text_to_bytes(text: &str, max_bytes: usize) -> String {
     }
 }
 
+/// Truncates `text` on a valid UTF-8 character boundary so its byte length is
+/// at most `max_bytes`.
+pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncation_ends_on_a_character_boundary() {
+        assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
+        assert_eq!(truncate_utf8_to_bytes("ééé", 6), "ééé");
+    }
 
     #[test]
     fn a_text_within_the_bound_is_not_cut() {

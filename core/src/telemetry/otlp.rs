@@ -42,6 +42,7 @@ use opentelemetry_sdk::Resource;
 
 use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
+use crate::telemetry::hierarchy::{id_attribute, STOP_FLUSH_BOUND};
 use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::logs::{FieldForm, IdField};
 use crate::worker::executor::child_host::{
@@ -54,10 +55,6 @@ const SERVICE_NAME: &str = "perennial";
 
 /// Instrumentation scope name for worker-ended attempt spans.
 const TRACER_SCOPE: &str = "perennial.worker";
-
-/// How long a child waits for the export of its last spans when it stops. The
-/// wait is bounded because an unreachable collector must not hold a child.
-pub(crate) const STOP_FLUSH_BOUND: Duration = Duration::from_secs(2);
 
 /// Why the OTLP trace exporter failed to build, flush, or shut down.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -219,15 +216,6 @@ fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
     ));
     attrs.push(KeyValue::new("error.type", attempt.error_code.as_str()));
     attrs
-}
-
-/// The attribute of an id on a span: `key` with the text form of the API of
-/// the id (`wr_...`, `tr_...`, `wk_...`), made as the field of a log line is
-/// made, so a span and a log line never differ. A value that is no id of
-/// `field` keeps its own text, as it does on a line.
-pub(crate) fn id_attribute(key: &'static str, field: IdField, id: &FieldForm) -> KeyValue {
-    let text = field.api_text(id).unwrap_or_else(|| id.text());
-    KeyValue::new(key, text)
 }
 
 /// The facts of an attempt that its span names, whoever ends it.

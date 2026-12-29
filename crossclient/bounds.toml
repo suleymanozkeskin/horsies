@@ -845,9 +845,9 @@ kind = "CALLER_CAP"
 status = "reasoned"
 reason = "The last queue priority: priorities are 1 (first) to 100 (last)."
 no_limit = "none: the priority is a position in the closed range 1 to 100; a value outside it is refused as `VALUE_OUT_OF_BOUND`."
-reason_source = "spec model (`Queue.priority` 1 to 100); core/src/broker/registries.rs `MAX_PRIORITY`"
+reason_source = "spec model (`Queue.priority` 1 to 100); core/src/core/declarations/queue.rs `MAX_PRIORITY`"
 uses = [
-  { language = "core", file = "core/src/broker/registries.rs", name = "MAX_PRIORITY", expr = "100" },
+  { language = "core", file = "core/src/core/declarations/queue.rs", name = "MAX_PRIORITY", expr = "100" },
 ]
 
 [[bound]]
@@ -943,7 +943,7 @@ unit = "count"
 kind = "STORAGE"
 status = "reasoned"
 reason = "The largest queue cap: the core stores it as a signed 32-bit count."
-reason_source = "core/src/broker/registries.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
+reason_source = "core/src/core/declarations/queue.rs `QueueDeclaration.permit_limit: Option<i32>`; core/src/check/rules/parse.rs `CAP_BOUND` (the check's parse owns the bound)"
 uses = [
   { language = "core", file = "core/src/check/rules/parse.rs", name = "CAP_BOUND", expr = "(1, i32::MAX as i64)" },
 ]

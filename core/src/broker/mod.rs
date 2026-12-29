@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod attempt_writes;
+pub(crate) mod caller_transaction;
 pub mod claims;
 pub mod class_coverage;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
 pub mod connect;
+pub(crate) mod connected;
 pub mod contract_breach;
 pub mod core_rows;
 #[cfg(test)]
@@ -73,15 +75,11 @@ mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
 pub use core_rows::RowDecodeError;
-pub use error::{is_retryable_statement_failure, BrokerError, EnqueueRefusal, EnqueueRefusalCause};
+pub use error::{is_retryable_statement_failure, BrokerError};
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
 };
-pub use result_types::{
-    BrokerCheckCause, BrokerOperationSource, BrokerRefusalCause, DatabaseErrorCode,
-    DatabaseOperationError, DatabaseOperationFailedCode, DatabaseResult, RawResultRecord,
-    StoredEnvelopeRefused, StoredEnvelopeText,
-};
+pub use result_types::{DatabaseErrorCode, StoredEnvelopeRefused, StoredEnvelopeText};
 pub use row::heartbeat::HeartbeatRow;
 pub use row::task::{ExpiredTaskRow, StaleTaskRow, TaskAttemptRow, TaskInfoRow};

@@ -11,11 +11,10 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::broker::registries::{
-    CodeScheduleDeclaration, ScheduleTargetSpec, TaskDeclaration, TaskOptionsSpec, TaskPlacement,
-    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
+use crate::core::declarations::{
+    AppDefinitions, CodeScheduleDeclaration, ScheduleTargetSpec, TaskDeclaration, TaskOptionsSpec,
+    TaskPlacement, WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
-use crate::worker::from_manifest::AppDefinitions;
 
 /// The bytes of a [`FieldDigest`]: the first bytes of a SHA-256 digest. Engine
 /// tuning: more bytes make the init frame of each child longer. The digest

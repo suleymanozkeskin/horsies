@@ -1,7 +1,7 @@
 """Tier 2 Fault Row L27: synchronous standby stopped at commit (``ReplicationWaitCancelled``).
 
 Proves both matrix cells independently with zero shared verdict coloring:
-- ``L27-task-end`` (``task-end-survives-outage/standby-lost``): stopping ``pg-standby`` while
+- ``L27-task-end`` (``L4/standby-lost``): stopping ``pg-standby`` while
   ``ISOLATED`` tasks finish causes end writes (initial commit and replay) to block in
   ``SyncRepWaitForLSN`` and cancel on the server clock within ``[deadline - tolerance, deadline + E]``
   (recording per-waiter cancel-to-reply times and cancelled-commit count per run). Although
@@ -10,7 +10,7 @@ Proves both matrix cells independently with zero shared verdict coloring:
   replay sends for every task (``>= 2 * expected_tasks``), keeps ``perennial_finalize_held_ends >= 2``
   through the end of the observe window, and completes each task once with exact result once
   ``pg-standby`` returns inside the derived held span.
-- ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``): with ``pg-standby`` stopped,
+- ``L27-standby-lost`` (``P13/standby-lost``): with ``pg-standby`` stopped,
   3/3 delayed short-deadline producer ``send_async`` calls and 1 ``ISOLATED`` worker end write
   commit locally on ``pg-primary`` and cancel in ``SyncRepWaitForLSN`` within
   ``[deadline - tolerance, deadline + E]`` on the server clock, yet return retryable
@@ -373,7 +373,7 @@ def _sample_waiters_once_on_conn(
 
 
 # --------------------------------------------------------------------------- #
-# L27-task-end (task-end-survives-outage/standby-lost)
+# L27-task-end (L4/standby-lost)
 # --------------------------------------------------------------------------- #
 
 
@@ -1023,7 +1023,7 @@ async def test_l27_task_end_standby_lost_then_returns(tier2_env: Tier2FaultEnv) 
 
 
 # --------------------------------------------------------------------------- #
-# L27-standby-lost (sync-replication-no-loss/standby-lost)
+# L27-standby-lost (P13/standby-lost)
 # --------------------------------------------------------------------------- #
 
 

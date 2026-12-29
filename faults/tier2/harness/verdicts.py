@@ -207,7 +207,7 @@ class Tier2VerdictReason(str, Enum):
 
 
 class L25TerminalOrder(str, Enum):
-    """Order of a recovered task's terminal timestamp relative to worker exit 79 on PostgreSQL's clock."""
+    """Order of a recovered task's terminal timestamp relative to the self-stop of the worker on PostgreSQL's clock."""
 
     BEFORE_EXIT = 'before_exit'
     AMBIGUOUS_EXIT_SLICE = 'ambiguous_exit_slice'
@@ -728,7 +728,7 @@ def _l24_shared_failover_gate(obs: L24Observation) -> Tier2VerdictDecision | Non
 
 
 def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
-    """Decide ``L24-no-loss`` (``sync-replication-no-loss/short-failover``). Pure."""
+    """Decide ``L24-no-loss`` (``P13/short-failover``). Pure."""
     gate = _l24_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -813,7 +813,7 @@ def decide_l24_no_loss_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
 
 def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
-    """Decide ``L24-regain`` (``liveness-after-failover/regain``). Pure."""
+    """Decide ``L24-regain`` (``L4/regain``). Pure."""
     gate = _l24_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -870,7 +870,7 @@ def decide_l24_regain_verdict(obs: L24Observation) -> Tier2VerdictDecision:
 
 
 def decide_l24_owner_gone_verdict(obs: L24Observation) -> Tier2VerdictDecision:
-    """Decide ``L24-owner-gone`` (``owner-gone-rule/failover``). Pure."""
+    """Decide ``L24-owner-gone`` (``L1/failover``). Pure."""
     gate = _l24_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -996,7 +996,7 @@ class L25Observation:
     ended_bodies_count_before_exit: int
     live_tasks_at_fault: int
 
-    # Worker exit 79 timing
+    # Worker self-stop timing
     worker_exited_during_fault: bool
     worker_exit_code: int | None
     worker_restart_count: int
@@ -1098,7 +1098,7 @@ def _l25_shared_failover_gate(obs: L25Observation) -> Tier2VerdictDecision | Non
 
 
 def decide_l25_no_loss_verdict(obs: L25Observation) -> Tier2VerdictDecision:
-    """Decide ``L25-no-loss`` (``sync-replication-no-loss/long-failover``). Pure."""
+    """Decide ``L25-no-loss`` (``P13/long-failover``). Pure."""
     gate = _l25_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -1157,7 +1157,7 @@ def decide_l25_no_loss_verdict(obs: L25Observation) -> Tier2VerdictDecision:
 
 
 def decide_l25_past_bound_verdict(obs: L25Observation) -> Tier2VerdictDecision:
-    """Decide ``L25-past-bound`` (``liveness-after-failover/past-bound``). Pure."""
+    """Decide ``L25-past-bound`` (``L5/past-bound``). Pure."""
     gate = _l25_shared_failover_gate(obs)
     if gate is not None:
         return gate
@@ -1552,7 +1552,7 @@ def derive_l27_standby_lost_bounds(timing: ProfileTiming) -> L27StandbyLostBound
 
 @dataclass(frozen=True, slots=True)
 class L27TaskEndObservation:
-    """Observed public state of ``L27-task-end`` (``task-end-survives-outage/standby-lost``)."""
+    """Observed public state of ``L27-task-end`` (``L4/standby-lost``)."""
 
     setup_failed: bool
     post_fault_error: str | None
@@ -1720,7 +1720,7 @@ def decide_l27_task_end_verdict(obs: L27TaskEndObservation) -> Tier2VerdictDecis
 
 @dataclass(frozen=True, slots=True)
 class L27StandbyLostObservation:
-    """Observed public state of ``L27-standby-lost`` (``sync-replication-no-loss/standby-lost``)."""
+    """Observed public state of ``L27-standby-lost`` (``P13/standby-lost``)."""
 
     setup_failed: bool
     post_fault_error: str | None
@@ -2172,7 +2172,7 @@ def derive_l28_cancel_bounds() -> L28CancelBounds:
 
 @dataclass(frozen=True, slots=True)
 class L28PeeredObservation:
-    """Observed public state for ``L28-peered`` (``pooler-support/cancel`` with PgBouncer peering)."""
+    """Observed public state for ``L28-peered`` (``P12/cancel`` with PgBouncer peering)."""
 
     bounds: L28CancelBounds
     setup_failed: bool
@@ -2200,7 +2200,7 @@ class L28PeeredObservation:
 
 @dataclass(frozen=True, slots=True)
 class L28UnpeeredObservation:
-    """Observed public state for ``L28-unpeered`` (``pooler-support/cancel`` without PgBouncer peering)."""
+    """Observed public state for ``L28-unpeered`` (``P12/cancel`` without PgBouncer peering)."""
 
     bounds: L28CancelBounds
     setup_failed: bool
@@ -2491,7 +2491,7 @@ def _is_l19_clock_jump_proven(
 
 @dataclass(frozen=True, slots=True)
 class L19DbForwardObservation:
-    """Observables for ``L19-db-forward`` (``db-clock/db-forward``)."""
+    """Observables for ``L19-db-forward`` (``L1/db-forward``)."""
 
     bounds: L19ClockForwardBounds
     jump: L19ClockJumpProof
@@ -2509,7 +2509,7 @@ class L19DbForwardObservation:
 
 
 def decide_l19_db_forward_verdict(obs: L19DbForwardObservation) -> Tier2VerdictDecision:
-    """Decide ``L19-db-forward`` (``db-clock/db-forward``). Pure."""
+    """Decide ``L19-db-forward`` (``L1/db-forward``). Pure."""
     if obs.setup_failed:
         return Tier2VerdictDecision(Verdict.SETUP_FAILED, Tier2VerdictReason.SETUP_FAILED.value)
     if obs.post_fault_error is not None:
@@ -2566,7 +2566,7 @@ def decide_l19_db_forward_verdict(obs: L19DbForwardObservation) -> Tier2VerdictD
 
 @dataclass(frozen=True, slots=True)
 class L19ScheduleSlotObservation:
-    """Observables for ``L19-schedule-slot`` (``schedule-slot-once/clock``)."""
+    """Observables for ``L19-schedule-slot`` (``SC3/clock``)."""
 
     bounds: L19ClockForwardBounds
     jump: L19ClockJumpProof
@@ -2601,7 +2601,7 @@ class L19ScheduleSlotObservation:
 
 
 def decide_l19_schedule_slot_verdict(obs: L19ScheduleSlotObservation) -> Tier2VerdictDecision:
-    """Decide ``L19-schedule-slot`` (``schedule-slot-once/clock``). Pure.
+    """Decide ``L19-schedule-slot`` (``SC3/clock``). Pure.
 
     A scheduler that stops firing after the forward jump, fires duplicate slots/IDs, emits
     latest-only rows inside the skipped gap (``latest_missed_gap_slots > 0``), or leaves
@@ -2916,7 +2916,7 @@ def decide_l13_data_disk_verdict(obs: L13DataDiskObservation) -> Tier2VerdictDec
 
 @dataclass(frozen=True, slots=True)
 class L42Observation:
-    """Observables for L42 (``db-clock/db-backward``)."""
+    """Observables for L42 (``C6/db-backward``)."""
 
     pg_jump_backward_s: float | None
     jump_wall_elapsed_s: float | None
@@ -3041,7 +3041,7 @@ def decide_l42_db_backward_verdict(obs: L42Observation) -> Tier2VerdictDecision:
 
 @dataclass(frozen=True, slots=True)
 class L12Observation:
-    """Observables for L12 (``worker-fails-closed/partition-lapse``)."""
+    """Observables for L12 (``H11/partition-lapse``)."""
 
     create_revoked_role_worker: bool
     ranges_ahead_before: int | None
@@ -3834,7 +3834,7 @@ def _l26_held_ends_proven(evidence: L26HeldEndsDuringPause) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class L26FrozenPrimaryObservation:
-    """Observed public state of ``L26`` (``sync-replication-no-loss/frozen-old-primary``)."""
+    """Observed public state of ``L26`` (``P13/frozen-old-primary``)."""
 
     setup_failed: bool
     post_fault_error: str | None

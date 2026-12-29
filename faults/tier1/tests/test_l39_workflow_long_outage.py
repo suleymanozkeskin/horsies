@@ -1,6 +1,6 @@
 """Fault Row L39 and L39B: Long ``db.refuse`` outage and post-regain-bound claim gating.
 
-- ``L39`` (``workflow-terminates/long-outage``): Reuses the L4 four-node diamond
+- ``L39`` (``D60p/long-outage``): Reuses the L4 four-node diamond
   workflow fixture (8 diamonds = 32 tasks):
   1. Starts ``worker`` idle (``reaper`` stopped so only ``worker``'s reaper loop
      traverses ``worker-pg``).
@@ -21,7 +21,7 @@
      failure counter.
   4. Re-enables ``worker-session-pg`` and ``worker-pg``. A supervisor monitors
      ``worker`` only to finish waiting on workflows and record any spontaneous
-     exit; ``L39`` requires zero fail-closed restarts (any exit ``79`` makes
+     exit; ``L39`` requires zero fail-closed restarts (any exit ``5`` makes
      ``L39`` ``RED`` with proof naming ``L39B``, and reaching the supervisor
      restart cap also yields ``RED`` rather than an uncaught timeout). Verifies
      zero ``RUN_RECOVERY_LIMIT_REACHED`` errors, zero recovery failure rows

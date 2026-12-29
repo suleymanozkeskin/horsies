@@ -5,7 +5,7 @@
 # - Unprivileged fault injection via Toxiproxy (timeout=0 blackholes, reset_peer,
 #   latency, proxy disable) and Docker Engine container lifecycle operations
 #   (kill, pause/unpause, restart). No iptables or NET_ADMIN.
-# - Worker and reaper use restart: "no" so fail-closed exit codes (77, 79, 137)
+# - Worker and reaper use restart: "no" so fail-closed exit codes (1 to 5, 137)
 #   remain inspectable by the test runner.
 
 name: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier1}

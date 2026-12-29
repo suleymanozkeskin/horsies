@@ -2,7 +2,7 @@
 
 L23 is retired in 0.9.0 (its online migration chain does not exist).
 
-- ``L22`` (``worker-fails-closed/below-tolerance``): runs two independent sub-cases shorter than
+- ``L22`` (``L4/below-tolerance``): runs two independent sub-cases shorter than
   the worker's declared outage tolerance ``T`` (and regain bound ``RB = T + O``):
   1. ``lock_below_tolerance``: holds ``LOCK TABLE perennial.perennial_workers IN ACCESS EXCLUSIVE MODE``
      (with bounded ``SET LOCAL lock_timeout`` on the harness locker); proves from
@@ -900,7 +900,7 @@ async def _run_l22_pause_subcase(
 @pytest.mark.fault_row('L22')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l22_below_tolerance(fault_env: FaultEnv) -> None:
-    """Fault Row L22 (``worker-fails-closed/below-tolerance``)."""
+    """Fault Row L22 (``L4/below-tolerance``)."""
     started = time.monotonic()
     timing = fault_env.timing
     is_default = timing.name == 'default-bounds'

@@ -246,10 +246,14 @@ jobs:
           .github/scripts/test_run_scenarios.py
           .github/scripts/test_lock_files_agree.py
           .github/scripts/test_run_scopes.py
+          .github/scripts/test_release_crates.py
+          .github/scripts/test_release_job_graph.py
+          .github/scripts/test_retry_release.py
           .github/scripts/test_landing_plan.py
           .github/scripts/test_steps_fail_through_a_pipe.py
           .github/scripts/test_rust_test_names.py
           .github/scripts/test_sync_model_scripts.py
+          .github/scripts/test_move_core_module.py
           ci/test_select_tests.py
 
       - name: Cancel the run, because this job is red

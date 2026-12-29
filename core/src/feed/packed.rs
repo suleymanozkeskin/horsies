@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::core::defaults::{
     FEED_EVENT_DATA_MAXIMUM, FEED_GROUP_EVENTS_MAXIMUM, FEED_REASON_MAXIMUM,
 };
+pub(crate) use crate::events::feed_codes::FeedEventKind;
 
 #[cfg(test)]
 /// The bytes of one event without its data and its reason.
@@ -51,71 +52,6 @@ const LENGTH_BYTES: usize = 2;
 
 /// Microseconds from 1970-01-01 to 2000-01-01 (the PostgreSQL epoch).
 const POSTGRES_EPOCH_OFFSET_MICROS: i64 = 946_684_800_000_000;
-
-/// The kind of a packed event: the closed list of the feed (design 6.6). The
-/// code 6 is retired: a consumed signal is a kind 8 event of the event kind 11.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum FeedEventKind {
-    TaskRunSent,
-    TaskRunEnded,
-    AttemptSuperseded,
-    WorkflowRunStarted,
-    SignalReceived,
-    WakeUpEnded,
-    WorkflowRunEvent,
-    ChildProcessIncident,
-    ScheduleFireRefused,
-    HeldCallRefused,
-}
-
-impl FeedEventKind {
-    /// Every kind, in code order.
-    pub(crate) const ALL: [Self; 10] = [
-        Self::TaskRunSent,
-        Self::TaskRunEnded,
-        Self::AttemptSuperseded,
-        Self::WorkflowRunStarted,
-        Self::SignalReceived,
-        Self::WakeUpEnded,
-        Self::WorkflowRunEvent,
-        Self::ChildProcessIncident,
-        Self::ScheduleFireRefused,
-        Self::HeldCallRefused,
-    ];
-
-    /// The stored code of the kind (the first two bytes of an event). Pure.
-    pub(crate) const fn to_db_code(self) -> i16 {
-        match self {
-            Self::TaskRunSent => 1,
-            Self::TaskRunEnded => 2,
-            Self::AttemptSuperseded => 3,
-            Self::WorkflowRunStarted => 4,
-            Self::SignalReceived => 5,
-            Self::WakeUpEnded => 7,
-            Self::WorkflowRunEvent => 8,
-            Self::ChildProcessIncident => 9,
-            Self::ScheduleFireRefused => 10,
-            Self::HeldCallRefused => 11,
-        }
-    }
-
-    /// The kind of a stored code. `None`: no such kind. Pure.
-    pub(crate) const fn from_db_code(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::TaskRunSent),
-            2 => Some(Self::TaskRunEnded),
-            3 => Some(Self::AttemptSuperseded),
-            4 => Some(Self::WorkflowRunStarted),
-            5 => Some(Self::SignalReceived),
-            7 => Some(Self::WakeUpEnded),
-            8 => Some(Self::WorkflowRunEvent),
-            9 => Some(Self::ChildProcessIncident),
-            10 => Some(Self::ScheduleFireRefused),
-            11 => Some(Self::HeldCallRefused),
-            _ => None,
-        }
-    }
-}
 
 /// One event as the writer packed it. The numeric fields keep their stored
 /// meaning, which depends on the kind (design 6.6): the typed decoder of the
