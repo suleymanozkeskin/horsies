@@ -46,13 +46,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::reported_work::DispatchNumber;
+use super::wake_up_report::{WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::db::{CorePool, StatementFailure};
-use crate::worker::executor::protocol::{
-    DispatchNumber, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
-};
 use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
     end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,

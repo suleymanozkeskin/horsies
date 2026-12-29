@@ -8,6 +8,7 @@ use crate::core::codec::to_json_bytes;
 use crate::operations::wire::WIRE_META_MAXIMUM;
 
 use super::values::{ReportedResult, ReportedValue};
+pub use crate::host::running_body::end_path::MAX_BODY_BYTES;
 
 /// The header: the metadata length (`u32`) and the body length (`u64`),
 /// big-endian (Python `struct.Struct('>IQ')`).
@@ -31,11 +32,6 @@ pub const MAX_META_BYTES: u32 = {
     let bound = WIRE_META_MAXIMUM as u32;
     bound
 };
-/// PostgreSQL cannot store a field of 1 GiB or more, so a larger input or
-/// result could never be saved. This bound changes no outcome: it only fails
-/// earlier.
-pub const MAX_BODY_BYTES: u64 = (1 << 30) - 1;
-
 /// The body of a frame that carries none.
 pub(super) const NO_BODY: &[u8] = &[];
 

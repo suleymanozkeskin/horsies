@@ -11,15 +11,14 @@ use super::attempt_frames::{
     decode_attempt_call, decode_occupant, AttemptCallFrame, AttemptOccupant,
 };
 use super::bounds::MAX_EVENT_HANDLERS;
-use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, MAX_BODY_BYTES, NO_BODY};
+use super::header::{pack, EncodedFrame, FrameBody, FrameEncodeError, NO_BODY};
 use super::metadata::{
     check_protocol, no_body, parse_metadata, text_body, time_text, Fields, MalformedFrame,
     ProtocolCheck, ProtocolMismatch,
 };
 use super::notice_frames::NoticeBatch;
-use super::timing::END_WORK_PER_BYTE;
 use super::values::{
-    BlockedWhere, BootDetail, BootErrorName, BoundedCount, DispatchNumber, FailureDetail,
+    BlockedWhere, BootDetail, BootErrorName, DispatchNumber, FailureDetail,
     HandlerName, LeftoverName, LoopHoldsTasks, ProcessId, ReportedError, ReportedResult,
     ReportedValue, RssReading, StuckWork,
 };
@@ -29,6 +28,11 @@ use crate::core::value_codec::PlainStoredValue;
 use crate::events::AttemptStart;
 
 pub use crate::core::boot_failure::ShortageErrno;
+pub use crate::host::running_body::end_path::{EndWork, END_WORK_BOUND};
+pub use crate::host::running_body::host_seat::HostSeatReport;
+pub use crate::host::running_body::wake_up_report::{
+    ChildAfterFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+};
 
 /// A boot failure cause that a child can report (Python
 /// `core/models/boot_failure.py`). A spawn failure is the parent's to see,
@@ -165,37 +169,6 @@ impl LeftWorkEnd {
     }
 }
 
-/// What a child does once the frame that ends a run is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildAfterFrame {
-    /// The child takes the next run.
-    ServesOn,
-    /// The child ends itself once the frame is written. The parent sends it
-    /// no run, waits for its exit, and starts a new child. Two causes, told
-    /// apart by the exit code: the core of the child stopped
-    /// ([`CORE_STOPPED_EXIT_CODE`](super::CORE_STOPPED_EXIT_CODE)), or the
-    /// start of the run of an isolated child was refused for good
-    /// (its start statement failed with a cause that no resend clears, exit code 1).
-    EndsItself,
-}
-
-impl ChildAfterFrame {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::ServesOn => "serves_on",
-            Self::EndsItself => "ends_itself",
-        }
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        match text {
-            "serves_on" => Some(Self::ServesOn),
-            "ends_itself" => Some(Self::EndsItself),
-            _ => None,
-        }
-    }
-}
-
 /// One run of a shared child: its number and its task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunRef {
@@ -322,16 +295,6 @@ pub struct RunStuckFrame {
     pub work: StuckWork,
 }
 
-/// The largest `work` of an `end_progress` frame:
-/// [`END_WORK_PER_BYTE`] times one byte more than the largest body. A frame
-/// above it is malformed.
-pub const END_WORK_BOUND: u64 = END_WORK_PER_BYTE * (MAX_BODY_BYTES + 1);
-
-/// The end-path work of a run since its body returned: the bytes and the
-/// values that the passes of its end path handled, from 0 to
-/// [`END_WORK_BOUND`].
-pub type EndWork = BoundedCount<0, END_WORK_BOUND>;
-
 /// The body of a run returned before its deadline, and its end path still
 /// works: `work` is the count of that end path so far. The child sends it
 /// only after its latch accepted the return, at most once per
@@ -341,24 +304,6 @@ pub type EndWork = BoundedCount<0, END_WORK_BOUND>;
 pub struct EndProgressFrame {
     pub run: RunRef,
     pub work: EndWork,
-}
-
-/// How the start of the seat of a run stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostSeatReport {
-    /// The seat starts, and the body waits for it.
-    Starting,
-    /// The seat is ready: the body begins now.
-    Ready,
-}
-
-impl HostSeatReport {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Starting => "starting",
-            Self::Ready => "ready",
-        }
-    }
 }
 
 /// The body of a run needs a seat of the host that is not ready
@@ -496,71 +441,6 @@ pub struct HandlerStatsFrame {
     pub rss: RssReading,
 }
 
-/// Execution phase of a workflow wake-up turn used to attribute
-/// `WAKE_UP_TIME_LIMIT` cleanly (codes `9`, `17`, and `18`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WakeUpPhase {
-    /// Workflow replay, graph builder, or durable function user code.
-    ReplayOrUserCode,
-    /// Inline step user code executing inside the wake-up seat.
-    InlineStep,
-    /// Database step user SQL executing inside the wake-up seat.
-    DatabaseStepUserSql,
-    /// Perennial-owned database wait/query (pool checkout, lock wait, SQL call).
-    PerennialDbCall,
-    /// Final wake-up suspend/re-arm/yield/end commit after body drop.
-    FinalCommit,
-}
-
-impl WakeUpPhase {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReplayOrUserCode => "replay_or_user_code",
-            Self::InlineStep => "inline_step",
-            Self::DatabaseStepUserSql => "database_step_user_sql",
-            Self::PerennialDbCall => "perennial_db_call",
-            Self::FinalCommit => "final_commit",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "replay_or_user_code" => Some(Self::ReplayOrUserCode),
-            "inline_step" => Some(Self::InlineStep),
-            "database_step_user_sql" => Some(Self::DatabaseStepUserSql),
-            "perennial_db_call" => Some(Self::PerennialDbCall),
-            "final_commit" => Some(Self::FinalCommit),
-            _ => None,
-        }
-    }
-
-    /// Whether a time limit firing in this phase happened inside a Perennial
-    /// database call (maps to unblamed code `18`, `TimeLimitInDatabaseCall`).
-    pub const fn is_database_call_phase(self) -> bool {
-        match self {
-            Self::PerennialDbCall | Self::FinalCommit => true,
-            Self::ReplayOrUserCode | Self::InlineStep | Self::DatabaseStepUserSql => false,
-        }
-    }
-}
-
-/// A workflow wake-up turn ended on a child seat (isolated or shared).
-#[derive(Debug, Clone, PartialEq)]
-pub struct WakeUpEndedFrame {
-    pub dispatch: Option<DispatchNumber>,
-    pub workflow_run_id: Uuid,
-    pub claim_generation: i64,
-    /// Database `SeatEndCode` value (`1..=18`, `21`, `24..=26`, `28`, `29`).
-    pub ended_how: i16,
-    pub steps_recorded: i32,
-    pub phase_at_end: WakeUpPhase,
-    /// Asserts that the wake-up body future was dropped strictly before the
-    /// final suspend/re-arm/end commit ran.
-    pub body_dropped_before_commit: bool,
-    pub rss: RssReading,
-    pub child: ChildAfterFrame,
-}
-
 /// A workflow wake-up turn ended, and the child could not commit its last
 /// transaction: the worker runs the release statement of `ended_how` (the
 /// end that the child owed) for it. The body was dropped before the commit.
@@ -584,16 +464,6 @@ pub struct WakeUpCodeMissingFrame {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
     pub claim_generation: i64,
-}
-
-/// A workflow wake-up turn did not stop within cancel grace after its time limit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WakeUpStuckFrame {
-    pub dispatch: Option<DispatchNumber>,
-    pub workflow_run_id: Uuid,
-    pub claim_generation: i64,
-    pub phase: WakeUpPhase,
-    pub work: StuckWork,
 }
 
 /// A frame from a child to the worker parent.

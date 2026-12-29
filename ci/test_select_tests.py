@@ -87,7 +87,7 @@ class SelectionTests(unittest.TestCase):
     def test_a_change_of_a_place_that_holds_a_seat_selects_the_suite_of_each_client(self) -> None:
         suites = {"body-ends-python", "body-ends-typescript", "body-ends-rust"}
         for path in (
-            "core/src/worker/executor/child_host/run_work.rs",
+            "core/src/host/running_body/run_work.rs",
             "core/src/worker/executor/slots/shared_slot.rs",
             "core/src/workflow_engine/durable/inline_step.rs",
             "core/src/host/context_handle.rs",
