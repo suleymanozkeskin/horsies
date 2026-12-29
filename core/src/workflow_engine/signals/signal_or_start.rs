@@ -48,14 +48,15 @@ use crate::db::{
     CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::signals::apply::{
-    apply_signal_locked_in_tx, probe_dedup_row, wait_for_replication, SignalApplyOutcome,
+    apply_signal_locked_in_tx, apply_signal_with_target_in_tx, probe_dedup_row,
+    wait_for_replication, LockedSignalTarget, SignalApplyOutcome,
 };
 use crate::workflow_engine::signals::target_run::{
-    locate_run_in_tx, lock_run_exclusive_in, read_target_run_facts_in, workflow_run_leaves_in,
-    RunRowLock,
+    locate_run_with_leaves_in_tx, lock_run_exclusive_in, read_target_run_facts_in,
+    workflow_run_leaves_in, RunRowLock, WorkflowRunLeaves,
 };
 use crate::workflow_engine::signals::{
-    classify_found_signal, commit_signal_tx, poke_notices, prepare_signal, PreparedSignal,
+    classify_found_signal_at, commit_signal_tx, poke_notices, prepare_signal, PreparedSignal,
     SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalRefusal, SignalSendAnswer,
     SignalSendError, SignalSendRequest, SignalSender, SignalValidationError,
 };
@@ -547,13 +548,27 @@ async fn signal_or_start_again_in_tx(
     }
     if let Some(run) = read.run() {
         lock_run_exclusive_in(tx, log, run, deadline).await?;
-        if let Some(location) = locate_run_in_tx(tx, log, run, deadline).await? {
-            if let Some(answer) = own_signal_in_run(tx, log, prepared, location, deadline).await? {
+        if let Some((location, leaves)) =
+            locate_run_with_leaves_in_tx(tx, log, run, deadline).await?
+        {
+            if let Some(answer) =
+                own_signal_in_run_with_leaves(tx, log, prepared, location, &leaves, deadline)
+                    .await?
+            {
                 return Ok(SignalOrStartTry::NothingWritten(Ok(answer)));
             }
         }
     }
-    match signal_or_start_by_read_in_tx(tx, log, codec, prepared, read, deadline).await {
+    match signal_or_start_by_read_with_mode_in_tx(
+        tx,
+        log,
+        codec,
+        prepared,
+        (read, StartMode::Repeat),
+        deadline,
+    )
+    .await
+    {
         Err(SignalOrStartError::Start(StartWorkflowError::WorkflowRunIdConflict { .. })) => {
             Ok(SignalOrStartTry::KeyMoved)
         }
@@ -575,17 +590,26 @@ async fn own_signal_in_run(
     let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
         return Ok(None);
     };
-    let mut signal = prepared.signal.clone();
-    signal.target = location;
-    let found = probe_dedup_row(tx, log, &leaves, &signal, deadline)
+    own_signal_in_run_with_leaves(tx, log, prepared, location, &leaves, deadline).await
+}
+
+async fn own_signal_in_run_with_leaves(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    prepared: &PreparedSignalOrStart,
+    location: WorkflowRunLocation,
+    leaves: &WorkflowRunLeaves,
+    deadline: WorkDeadline,
+) -> Result<Option<SignalOrStartAnswer>, SignalOrStartError> {
+    let found = probe_dedup_row(tx, log, leaves, location, &prepared.signal, deadline)
         .await
         .map_err(SignalOrStartError::Signal)?;
     let Some(stored) = found else {
         return Ok(None);
     };
-    match classify_found_signal(&signal, &stored, None) {
+    match classify_found_signal_at(&prepared.signal, location, &stored, None) {
         Ok(applied @ SignalSendAnswer::AlreadyApplied { .. }) => Ok(Some(
-            SignalOrStartAnswer::of_signal_in_run(&signal, location, applied),
+            SignalOrStartAnswer::of_signal_in_run(&prepared.signal, location, applied),
         )),
         // The row of another request with the same dedup key.
         Ok(SignalSendAnswer::Accepted { .. } | SignalSendAnswer::Duplicate { .. }) | Err(_) => {
@@ -613,11 +637,32 @@ pub(crate) async fn signal_or_start_by_read_in_tx(
     read: KeyRow,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
+    signal_or_start_by_read_with_mode_in_tx(
+        tx,
+        log,
+        codec,
+        prepared,
+        (read, prepared.start_mode),
+        deadline,
+    )
+    .await
+}
+
+/// As [`signal_or_start_by_read_in_tx`], with an explicit `start_mode` so a
+/// repeat overrides [`StartMode::Fresh`] without cloning `prepared`.
+async fn signal_or_start_by_read_with_mode_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    (read, start_mode): (KeyRow, StartMode),
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
     let start_locks = match read {
         KeyRow::OpenRun { .. } | KeyRow::EndedInsideWindow { .. } => StartLocks::NotTaken,
         KeyRow::NoRow | KeyRow::EndedWindowPassed { .. } => {
             let starts = std::slice::from_ref(&prepared.start);
-            lock_start_items_on_tx(tx, log, starts, prepared.start_mode, deadline)
+            lock_start_items_on_tx(tx, log, starts, start_mode, deadline)
                 .await
                 .map(StartLocks::Held)
                 .map_err(SignalOrStartError::Start)?
@@ -712,12 +757,8 @@ async fn signal_open_run(
     run: Uuid,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
-    let Some(location) = locate_run_in_tx(tx, log, run, deadline).await? else {
-        return Err(SignalOrStartError::KeyRunHasNoRow {
-            workflow_run_id: run,
-        });
-    };
-    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+    let Some((location, leaves)) = locate_run_with_leaves_in_tx(tx, log, run, deadline).await?
+    else {
         return Err(SignalOrStartError::KeyRunHasNoRow {
             workflow_run_id: run,
         });
@@ -728,12 +769,20 @@ async fn signal_open_run(
             .ok_or(SignalOrStartError::KeyRunHasNoRow {
                 workflow_run_id: run,
             })?;
+    let target = LockedSignalTarget {
+        location,
+        leaves: &leaves,
+        facts: &facts,
+    };
     match facts.state {
         WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
             let closed = SignalOrStartRefusal::KeyRunEnding {
                 workflow_run_id: run,
             };
-            return answer_of_closed_run(tx, log, codec, prepared, run, closed, deadline).await;
+            return answer_of_closed_run_with_target(
+                tx, log, codec, prepared, target, closed, deadline,
+            )
+            .await;
         }
         // An open run takes the signal; an ended run's key is in state 2, so the
         // send path's own state rule answers for the remaining states.
@@ -746,12 +795,11 @@ async fn signal_open_run(
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => {}
     }
-    let mut signal = prepared.signal.clone();
-    signal.target = location;
-    let outcome = apply_signal_locked_in_tx(tx, log, codec, &signal, deadline)
-        .await
-        .map_err(SignalOrStartError::Signal)?;
-    open_run_try(&signal, location, outcome)
+    let outcome =
+        apply_signal_with_target_in_tx(tx, log, codec, &prepared.signal, target, deadline)
+            .await
+            .map_err(SignalOrStartError::Signal)?;
+    open_run_try(&prepared.signal, location, outcome)
 }
 
 /// The key's run `run` takes no new signal, and `closed` says why: the answer
@@ -766,17 +814,43 @@ async fn answer_of_closed_run(
     closed: SignalOrStartRefusal,
     deadline: WorkDeadline,
 ) -> Result<SignalOrStartTry, SignalOrStartError> {
-    let Some(location) = locate_run_in_tx(tx, log, run, deadline).await? else {
+    let Some((location, leaves)) = locate_run_with_leaves_in_tx(tx, log, run, deadline).await?
+    else {
         return Ok(SignalOrStartTry::NothingWritten(Err(closed)));
     };
-    let mut signal = prepared.signal.clone();
-    signal.target = location;
+    let Some(facts) =
+        read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
+            .await?
+    else {
+        return Ok(SignalOrStartTry::NothingWritten(Err(closed)));
+    };
+    let target = LockedSignalTarget {
+        location,
+        leaves: &leaves,
+        facts: &facts,
+    };
+    answer_of_closed_run_with_target(tx, log, codec, prepared, target, closed, deadline).await
+}
+
+async fn answer_of_closed_run_with_target(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    target: LockedSignalTarget<'_>,
+    closed: SignalOrStartRefusal,
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let run = target.location.workflow_run_id;
     // The send path looks for the dedup key before the state of the run.
-    let outcome = apply_signal_locked_in_tx(tx, log, codec, &signal, deadline)
-        .await
-        .map_err(SignalOrStartError::Signal)?;
+    let outcome =
+        apply_signal_with_target_in_tx(tx, log, codec, &prepared.signal, target, deadline)
+            .await
+            .map_err(SignalOrStartError::Signal)?;
     match outcome {
-        SignalApplyOutcome::DedupRowFound { .. } => open_run_try(&signal, location, outcome),
+        SignalApplyOutcome::DedupRowFound { .. } => {
+            open_run_try(&prepared.signal, target.location, outcome)
+        }
         SignalApplyOutcome::Refused(_) | SignalApplyOutcome::Absent(_) => {
             Ok(SignalOrStartTry::NothingWritten(Err(closed)))
         }
@@ -807,14 +881,14 @@ fn open_run_try(
                 signal_seq: written.signal_seq,
                 delivery: written.delivery,
                 buffered: written.buffered,
-                sent: signal.sent_ref(),
+                sent: signal.sent_ref_at(location),
             }))
         }
         SignalApplyOutcome::DedupRowFound {
             stored,
             signal_name_id,
         } => SignalOrStartTry::NothingWritten(
-            classify_found_signal(signal, &stored, signal_name_id)
+            classify_found_signal_at(signal, location, &stored, signal_name_id)
                 .map(signaled)
                 .map_err(refused),
         ),

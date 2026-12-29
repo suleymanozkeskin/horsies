@@ -10,8 +10,6 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
@@ -34,23 +32,25 @@ static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Uuid],
 );
 
-static LOCK_KEY_EXCLUSIVE: TypedStatement = TypedStatement::new(
-    "signals_lock_key_exclusive",
-    "SELECT pg_advisory_xact_lock($1, $2)",
-    &[ParameterType::Int4, ParameterType::Int4],
-);
-
-static LOCK_KEY_SHARED: TypedStatement = TypedStatement::new(
-    "signals_lock_key_shared",
-    "SELECT pg_advisory_xact_lock_shared($1, $2)",
-    &[ParameterType::Int4, ParameterType::Int4],
-);
-
-static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
-    "signals_run_lock_keys",
-    "SELECT u.id, perennial.perennial_workflow_run_lock_key(u.id) AS lock_key \
-     FROM unnest($1::uuid[]) AS u(id)",
-    &[ParameterType::UuidArray],
+static LOCK_RUNS_IN_KEY_ORDER: TypedStatement = TypedStatement::new(
+    "signals_lock_runs_in_key_order",
+    "WITH pairs AS MATERIALIZED ( \
+         SELECT perennial.perennial_workflow_run_lock_key(u.id) AS lock_key, \
+                bool_or(u.exclusive) AS exclusive \
+         FROM unnest($2::uuid[], $3::boolean[]) AS u(id, exclusive) \
+         GROUP BY 1 \
+         ORDER BY 1 \
+     ) \
+     SELECT CASE \
+                WHEN exclusive THEN pg_advisory_xact_lock($1, lock_key) \
+                ELSE pg_advisory_xact_lock_shared($1, lock_key) \
+            END \
+     FROM pairs",
+    &[
+        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::BoolArray,
+    ],
 );
 
 /// Arms the wake of a run ([`WakeDue`]). `$7`: whether the entry keeps the
@@ -137,7 +137,8 @@ pub(crate) enum RunLockMode {
 
 /// Takes the workflow run locks of several runs in ascending second key, each
 /// key once, in the strongest mode asked for it (two runs whose keys collide
-/// share one lock). Rule 2 of the lock order: one ascending order in either mode.
+/// share one lock). Rule 2 of the lock order: one ascending order in either
+/// mode, executed in one SQL round trip.
 pub(crate) async fn lock_runs_in_key_order_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -147,42 +148,19 @@ pub(crate) async fn lock_runs_in_key_order_in(
     if runs.is_empty() {
         return Ok(());
     }
-    let ids: Vec<Uuid> = runs.iter().map(|(id, _)| *id).collect();
-    let rows = query_in(
-        tx,
-        log,
-        &RUN_LOCK_KEYS.bind().value(&ids).finish(),
-        deadline,
-    )
-    .await?;
-    let mut key_of: BTreeMap<Uuid, i32> = BTreeMap::new();
-    for row in &rows {
-        key_of.insert(
-            column(row, &RUN_LOCK_KEYS, "id")?,
-            column(row, &RUN_LOCK_KEYS, "lock_key")?,
-        );
+    let mut ids = Vec::with_capacity(runs.len());
+    let mut exclusives = Vec::with_capacity(runs.len());
+    for &(id, mode) in runs {
+        ids.push(id);
+        exclusives.push(matches!(mode, RunLockMode::Exclusive));
     }
-    let mut mode_by_key: BTreeMap<i32, RunLockMode> = BTreeMap::new();
-    for (id, mode) in runs {
-        let Some(&key) = key_of.get(id) else {
-            let key = format!("the lock key of workflow run {id}");
-            return Err(ContractBreach::impossible(key, "its read answered no row").into());
-        };
-        let entry = mode_by_key.entry(key).or_insert(*mode);
-        *entry = (*entry).max(*mode);
-    }
-    for (key, mode) in mode_by_key {
-        let statement = match mode {
-            RunLockMode::Shared => &LOCK_KEY_SHARED,
-            RunLockMode::Exclusive => &LOCK_KEY_EXCLUSIVE,
-        };
-        let bound = statement
-            .bind()
-            .value(&LOCK_NS_WORKFLOW_RUN)
-            .value(&key)
-            .finish();
-        let _locked_rows = query_in(tx, log, &bound, deadline).await?;
-    }
+    let bound = LOCK_RUNS_IN_KEY_ORDER
+        .bind()
+        .value(&LOCK_NS_WORKFLOW_RUN)
+        .value(&ids)
+        .value(&exclusives)
+        .finish();
+    let _locked_rows = query_in(tx, log, &bound, deadline).await?;
     Ok(())
 }
 
@@ -626,14 +604,15 @@ static WORKFLOW_FAMILY_CLASSES: TypedStatement = TypedStatement::new(
     &[],
 );
 
-/// Finds the retention class of a workflow run inside a transaction: each
-/// workflow class whose leaf for this id exists is probed once. `None`: no row.
-pub(crate) async fn locate_run_in_tx(
+/// Finds the retention class and already-held leaves of a workflow run inside a
+/// transaction: each workflow class whose leaf for this id exists is probed
+/// once. `None`: no row.
+pub(crate) async fn locate_run_with_leaves_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     workflow_run_id: Uuid,
     deadline: WorkDeadline,
-) -> Result<Option<WorkflowRunLocation>, BrokerError> {
+) -> Result<Option<(WorkflowRunLocation, WorkflowRunLeaves)>, BrokerError> {
     let rows = query_in(tx, log, &WORKFLOW_FAMILY_CLASSES.bind().finish(), deadline).await?;
     for row in &rows {
         let retention_class_id: i16 = column(row, &WORKFLOW_FAMILY_CLASSES, "retention_class_id")?;
@@ -659,8 +638,79 @@ pub(crate) async fn locate_run_in_tx(
         )
         .await?;
         if !found.is_empty() {
-            return Ok(Some(location));
+            return Ok(Some((location, leaves)));
         }
     }
     Ok(None)
+}
+
+/// Finds the retention class of a workflow run inside a transaction: each
+/// workflow class whose leaf for this id exists is probed once. `None`: no row.
+pub(crate) async fn locate_run_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<Option<WorkflowRunLocation>, BrokerError> {
+    Ok(
+        locate_run_with_leaves_in_tx(tx, log, workflow_run_id, deadline)
+            .await?
+            .map(|(location, _)| location),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{CheckoutClass, IsolationLevel};
+    use crate::test_support::task_send_fixture::TaskSendFixture;
+
+    /// Locking 12 workflow runs (mixed shared/exclusive and duplicate ids)
+    /// executes one SQL statement instead of 1 + K statements.
+    #[tokio::test]
+    async fn lock_runs_in_key_order_executes_one_statement_for_many_runs() {
+        let fx = TaskSendFixture::new().await;
+        let deadline = fx.core.worker_parent_work_deadline();
+        let mut conn = fx
+            .core
+            .checkout_before(CheckoutClass::Batch, deadline)
+            .await
+            .expect("checkout");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin tx");
+
+        let mut runs: Vec<(Uuid, RunLockMode)> = (1..=12_u128)
+            .map(|n| {
+                let mode = if n % 2 == 0 {
+                    RunLockMode::Exclusive
+                } else {
+                    RunLockMode::Shared
+                };
+                (Uuid::from_u128(n), mode)
+            })
+            .collect();
+        // Include a duplicate id upgraded from Shared to Exclusive.
+        runs.push((Uuid::from_u128(1), RunLockMode::Exclusive));
+
+        let capture = crate::test_support::LogCapture::new();
+        let _installed = capture.set_default();
+        lock_runs_in_key_order_in(&mut tx, StatementLog::Info, &runs, deadline)
+            .await
+            .expect("lock runs in key order");
+
+        let sql_calls: Vec<String> = capture
+            .events()
+            .iter()
+            .filter(|event| event.target == "perennial.sql")
+            .filter_map(|event| event.field("statement").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            sql_calls,
+            ["signals_lock_runs_in_key_order"],
+            "locking 12 runs must send exactly one statement"
+        );
+        let _ = tx.rollback(deadline).await;
+    }
 }

@@ -54,13 +54,15 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::catalog::{DeadlineCause, RunEndKind};
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    decode_stored_bytes_borrowed, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     ValueErased,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
@@ -382,12 +384,13 @@ struct Values<'a> {
 }
 
 impl Values<'_> {
-    /// The plain JSON of one stored value of the tree.
-    fn plain(
+    /// The plain JSON of one stored value of the tree, borrowed when stored
+    /// with the plain header.
+    fn plain<'s>(
         &self,
         value: EndHookInputValue,
-        stored: &[u8],
-    ) -> Result<Vec<u8>, EndHookInputTextError> {
+        stored: &'s [u8],
+    ) -> Result<Cow<'s, [u8]>, EndHookInputTextError> {
         let role = match value {
             EndHookInputValue::Input => CodecRole::Input,
             EndHookInputValue::Result => CodecRole::Output,
@@ -397,13 +400,13 @@ impl Values<'_> {
     }
 
     /// The plain JSON of one stored value, decoded under `context`.
-    fn plain_in(
+    fn plain_in<'s>(
         &self,
         value: EndHookInputValue,
-        stored: &[u8],
+        stored: &'s [u8],
         context: CodecContext,
-    ) -> Result<Vec<u8>, EndHookInputTextError> {
-        match decode_stored_bytes(self.codec, stored, &context) {
+    ) -> Result<Cow<'s, [u8]>, EndHookInputTextError> {
+        match decode_stored_bytes_borrowed(self.codec, stored, &context) {
             Ok(plain) => Ok(plain),
             Err(ValueCodecError::Erased(erased)) => {
                 Err(EndHookInputTextError::ValueErased { value, erased })
