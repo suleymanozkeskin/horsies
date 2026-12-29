@@ -3,7 +3,7 @@
 //! Phase 1 begins with reads that need no answer of one another. They go in two groups, each
 //! in one round trip: the reads up to the lock of the run ([`read_up_to_the_lock_in`]), and
 //! the lock with the reads behind it ([`ReadsBehindTheLock`]). The functions of phase 1 send
-//! the same statements as before, in the same order, and take the answers from the groups.
+//! the same statements in the same order, and take the answers from the groups.
 //!
 //! The lock is a statement of its own in the second group. So each read behind it has a
 //! snapshot that began after the lock came, and it sees what committed before that. No read
@@ -27,7 +27,6 @@ use crate::db::read_ahead::AheadRead;
 use crate::workflow_engine::durable::waits::open_wait_read;
 use crate::workflow_engine::engine_clock::clock_and_stored_value_limit_read;
 use crate::workflow_engine::hooks::run_end::hook_owner_reads;
-use crate::workflow_engine::signals::target_run::run_lock_keys_read;
 
 /// The most change items of an inbox that one transaction reads, as the claim read counts
 /// them. Pure.
@@ -36,8 +35,7 @@ pub(super) fn targets_of_one_transaction() -> i64 {
 }
 
 /// Sends the first reads of the wake-up `begun` in one round trip: its claim, the row of its
-/// run with the row lock, its open wait, and the lock key of the run. The claim is read
-/// before any lock.
+/// run with the row lock, and its open wait. The claim is read before any lock.
 pub(super) async fn read_up_to_the_lock_in(
     tx: &mut Transaction<'_>,
     begun: &BegunWakeUp,
@@ -49,8 +47,6 @@ pub(super) async fn read_up_to_the_lock_in(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
     };
-    let own_run = [begun.workflow_run_id];
-    let own_run = own_run.as_slice();
     let claim = READ_WAKE_UP_CLAIMED_AT
         .bind()
         .value(&begun.workflow_run_id)
@@ -67,7 +63,6 @@ pub(super) async fn read_up_to_the_lock_in(
             vec![&run.workflow_run_id, &run.retention_class_id],
         ),
         open_wait_read(leaves, &run),
-        run_lock_keys_read(&own_run),
     ];
     read_ahead_in(tx, reads, deadline).await;
 }
