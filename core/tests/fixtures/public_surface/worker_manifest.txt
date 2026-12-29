@@ -54,11 +54,9 @@ use ClusterWindowDays
 use ConfigField
 use ConfigSections
 use CustomQueueField
-use DeleteBatchSize
 use FieldSegment
 use LivenessMarginMicros
 use MAX_PAYLOAD_BYTES
-use MaintenanceIntervalSeconds
 use ManifestBoundRefused
 use PayloadBytes
 use PayloadField
@@ -74,7 +72,6 @@ use RetentionPeriodDays
 use SelfStopAfterMicros
 use ShutdownWaitLimitMicros
 use SnapshotIntervalMicros
-use SweepIntervalSeconds
 use WakeUpCrashLimit
 use WakeUpCrashLimitChoice
 use WakeUpLingerMicros

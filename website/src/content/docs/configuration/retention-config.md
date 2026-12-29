@@ -77,6 +77,8 @@ leaf_days = max(1, ceil(retention_days / 16))
 1. A leaf closes when its window has passed and no run of it is open.
 2. The storage drops a closed leaf as a whole, with a `DETACH PARTITION ... CONCURRENTLY`, when the retention has passed since the leaf closed.
 
+Both steps are part of the partition pass. The pass also creates the leaves of the days ahead. A worker runs it in every recovery turn, at the shortest of 30 s, `claim_lease` and `beat_interval`. The pass has no interval setting of its own. See [Heartbeats & Recovery](/perennial/workers/heartbeats-recovery/).
+
 So the record of an ended run lives at least its retention after the end of the run. When no run of its leaf stays open, it is dropped at most `leaf_days` later: a retention of 90 days keeps a record for 90 to 96 days, and a retention of 7 days keeps it for 7 to 8 days.
 
 A run that stays open pins its leaf: the leaf does not close. When the retention has passed since the window of a pinned leaf, Perennial purges the leaf row by row. The ended runs go when their own retention has passed. The open run stays, and so does every run of its tree. The health check `PINNED_RANGES` of `app.ops.health()` reports the id windows that open runs pin, and the oldest open run.

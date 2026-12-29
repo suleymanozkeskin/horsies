@@ -2,7 +2,7 @@
 //! check. Every number is wide ([`DeclaredNumber`]) and every task option is
 //! as given, so a value outside its bound reaches the check, which refuses it
 //! with its code and text and only then builds the narrow
-//! [`AppDefinitions`](crate::worker::from_manifest::AppDefinitions) that
+//! [`AppDefinitions`](crate::core::declarations::AppDefinitions) that
 //! registration reads.
 //!
 //! The bridges fill these types from the declarations of their client and
@@ -20,18 +20,18 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::broker::registries::{
-    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart,
-    RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec,
-    WaitTarget, WorkflowForm,
-};
 use crate::check::{DefinitionSite, RetryCodeDeclaration};
 use crate::core::config::schedule::SchedulePattern;
+use crate::core::declarations::{
+    wait_edges_of, EndHookDeadline, HookTargetSpec, PlaceReuseStart, RetentionFamily,
+    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
+    WorkflowForm,
+};
 use crate::core::task::declared_options::{
     check_declared_options, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
     DeclaredTaskOptions, RetryCodeScope,
 };
-use crate::core::task::TaskOutputLimit;
+use crate::core::task::{ExecutionMode, TaskOutputLimit};
 use crate::workflow_engine::signals::MatchKeyRule;
 
 /// A whole number as a client declares it, before the check reads it against
@@ -385,7 +385,7 @@ pub fn stored_step_options_text(
     let options = check_declared_options(DeclaredTaskOptions {
         task_name: "step".to_owned(),
         queue: "default".to_owned(),
-        execution: crate::broker::registries::ExecutionMode::Isolated,
+        execution: crate::core::task::ExecutionMode::Isolated,
         timeout_micros: timeout,
         cancel_grace_micros: DeclaredMicroseconds::NotSet,
         output_limit: TaskOutputLimit::NotDeclared,
@@ -903,11 +903,10 @@ impl DeclaredDefinitions {
 #[cfg(test)]
 mod widened_for_tests {
     use super::*;
-    use crate::broker::registries::{
-        ClusterCapDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
+    use crate::core::declarations::{
+        AppDefinitions, ClusterCapDeclaration, RetentionKind, ScheduleTargetSpec, TaskPlacement,
         WorkflowVersionBody,
     };
-    use crate::worker::from_manifest::AppDefinitions;
 
     /// The timeout of a widened task: 30 seconds, below the wake-up time
     /// limit of the test workers, so an inline step of it is allowed.
@@ -956,7 +955,7 @@ mod widened_for_tests {
 
     fn task_of(
         default_retention: &DeclaredRetention,
-        task: &crate::broker::registries::TaskDeclaration,
+        task: &crate::core::declarations::TaskDeclaration,
     ) -> DeclaredTask {
         let placement = match &task.placement {
             TaskPlacement::Queued {
@@ -999,7 +998,7 @@ mod widened_for_tests {
 
     fn version_of(
         default_retention: &DeclaredRetention,
-        version: &crate::broker::registries::WorkflowVersionDeclaration,
+        version: &crate::core::declarations::WorkflowVersionDeclaration,
     ) -> DeclaredWorkflowVersion {
         let body = match &version.body {
             WorkflowVersionBody::Graph => DeclaredVersionBody::Graph {
@@ -1029,10 +1028,10 @@ mod widened_for_tests {
                     .unwrap_or_else(|| default_retention.clone()),
             ),
             run_deadline: match version.run_deadline {
-                crate::broker::registries::WorkflowRunDeadline::AfterDue(length) => {
+                crate::core::declarations::WorkflowRunDeadline::AfterDue(length) => {
                     DeclaredRunDeadline::AfterDueMicros(DeclaredNumber::microseconds_of(length))
                 }
-                crate::broker::registries::WorkflowRunDeadline::NoDeadline => {
+                crate::core::declarations::WorkflowRunDeadline::NoDeadline => {
                     DeclaredRunDeadline::NoDeadline
                 }
             },
@@ -1049,7 +1048,7 @@ mod widened_for_tests {
     }
 
     fn schedule_of(
-        schedule: &crate::broker::registries::CodeScheduleDeclaration,
+        schedule: &crate::core::declarations::CodeScheduleDeclaration,
     ) -> DeclaredCodeSchedule {
         let target = match &schedule.target {
             ScheduleTargetSpec::Task {
@@ -1085,7 +1084,7 @@ mod widened_for_tests {
         }
     }
 
-    fn workflow_of(workflow: &crate::broker::registries::WorkflowDeclaration) -> DeclaredWorkflow {
+    fn workflow_of(workflow: &crate::core::declarations::WorkflowDeclaration) -> DeclaredWorkflow {
         DeclaredWorkflow {
             name: workflow.name.clone(),
             form: workflow.form,
@@ -1146,8 +1145,8 @@ mod widened_for_tests {
                     .map(|version| version_of(&workflow_retention, version))
                     .collect(),
                 code_schedules: match &defs.code_schedules {
-                    crate::broker::registries::CodeSchedules::NoSet => DeclaredCodeSchedules::NoSet,
-                    crate::broker::registries::CodeSchedules::Set(set) => {
+                    crate::core::declarations::CodeSchedules::NoSet => DeclaredCodeSchedules::NoSet,
+                    crate::core::declarations::CodeSchedules::Set(set) => {
                         DeclaredCodeSchedules::Set(DeclaredScheduleSet {
                             name: set.name.clone(),
                             schedules: set.schedules.iter().map(schedule_of).collect(),
@@ -1161,7 +1160,7 @@ mod widened_for_tests {
         }
     }
 
-    fn widened_queue(queue: &crate::broker::registries::QueueDeclaration) -> DeclaredQueue {
+    fn widened_queue(queue: &crate::core::declarations::QueueDeclaration) -> DeclaredQueue {
         DeclaredQueue {
             name: queue.name.clone(),
             priority: queue.priority.into(),
@@ -1171,7 +1170,7 @@ mod widened_for_tests {
     }
 
     fn widened_retention_class(
-        class: &crate::broker::registries::RetentionClassDeclaration,
+        class: &crate::core::declarations::RetentionClassDeclaration,
     ) -> DeclaredRetentionClass {
         DeclaredRetentionClass {
             family: class.family,
@@ -1188,7 +1187,7 @@ mod widened_for_tests {
     }
 
     fn widened_run_limit(
-        limit: &crate::broker::registries::RunLimitDeclaration,
+        limit: &crate::core::declarations::RunLimitDeclaration,
     ) -> DeclaredRunLimit {
         DeclaredRunLimit {
             name: limit.name.clone(),
@@ -1205,7 +1204,7 @@ mod widened_for_tests {
     }
 
     fn widened_cluster_settings(
-        cluster: &crate::broker::registries::ClusterSettingsDeclaration,
+        cluster: &crate::core::declarations::ClusterSettingsDeclaration,
     ) -> DeclaredClusterSettings {
         let (cap_limit, cap_stripes) = match cluster.cluster_cap {
             Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
