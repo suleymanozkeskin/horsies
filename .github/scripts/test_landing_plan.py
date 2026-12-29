@@ -37,7 +37,7 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
 @pytest.mark.parametrize(
     ('paths', 'checks'),
     [
-        (['core/src/lib.rs'], {'rust', 'generated'}),
+        (['core/src/lib.rs'], {'rust', 'generated', 'fault_harness'}),
         (['clients/python/perennial/_app.py'], {'python', 'generated'}),
         (['clients/python/bridge/src/lib.rs'], {'rust', 'python', 'generated'}),
         (['clients/typescript/perennial/src/index.ts'], {'typescript', 'generated'}),
@@ -45,9 +45,9 @@ def checked(tests: object, repository: Path, *crates: object) -> object:
         (['ci/quarantine.toml', 'README.md'], set[str]()),
         (['webui/src/lib/http.ts'], {'webui', 'rust'}),
         (['webui/package.json'], {'webui'}),
-        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated'}),
-        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
-        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui'}),
+        (['core/webui-dist/index.html'], {'webui', 'rust', 'generated', 'fault_harness'}),
+        (['a_new_folder/x'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
+        (['.github/workflows/tests.yml'], {'rust', 'generated', 'python', 'typescript', 'webui', 'fault_harness'}),
     ],
 )
 def test_the_changed_paths_choose_the_checks(paths: list[str], checks: set[str]) -> None:
@@ -127,6 +127,25 @@ def test_the_page_job_compares_the_committed_build_before_a_step_can_write_it() 
     assert 'run: bun run check:core-dist' in job
     # `bun run build` writes core/webui-dist, so a comparison after it finds no difference.
     assert 'run: bun run build' not in job
+
+
+def test_a_change_of_a_core_crate_runs_the_unit_tests_of_the_fault_harness() -> None:
+    none = landing_plan.named_tests(['none'], REPOSITORY)
+    for path, runs in [
+        ('core/src/worker/liveness.rs', 'true'),
+        ('core/store/src/broker/pools.rs', 'true'),
+        ('clients/rust/perennial/src/lib.rs', 'false'),
+        ('README.md', 'false'),
+    ]:
+        assert outputs_of(landing_plan.checks_of([path]), none)['run_fault_harness'] == runs, path
+
+
+def test_the_job_of_the_fault_harness_runs_both_folders_when_the_plan_says_so() -> None:
+    workflow = (REPOSITORY / '.github/workflows/tests.yml').read_text(encoding='utf-8')
+    job = workflow.partition('\n  landing-fault-harness:\n')[2].partition('\n  landing-python:\n')[0]
+    assert "if: inputs.scope == 'landing' && needs.scope.outputs.run_fault_harness == 'true'" in job
+    for tier in ('tier1', 'tier2'):
+        assert f'-c faults/{tier}/pytest.ini --rootdir . faults/{tier}/tests_unit' in job
 
 
 def test_a_named_test_starts_its_job_without_a_changed_path() -> None:

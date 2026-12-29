@@ -63,6 +63,8 @@ CHECKS: Final[dict[str, tuple[str, ...]]] = {
     ),
     # The page and its committed build, which the core embeds.
     'webui': ('webui/', 'core/webui-dist/'),
+    # The unit tests of the fault harness compare its numbers with the constants in the sources of the core.
+    'fault_harness': ('core/',),
 }
 # Known paths that none of the checks reads: named tests show a change of them, or the full run does.
 READ_BY_NO_CHECK: Final[tuple[str, ...]] = (
@@ -218,6 +220,7 @@ def outputs_of(checks: dict[str, str], tests: NamedTests, core: CoreRun) -> dict
         'landing_python': str('python' in checks or bool(tests.python)).lower(),
         'landing_typescript': str('typescript' in checks or bool(tests.typescript)).lower(),
         'run_webui': str('webui' in checks).lower(),
+        'run_fault_harness': str('fault_harness' in checks).lower(),
         'core_tests': ' '.join(core.filters),
         'core_test_crates': unit_test_arguments(core.crates) if core.crates else '',
         'rust_client_filters': ' '.join(tests.rust_client_filters),
