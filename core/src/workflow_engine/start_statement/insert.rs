@@ -27,12 +27,13 @@ use uuid::Uuid;
 
 use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
+use crate::broker::core_rows::{execute_in, StatementLog};
 use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
 use crate::core::history::rerun::caller::RunsToArrive;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
-use crate::db::{ParameterType, TypedStatement};
+use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
@@ -286,8 +287,9 @@ static OWED_COLUMNS: [CallerColumn; 2] = [
 /// The result columns of a statement that gives no row.
 const NO_COLUMNS: &[CallerColumn] = &[];
 
-/// One new run, with its `NULL`able columns as options.
-struct RunRow {
+/// One new run, with its `NULL`able columns as options, borrowing payload, key
+/// text, and trace carrier directly from the prepared item.
+struct RunRow<'a> {
     id: Uuid,
     request_digest: Uuid,
     key_digest: Option<Uuid>,
@@ -300,9 +302,9 @@ struct RunRow {
     run_limit_id: Option<i32>,
     form: i16,
     retention_class_id: i16,
-    input: Vec<u8>,
-    key_text: Option<Vec<u8>>,
-    trace_carrier: Option<String>,
+    input: &'a [u8],
+    key_text: Option<&'a [u8]>,
+    trace_carrier: Option<&'a str>,
     origin: i16,
     started_by_run: Option<Uuid>,
     started_by_step: Option<i32>,
@@ -320,7 +322,7 @@ struct RunRow {
     answer_limit_arrives_at: DateTime<Utc>,
 }
 
-impl RunRow {
+impl RunRow<'_> {
     /// The mask of the `NULL` columns: bit `n` for the column with the number
     /// `n` in the statement text.
     fn null_mask(&self) -> i32 {
@@ -350,12 +352,12 @@ impl RunRow {
     }
 }
 
-fn run_row(
-    item: &PreparedWorkflowStart,
+fn run_row<'a>(
+    item: &'a PreparedWorkflowStart,
     meta: &ResolvedWorkflowItem,
     row: &PreparedInsertRow,
     lineage: StartLineage,
-) -> RunRow {
+) -> RunRow<'a> {
     let (origin, started_by_run, started_by_step) = lineage.columns();
     let (rerun_of, rerun_root) = lineage.rerun_columns();
     let (schedule_name_id, fired_by, fire_command_id, skipped_before) = lineage.fire_columns();
@@ -385,9 +387,15 @@ fn run_row(
         run_limit_id: meta.run_limit_id,
         form: meta.form.as_i16(),
         retention_class_id: item.retention_class_id,
-        input: item.encoded_input.clone(),
-        key_text: item.once.as_ref().map(|key| key.encoded_key_text.clone()),
-        trace_carrier: item.trace.as_ref().map(|trace| trace.trace_carrier.clone()),
+        input: item.encoded_input.as_slice(),
+        key_text: item
+            .once
+            .as_ref()
+            .map(|key| key.encoded_key_text.as_slice()),
+        trace_carrier: item
+            .trace
+            .as_ref()
+            .map(|trace| trace.trace_carrier.as_str()),
         origin,
         started_by_run,
         started_by_step,
@@ -409,13 +417,13 @@ fn run_row(
 /// The first parameter values of [`INSERT_RUNS_WAKE_UPS_AND_FEED`], the ones of
 /// the runs, in the order of its text: 24 arrays, the fire time, the null mask,
 /// the first-answer arrays.
-fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<StatementValue> {
+fn run_values(rows: &[RunRow<'_>], fire_time: Option<DateTime<Utc>>) -> Vec<StatementValue> {
     let nil = Uuid::nil();
     let epoch = DateTime::<Utc>::UNIX_EPOCH;
-    let uuids = |column: fn(&RunRow) -> Option<Uuid>| {
+    let uuids = |column: fn(&RunRow<'_>) -> Option<Uuid>| {
         StatementValue::UuidArray(rows.iter().map(|row| column(row).unwrap_or(nil)).collect())
     };
-    let times = |column: fn(&RunRow) -> DateTime<Utc>| {
+    let times = |column: fn(&RunRow<'_>) -> DateTime<Utc>| {
         StatementValue::TimestamptzArray(rows.iter().map(column).collect())
     };
     let mut values = vec![
@@ -439,15 +447,15 @@ fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<Statemen
         ),
         StatementValue::Int2Array(rows.iter().map(|row| row.form).collect()),
         StatementValue::Int2Array(rows.iter().map(|row| row.retention_class_id).collect()),
-        StatementValue::ByteaArray(rows.iter().map(|row| row.input.clone()).collect()),
+        StatementValue::ByteaArray(rows.iter().map(|row| row.input.to_vec()).collect()),
         StatementValue::ByteaArray(
             rows.iter()
-                .map(|row| row.key_text.clone().unwrap_or_default())
+                .map(|row| row.key_text.map_or_else(Vec::new, <[u8]>::to_vec))
                 .collect(),
         ),
         StatementValue::TextArray(
             rows.iter()
-                .map(|row| row.trace_carrier.clone().unwrap_or_default())
+                .map(|row| row.trace_carrier.map_or_else(String::new, str::to_owned))
                 .collect(),
         ),
         StatementValue::Int2Array(rows.iter().map(|row| row.origin).collect()),
@@ -482,7 +490,7 @@ fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<Statemen
 }
 
 /// The first-answer column arrays of the run rows, in statement order.
-fn answer_values(rows: &[RunRow]) -> [StatementValue; 5] {
+fn answer_values(rows: &[RunRow<'_>]) -> [StatementValue; 5] {
     [
         StatementValue::TimestamptzArray(rows.iter().map(|row| row.answer_due_at).collect()),
         StatementValue::Int4Array(rows.iter().map(|row| row.answer_route_id).collect()),
@@ -616,7 +624,7 @@ pub(super) fn insert_statement(
     rows: &[PreparedInsertRow],
     lineage: StartLineage,
 ) -> Result<CallerStatement, CallerStatementRefused> {
-    let run_rows: Vec<RunRow> = rows
+    let run_rows: Vec<RunRow<'_>> = rows
         .iter()
         .map(|row| {
             run_row(
@@ -641,6 +649,262 @@ pub(super) fn insert_statement(
         NO_COLUMNS,
         RowShape::NoRows,
     )
+}
+
+/// Borrowed lineage and answer arrays of [`EngineInsertColumns`].
+struct EngineLineageColumns {
+    origins: Vec<i16>,
+    started_by_runs: Vec<Uuid>,
+    started_by_steps: Vec<i32>,
+    rerun_ofs: Vec<Uuid>,
+    rerun_roots: Vec<Uuid>,
+    schedule_name_ids: Vec<i32>,
+    fired_bys: Vec<i16>,
+    fire_command_ids: Vec<Uuid>,
+    skipped_befores: Vec<i32>,
+    fire_time: Option<DateTime<Utc>>,
+    run_null_masks: Vec<i32>,
+    answer_due_ats: Vec<DateTime<Utc>>,
+    answer_route_ids: Vec<i32>,
+    answer_limit_kinds: Vec<i16>,
+    answer_limit_wait_seqs: Vec<i64>,
+    answer_limit_arrives_ats: Vec<DateTime<Utc>>,
+    start_priorities: Vec<i16>,
+}
+
+impl EngineLineageColumns {
+    fn of(run_rows: &[RunRow<'_>], fire_time: Option<DateTime<Utc>>) -> Self {
+        let nil = Uuid::nil();
+        Self {
+            origins: run_rows.iter().map(|r| r.origin).collect(),
+            started_by_runs: run_rows
+                .iter()
+                .map(|r| r.started_by_run.unwrap_or(nil))
+                .collect(),
+            started_by_steps: run_rows
+                .iter()
+                .map(|r| r.started_by_step.unwrap_or(0))
+                .collect(),
+            rerun_ofs: run_rows.iter().map(|r| r.rerun_of.unwrap_or(nil)).collect(),
+            rerun_roots: run_rows
+                .iter()
+                .map(|r| r.rerun_root.unwrap_or(nil))
+                .collect(),
+            schedule_name_ids: run_rows
+                .iter()
+                .map(|r| r.schedule_name_id.unwrap_or(0))
+                .collect(),
+            fired_bys: run_rows.iter().map(|r| r.fired_by.unwrap_or(0)).collect(),
+            fire_command_ids: run_rows
+                .iter()
+                .map(|r| r.fire_command_id.unwrap_or(nil))
+                .collect(),
+            skipped_befores: run_rows
+                .iter()
+                .map(|r| r.skipped_before.unwrap_or(0))
+                .collect(),
+            fire_time,
+            run_null_masks: run_rows.iter().map(RunRow::null_mask).collect(),
+            answer_due_ats: run_rows.iter().map(|r| r.answer_due_at).collect(),
+            answer_route_ids: run_rows.iter().map(|r| r.answer_route_id).collect(),
+            answer_limit_kinds: run_rows.iter().map(|r| r.answer_limit_kind).collect(),
+            answer_limit_wait_seqs: run_rows.iter().map(|r| r.answer_limit_wait_seq).collect(),
+            answer_limit_arrives_ats: run_rows.iter().map(|r| r.answer_limit_arrives_at).collect(),
+            start_priorities: run_rows
+                .iter()
+                .map(|r| r.start_priority.unwrap_or(0))
+                .collect(),
+        }
+    }
+}
+
+/// Wake-up-only arrays of [`EngineInsertColumns`]; the six columns shared with
+/// `perennial_workflow_runs` are bound from [`EngineInsertColumns`] directly.
+struct EngineWakeUpColumns {
+    arrives_ats: Vec<DateTime<Utc>>,
+    parked_ats: Vec<DateTime<Utc>>,
+    limit_wait_seqs: Vec<i64>,
+    deadlines: Vec<DateTime<Utc>>,
+    priorities: Vec<i16>,
+    states: Vec<i16>,
+    null_masks: Vec<i32>,
+}
+
+impl EngineWakeUpColumns {
+    fn of(resolved: &[ResolvedWorkflowItem], rows: &[PreparedInsertRow]) -> Self {
+        let epoch = DateTime::<Utc>::UNIX_EPOCH;
+        Self {
+            arrives_ats: rows.iter().map(|r| r.arrives_at.unwrap_or(epoch)).collect(),
+            parked_ats: rows.iter().map(|r| r.parked_at.unwrap_or(epoch)).collect(),
+            limit_wait_seqs: rows.iter().map(|r| r.limit_wait_seq.unwrap_or(0)).collect(),
+            deadlines: rows
+                .iter()
+                .map(|r| r.entry_deadline.unwrap_or(epoch))
+                .collect(),
+            priorities: rows
+                .iter()
+                .map(|r| resolved[r.item_index].priority)
+                .collect(),
+            states: rows.iter().map(|r| r.state).collect(),
+            null_masks: rows
+                .iter()
+                .map(|r| wake_up_null_mask(r, &resolved[r.item_index]))
+                .collect(),
+        }
+    }
+}
+
+/// Borrowed parameter arrays for [`INSERT_RUNS_WAKE_UPS_AND_FEED`] on the
+/// engine's own transaction: zero byte copies of `input`, `key_text`, and
+/// `trace_carrier`, and the six columns shared with `perennial_wake_up_queue`
+/// are bound by reference.
+struct EngineInsertColumns<'a> {
+    ids: Vec<Uuid>,
+    request_digests: Vec<Uuid>,
+    key_digests: Vec<Uuid>,
+    limit_key_digests: Vec<Uuid>,
+    trace_ids: Vec<Uuid>,
+    started_ats: Vec<DateTime<Utc>>,
+    due_ats: Vec<DateTime<Utc>>,
+    deadlines: Vec<DateTime<Utc>>,
+    workflow_version_ids: Vec<i32>,
+    run_limit_ids: Vec<i32>,
+    forms: Vec<i16>,
+    retention_class_ids: Vec<i16>,
+    inputs: Vec<&'a [u8]>,
+    key_texts: Vec<&'a [u8]>,
+    trace_carriers: Vec<&'a str>,
+    lineage: EngineLineageColumns,
+    wake_ups: EngineWakeUpColumns,
+}
+
+impl<'a> EngineInsertColumns<'a> {
+    fn of(
+        items: &'a [PreparedWorkflowStart],
+        resolved: &[ResolvedWorkflowItem],
+        rows: &[PreparedInsertRow],
+        lineage: StartLineage,
+    ) -> Self {
+        let nil = Uuid::nil();
+        let epoch = DateTime::<Utc>::UNIX_EPOCH;
+        let run_rows: Vec<RunRow<'a>> = rows
+            .iter()
+            .map(|row| {
+                run_row(
+                    &items[row.item_index],
+                    &resolved[row.item_index],
+                    row,
+                    lineage,
+                )
+            })
+            .collect();
+        Self {
+            ids: run_rows.iter().map(|r| r.id).collect(),
+            request_digests: run_rows.iter().map(|r| r.request_digest).collect(),
+            key_digests: run_rows
+                .iter()
+                .map(|r| r.key_digest.unwrap_or(nil))
+                .collect(),
+            limit_key_digests: run_rows
+                .iter()
+                .map(|r| r.limit_key_digest.unwrap_or(nil))
+                .collect(),
+            trace_ids: run_rows.iter().map(|r| r.trace_id.unwrap_or(nil)).collect(),
+            started_ats: run_rows.iter().map(|r| r.started_at).collect(),
+            due_ats: run_rows.iter().map(|r| r.due_at).collect(),
+            deadlines: run_rows
+                .iter()
+                .map(|r| r.deadline.unwrap_or(epoch))
+                .collect(),
+            workflow_version_ids: run_rows.iter().map(|r| r.workflow_version_id).collect(),
+            run_limit_ids: run_rows
+                .iter()
+                .map(|r| r.run_limit_id.unwrap_or(0))
+                .collect(),
+            forms: run_rows.iter().map(|r| r.form).collect(),
+            retention_class_ids: run_rows.iter().map(|r| r.retention_class_id).collect(),
+            inputs: run_rows.iter().map(|r| r.input).collect(),
+            key_texts: run_rows.iter().map(|r| r.key_text.unwrap_or(&[])).collect(),
+            trace_carriers: run_rows
+                .iter()
+                .map(|r| r.trace_carrier.unwrap_or(""))
+                .collect(),
+            lineage: EngineLineageColumns::of(&run_rows, lineage.fire_time()),
+            wake_ups: EngineWakeUpColumns::of(resolved, rows),
+        }
+    }
+
+    async fn execute_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<u64, StatementFailure> {
+        let bound = INSERT_RUNS_WAKE_UPS_AND_FEED
+            .bind()
+            .value(&self.ids)
+            .value(&self.request_digests)
+            .value(&self.key_digests)
+            .value(&self.limit_key_digests)
+            .value(&self.trace_ids)
+            .value(&self.started_ats)
+            .value(&self.due_ats)
+            .value(&self.deadlines)
+            .value(&self.workflow_version_ids)
+            .value(&self.run_limit_ids)
+            .value(&self.forms)
+            .value(&self.retention_class_ids)
+            .value(&self.inputs)
+            .value(&self.key_texts)
+            .value(&self.trace_carriers)
+            .value(&self.lineage.origins)
+            .value(&self.lineage.started_by_runs)
+            .value(&self.lineage.started_by_steps)
+            .value(&self.lineage.rerun_ofs)
+            .value(&self.lineage.rerun_roots)
+            .value(&self.lineage.schedule_name_ids)
+            .value(&self.lineage.fired_bys)
+            .value(&self.lineage.fire_command_ids)
+            .value(&self.lineage.skipped_befores)
+            .value(&self.lineage.fire_time)
+            .value(&self.lineage.run_null_masks)
+            .value(&self.lineage.answer_due_ats)
+            .value(&self.lineage.answer_route_ids)
+            .value(&self.lineage.answer_limit_kinds)
+            .value(&self.lineage.answer_limit_wait_seqs)
+            .value(&self.lineage.answer_limit_arrives_ats)
+            .value(&self.ids)
+            .value(&self.limit_key_digests)
+            .value(&self.lineage.answer_due_ats)
+            .value(&self.wake_ups.arrives_ats)
+            .value(&self.wake_ups.parked_ats)
+            .value(&self.wake_ups.limit_wait_seqs)
+            .value(&self.wake_ups.deadlines)
+            .value(&self.lineage.answer_route_ids)
+            .value(&self.run_limit_ids)
+            .value(&self.wake_ups.priorities)
+            .value(&self.wake_ups.states)
+            .value(&self.retention_class_ids)
+            .value(&self.wake_ups.null_masks)
+            .value(&self.lineage.start_priorities)
+            .finish();
+        execute_in(tx, log, &bound, deadline).await
+    }
+}
+
+/// Executes [`INSERT_RUNS_WAKE_UPS_AND_FEED`] directly on the engine's
+/// transaction without cloning `input`, `key_text`, or `trace_carrier`.
+pub(super) async fn execute_insert_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    resolved: &[ResolvedWorkflowItem],
+    rows: &[PreparedInsertRow],
+    lineage: StartLineage,
+    deadline: WorkDeadline,
+) -> Result<u64, StatementFailure> {
+    let cols = EngineInsertColumns::of(items, resolved, rows, lineage);
+    cols.execute_in(tx, log, deadline).await
 }
 
 #[cfg(test)]
@@ -703,4 +967,69 @@ pub(super) fn owe_notices_statement(
         ],
         &OWED_COLUMNS,
     )
+}
+
+#[cfg(test)]
+mod borrowed_insert_tests {
+    use super::*;
+    use crate::broker::registries::WorkflowForm;
+    use crate::core::SendOnce;
+    use crate::workflow_engine::start::{
+        prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem, WorkflowStartTrace,
+    };
+
+    #[test]
+    fn engine_insert_columns_borrow_payload_key_and_trace_without_copying() {
+        let now = Utc::now();
+        let mut items = Vec::with_capacity(10);
+        let mut resolved = Vec::with_capacity(10);
+        let mut rows = Vec::with_capacity(10);
+        for index in 0..10 {
+            let mut raw = vec![b'"'];
+            raw.resize(64 * 1024 + 1, b'y');
+            raw.push(b'"');
+            let mut item = WorkflowStartItem::new("wf.borrowed", None, 1, raw);
+            item.once = Some(SendOnce::new(format!("wf-key-{index}"), 60).expect("valid key"));
+            item.trace = Some(WorkflowStartTrace {
+                trace_id: Uuid::new_v4(),
+                trace_carrier: format!(r#"{{"traceparent":"00-wf-{index:04}-01"}}"#),
+            });
+            let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+                .expect("prepared workflow start");
+            items.push(prepared);
+            let meta = ResolvedWorkflowItem {
+                index,
+                started_at: now,
+                due_at: now,
+                is_delayed: false,
+                deadline: None,
+                workflow_version_id: 10,
+                version: 1,
+                form: WorkflowForm::DurableFunction,
+                priority: 50,
+                route_id: 3,
+                run_limit_id: None,
+                run_limit_name: None,
+                limit_key_digest: None,
+            };
+            rows.push(PreparedInsertRow::unlimited(&meta));
+            resolved.push(meta);
+        }
+
+        let cols = EngineInsertColumns::of(&items, &resolved, &rows, StartLineage::Caller);
+        let stmt = insert_statement(&items, &resolved, &rows, StartLineage::Caller)
+            .expect("caller insert statement");
+        assert_eq!(cols.inputs.len(), 10);
+        assert_eq!(stmt.parameters().len(), 45);
+        for (i, item) in items.iter().enumerate() {
+            assert_eq!(cols.inputs[i].as_ptr(), item.encoded_input.as_ptr());
+            assert_eq!(cols.inputs[i].len(), item.encoded_input.len());
+            let expected_key = &item.once.as_ref().expect("start key").encoded_key_text;
+            assert_eq!(cols.key_texts[i].as_ptr(), expected_key.as_ptr());
+            assert_eq!(cols.key_texts[i].len(), expected_key.len());
+            let expected_carrier = &item.trace.as_ref().expect("trace").trace_carrier;
+            assert_eq!(cols.trace_carriers[i].as_ptr(), expected_carrier.as_ptr());
+            assert_eq!(cols.trace_carriers[i].len(), expected_carrier.len());
+        }
+    }
 }

@@ -474,6 +474,7 @@ core/src/core/defaults.rs	WORKFLOW_TREE_DEPTH_MAXIMUM	u16	32	no
 core/src/core/history/commands.rs	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
 core/src/core/history/enqueue.rs	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
 core/src/core/history/enqueue.rs	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
+core/src/core/history/enqueue.rs	SEND_OPTIONS_INLINE_BYTES	usize	128	no
 core/src/core/history/errors.rs	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
 core/src/core/history/identity/fingerprint.rs	COMMAND_FINGERPRINT_VERSION	i16	1	no
 core/src/core/history/identity/fingerprint.rs	DOMAIN_SCHEDULE_CODEC_ROOT	&[u8]	b"perennial:0.9:schedule_codec_root"	no
@@ -792,6 +793,7 @@ core/src/test_runtime/engine.rs	OWNER_SETTLE_SPAN	Duration	Duration::from_secs(2
 core/src/test_runtime/engine.rs	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
 core/src/test_runtime/stepping.rs	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_support/allocator.rs	ALLOC_COUNT	Cell<usize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/commit_waits.rs	MEASURED_RUNS	usize	5	no
