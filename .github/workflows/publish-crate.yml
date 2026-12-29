@@ -1,0 +1,126 @@
+name: Publish a crate
+
+# Publishes one crate of a release to crates.io. release.yml calls it once for
+# each published crate, in dependency order. It has no start of its own.
+#
+# crates.io reads the workflow of a trusted publisher from the OIDC claim
+# workflow_ref, which names the workflow that started the run. So the trusted
+# publisher of each crate names release.yml, not this file.
+on:
+  workflow_call:
+    inputs:
+      crate:
+        description: The crate to publish, by its package name
+        required: true
+        type: string
+      version:
+        description: The one version of the release
+        required: true
+        type: string
+      # trusted or token, as the input crates_auth of release.yml describes
+      # them. A called workflow has no choice inputs, so the first step refuses
+      # any other value.
+      crates_auth:
+        description: crates.io authentication (trusted or token)
+        required: true
+        type: string
+    secrets:
+      # The secret of the crates-io environment. It is empty here when the
+      # caller does not pass it by name. trusted does not need it.
+      CARGO_REGISTRY_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CRATE: ${{ inputs.crate }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      # crates_auth=token: the job stops here, before any other step, when
+      # the secret is empty or not set.
+      - name: Check the crates.io authentication
+        env:
+          CRATES_AUTH: ${{ inputs.crates_auth }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          case "$CRATES_AUTH" in
+            trusted)
+              echo "OK: trusted publishing"
+              ;;
+            token)
+              if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+                echo "::error::crates_auth=token needs the secret CARGO_REGISTRY_TOKEN of the crates-io environment; the secret is empty or not set"
+                exit 1
+              fi
+              echo "OK: the secret CARGO_REGISTRY_TOKEN of the crates-io environment is set"
+              ;;
+            *)
+              echo "::error::crates_auth $CRATES_AUTH is not trusted or token"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Download verified crates
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: perennial-crates-${{ inputs.version }}
+          path: ${{ runner.temp }}/verified-crates
+
+      # cargo publish uploads a package that it makes itself. Packaging is
+      # reproducible for one commit and one Cargo.lock, so this check shows
+      # that the upload is the crate that build-crates verified. The packaged
+      # Cargo.lock records the checksums of the crates of this release that
+      # the crate depends on, as crates.io serves them. So the sha256 matches
+      # only when those crates on crates.io are the verified ones too.
+      - name: Check the package against the verified crate
+        run: |
+          set -euo pipefail
+          cargo package -p "$CRATE" --no-verify
+          name="${CRATE}-${VERSION}.crate"
+          built="$(sha256sum "target/package/$name" | cut -d' ' -f1)"
+          verified="$(sha256sum "$RUNNER_TEMP/verified-crates/$name" | cut -d' ' -f1)"
+          if [ "$built" != "$verified" ]; then
+            echo "::error::$name sha256 $built differs from the verified crate $verified"
+            exit 1
+          fi
+          echo "OK: $name sha256 $built"
+
+      # crates_auth=trusted: crates.io trusted publishing. crates.io
+      # exchanges this job's OIDC token for a token that the action revokes
+      # when the job ends.
+      - name: Get a crates.io token
+        id: crates-io-auth
+        if: ${{ inputs.crates_auth == 'trusted' }}
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish the crate with the trusted publishing token
+        if: ${{ inputs.crates_auth == 'trusted' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
+        run: cargo publish -p "$CRATE"
+
+      # crates_auth=token: the secret CARGO_REGISTRY_TOKEN of the crates-io
+      # environment, which the first step of the job checks.
+      - name: Publish the crate with the CARGO_REGISTRY_TOKEN secret
+        if: ${{ inputs.crates_auth == 'token' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish -p "$CRATE"
