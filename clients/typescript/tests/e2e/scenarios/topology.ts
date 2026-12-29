@@ -62,6 +62,7 @@ export async function checkThePoolWasUsed(directUrl: string): Promise<void> {
 
   try {
     const stats = await admin.query<{ readonly database: string; readonly total_xact_count: string }>("SHOW STATS");
+
     const carried = stats.rows
       .filter((row) => row.database === databaseName(directUrl))
       .reduce((sum, row) => sum + Number(row.total_xact_count), 0);

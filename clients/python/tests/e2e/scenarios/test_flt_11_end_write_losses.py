@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
@@ -23,7 +24,6 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WorkerProcess, live_worker_id, open_app, wait_until
 from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, STEP_BOUND, wait_for_end
 from tests.e2e.scenarios.mix import send_task, wait_body_starts
-from tests.e2e.scenarios.programs.common import SELF_STOP_AFTER
 from tests.e2e.scenarios.programs.end_write_losses import Program, WriteIn, Written, program, write_gate
 from tests.e2e.scenarios.worker_outage import CommitAnswer, WorkerOutage
 from tests.ss_support import uuid_of
@@ -32,6 +32,21 @@ LOCATOR: Final = 'tests.e2e.scenarios.programs.end_write_losses'
 KEY: Final = 'w'
 END_FUNCTION: Final = 'perennial_end_task_run_batch'
 """The SQL function that a worker calls for the end of an attempt, and the recovery for the end of a lost one."""
+
+@dataclass(frozen=True)
+class Return:
+    """When the database comes back after the cut, and the attempt whose result the run must have (None: either one)."""
+
+    after_the_cut: timedelta
+    must_give: int | None
+
+
+RETURNS: Final = [
+    pytest.param(Return(timedelta(seconds=seconds), must_give), id=f'{seconds}s')
+    for seconds, must_give in ((0.5, 1), (1.6, None), (2.0, None), (2.3, None), (2.6, None), (3.0, None), (4.0, 2))
+]
+"""The worker stops itself `SELF_STOP_AFTER` (3 s) after its last beat, and that beat is up to one beat interval (1 s) older than
+the cut: so between 2 s and 3 s after the cut. The first and the last time are outside of this, so each side is reached."""
 
 type WriteRun = perennial.TaskRunRef[WriteIn, Written, Any]
 
@@ -177,13 +192,11 @@ async def test_flt_11_an_end_whose_answer_is_lost_twice_is_stored_once(scenario:
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'late', [pytest.param(timedelta(seconds=seconds), id=f'{seconds}s') for seconds in (-1.0, -0.3, 0.0, 0.3, 1.0)]
-)
+@pytest.mark.parametrize('case', RETURNS)
 async def test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_of_the_two_ends(
-    scenario: Scenario, late: timedelta
+    scenario: Scenario, case: Return
 ) -> None:
-    """The worker holds the end of a body and cannot send it. The database comes back near the time at which the worker stops
+    """The worker holds the end of a body and cannot send it. The database comes back around the time at which the worker stops
     itself. Either the end is stored, or the worker is gone and a second worker runs the task again; never both."""
     prog = program()
     outage = WorkerOutage(scenario.url)
@@ -201,7 +214,7 @@ async def test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_
                     # The statement that the server still has must not store the end later: the worker alone holds it now.
                     await connection.execute('SELECT pg_terminate_backend(%s, 5000)', (sent,))
                 assert await end_rows(scenario.url, run) == 0
-            await asyncio.sleep((SELF_STOP_AFTER + late).total_seconds())
+            await asyncio.sleep(case.after_the_cut.total_seconds())
             outage.end()
             scenario.workers.start(f'{LOCATOR}:app_short', name='w2')
 
@@ -215,7 +228,8 @@ async def test_flt_11_a_database_that_comes_back_around_the_self_stop_gives_one_
                     assert exit_code_of(worker) == stopped, (exit_code_of(worker), worker.log_tail())
                 case _:
                     raise AssertionError(f'the run ended in a third way: {end}')
-            print(f'the database came back {late.total_seconds():+.1f} s from the self-stop: {end}, worker {exit_code_of(worker)}')
+            assert case.must_give in (None, end.value.attempt), f'{case}: {end}, worker {exit_code_of(worker)}'
+            print(f'the database came back {case.after_the_cut.total_seconds()} s after the cut: {end}, worker {exit_code_of(worker)}')
             await check_the_permit_is_free(app, scenario.url, prog)
     finally:
         outage.close()
