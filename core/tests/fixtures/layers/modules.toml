@@ -64,6 +64,7 @@
 "operations" = "operations"
 "operations::call_name" = "model"
 "operations::caller::rollback_only" = "store"
+"operations::list" = "core"
 "operations::ops::check_live" = "core"
 "operations::ops::replay_test" = "core"
 "operations::reads::public_state" = "store"

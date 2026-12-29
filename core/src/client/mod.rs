@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+pub(crate) mod app_code;
 pub mod attempt;
 pub(crate) mod call_form;
 pub mod client_core;
@@ -24,12 +25,14 @@ pub(crate) mod guarded_call;
 pub mod guards;
 pub mod serve;
 pub(crate) mod settings;
+pub(crate) mod wire_calls;
 pub mod worker_settings;
 
 pub use crate::core::history::rerun::{
     BoundedRows, CallerColumn, CallerResult, CallerRow, CallerStatement, CallerTransaction,
     CallerType, RowBound, RowShape, SqlStateCode, SqlStateOf, StatementValue,
 };
+pub use app_code::{AppCodeOperation, ReplayTestRequest};
 pub use attempt::{
     AttemptApp, AttemptAppFacts, AttemptHandle, AttemptTransport, HeldFence, RelayCalls,
     RelayFuture, RelayLink, RelayOutcome,
@@ -91,6 +94,7 @@ pub use give_up::{
 pub use guards::{check_call_guards, GuardFacts, HostCallbackOnThread, RuntimeOnThread};
 pub use serve::{ServeStopped, WorkerStopCause};
 pub use tokio_util::sync::CancellationToken;
+pub use wire_calls::AppCall;
 
 /// What a close of a client found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -43,7 +43,7 @@ use serde_json::Value;
 use crate::broker::client_family::ClientFamily;
 use crate::client::{AttemptApp, AttemptHandle, CallForm, CallGiveUp};
 use crate::operations::attempts::{PublishFromAttempt, ReadPublishedFromAttempt, WriteOutput};
-use crate::operations::list::client_operation_of;
+use crate::operations::call_list::client_operation_of;
 use crate::operations::wire::frame_bounds::{
     ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM, MAX_META_BYTES,
 };

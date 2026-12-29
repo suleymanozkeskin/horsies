@@ -10,11 +10,11 @@ use napi::Env;
 use napi_derive::napi;
 use perennial_core::check::{check_client, ClientInputs, LostWorkerLine};
 use perennial_core::client::{
-    CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome, GiveUpAfter,
-    ServeStopped, WorkerStopCause,
+    AppCall, CallForm, CallGiveUp, CancellationToken, ClientCore, ClientFamily, CloseOutcome,
+    GiveUpAfter, ServeStopped, WorkerStopCause,
 };
 use perennial_core::host::{AppCode, ServedApp};
-use perennial_core::operations::wire::{AppCall, WireReply};
+use perennial_core::operations::wire::WireReply;
 use perennial_core::refusal::{
     CoreComponent, DefectCause, DefectSubject, PerennialDefect, Refusal,
 };

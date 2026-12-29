@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi::{Env, JsDeferred};
 
-use perennial_core::operations::wire::{AppCall, WireCall};
+use perennial_core::client::AppCall;
+use perennial_core::operations::wire::WireCall;
 
 use crate::call::guard::{guard, panic_subject_and_cause, CallKind};
 use crate::call::thrown::{Envelope, NativeThrown};
