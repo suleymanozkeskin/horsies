@@ -11,17 +11,68 @@
 //! ([`crate::manifest::DatabaseManifest`]), so a manifest value out of
 //! bounds is refused when the manifest is deserialized. Each bounded type
 //! implements [`ManifestValue`] next to its parser, so the bound has one
-//! definition. The defaults are the statement layer's
-//! [`DEFAULT_SOCKET_SETTINGS`](crate::db::DEFAULT_SOCKET_SETTINGS), which are
-//! Python's defaults.
+//! definition. The defaults are [`DEFAULT_SOCKET_SETTINGS`],
+//! which are Python's defaults.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::no_member_after_the_tag;
-use crate::db::{Keepalives, SocketSettings, TcpUserTimeout};
 use crate::manifest_schema::{IntBound, ManifestValue, ValueType};
+
+/// Idle time before the first TCP keepalive probe (Python's default).
+pub const DEFAULT_KEEPALIVES_IDLE: Duration = Duration::from_secs(30);
+
+/// Time between TCP keepalive probes (Python's default).
+pub const DEFAULT_KEEPALIVES_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Unanswered keepalive probes before the kernel drops the connection
+/// (Python's default).
+pub const DEFAULT_KEEPALIVES_PROBES: u32 = 3;
+
+/// Time that sent data may stay unacknowledged before the kernel closes the
+/// connection (Python's `DEFAULT_TCP_USER_TIMEOUT_MS`). It bounds a write to a
+/// silently dead connection, which keepalives do not probe.
+pub const DEFAULT_TCP_USER_TIMEOUT: Duration = Duration::from_millis(30_000);
+
+/// TCP keepalive settings of every core connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keepalives {
+    Off,
+    On {
+        idle: Duration,
+        interval: Duration,
+        probes: u32,
+    },
+}
+
+/// The TCP user timeout of every core connection. Linux only; other
+/// platforms ignore it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TcpUserTimeout {
+    SystemDefault,
+    After(Duration),
+}
+
+/// Socket settings that the core sets on every connection. They come from
+/// the core's configuration, never from the URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketSettings {
+    pub keepalives: Keepalives,
+    pub tcp_user_timeout: TcpUserTimeout,
+}
+
+/// Python's defaults: keepalives on (30 s idle, 10 s interval, 3 probes) and
+/// a 30 s TCP user timeout.
+pub const DEFAULT_SOCKET_SETTINGS: SocketSettings = SocketSettings {
+    keepalives: Keepalives::On {
+        idle: DEFAULT_KEEPALIVES_IDLE,
+        interval: DEFAULT_KEEPALIVES_INTERVAL,
+        probes: DEFAULT_KEEPALIVES_PROBES,
+    },
+    tcp_user_timeout: TcpUserTimeout::After(DEFAULT_TCP_USER_TIMEOUT),
+};
 
 /// Largest keepalive idle time and interval in seconds: Linux's limit for
 /// `TCP_KEEPIDLE` and `TCP_KEEPINTVL` (tcp(7)).
