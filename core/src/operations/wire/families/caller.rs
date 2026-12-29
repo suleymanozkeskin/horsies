@@ -35,6 +35,7 @@ mod tests;
 
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::signals::{SignalOrStartWorkflowInCaller, SignalWorkflowInCaller};
+use crate::operations::caller::step_call::StepCall;
 use crate::operations::caller::task_send::{
     RerunTaskRunInCaller, SendTaskBatchInCaller, SendTaskInCaller,
 };
@@ -53,7 +54,6 @@ use crate::operations::wire::operation::{
 use crate::operations::CallerOperation;
 use crate::refusal::{CallField, SubjectTarget};
 use crate::wire_request;
-use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 use database::{resolve_database, CallerDatabaseWire, ResolvedDatabase};
 
 /// A call in the caller's transaction: the database of the caller's
@@ -149,15 +149,11 @@ impl WireCallerOperation for SendTaskInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_send(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_send(request, step))
     }
 }
 
@@ -191,15 +187,11 @@ impl WireCallerOperation for SendTaskBatchInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_send_batch(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_send_batch(request, step))
     }
 }
 
@@ -241,15 +233,11 @@ impl WireCallerOperation for RerunTaskRunInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_task_rerun(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_task_rerun(request, step))
     }
 }
 
@@ -287,15 +275,11 @@ impl WireCallerOperation for StartWorkflowInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_start(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_start(request, step))
     }
 }
 
@@ -334,15 +318,11 @@ impl WireCallerOperation for StartWorkflowBatchInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_start_batch(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_start_batch(request, step))
     }
 }
 
@@ -385,15 +365,11 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_workflow_rerun(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_workflow_rerun(request, step))
     }
 }
 
@@ -429,15 +405,11 @@ impl WireCallerOperation for SignalWorkflowInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_signal(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_signal(request, step))
     }
 }
 
@@ -475,15 +447,11 @@ impl WireCallerOperation for SignalOrStartWorkflowInCaller {
         })
     }
 
-    fn run_in_database_step<'a, 'step, 'tx>(
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a,
-    {
-        Box::pin(step_tx::run_signal_or_start(request, tx))
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer> {
+        Box::pin(step_tx::run_signal_or_start(request, step))
     }
 }
 

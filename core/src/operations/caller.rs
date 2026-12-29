@@ -21,6 +21,7 @@ pub mod failure;
 pub mod rollback_only;
 pub mod runner;
 pub mod signals;
+pub(crate) mod step_call;
 pub mod task_send;
 #[cfg(test)]
 pub(crate) mod test_adapter;

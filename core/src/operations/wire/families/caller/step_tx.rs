@@ -1,5 +1,5 @@
 //! Building and executing caller-transaction operations inside a durable
-//! database step's open transaction ([`DatabaseStepTx`]).
+//! database step's open transaction ([`StepCall`]).
 //!
 //! All reads and writes of the sends, the starts, the signals and the reruns
 //! run directly on the open step transaction with no extra pool checkout, so
@@ -44,6 +44,7 @@ use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::{
     SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
 };
+use crate::operations::caller::step_call::StepCall;
 use crate::operations::caller::task_send::refusals::RERUN_TASK_IN_CALLER_REFUSALS;
 use crate::operations::caller::task_send::send::caller_site;
 use crate::operations::caller::task_send::{
@@ -84,7 +85,6 @@ use crate::refusal::{
     CallField, Failure, NameKind, Refusal, RefusalKind, RefusalOf, RefusalSubject, RunId,
     SubjectTarget, TaskRunId, WorkflowRunId,
 };
-use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 use crate::workflow_engine::durable::expected_run::ExpectedWorkflowRun;
 use crate::workflow_engine::signals::{
     SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
@@ -109,21 +109,18 @@ fn require_perennial_database(wire: &CallerDatabaseWire) -> Result<AppDatabaseNa
     }
 }
 
-/// The source of the run ids of the step `step_tx`: the wall clock, or
+/// The source of the run ids of the call `step`: the wall clock, or
 /// `perennial_now()` read once on the step's transaction (a test runtime's
 /// clock may run ahead of the wall clock).
 ///
 /// Errors: the failure of the read of the clock.
-async fn id_source_in(
-    step_tx: &mut DatabaseStepTx<'_, '_>,
-    call: CallName,
-) -> Result<IdSource, Failure> {
-    match step_tx.id_clock() {
+async fn id_source_in(step: &mut StepCall<'_, '_>, call: CallName) -> Result<IdSource, Failure> {
+    match step.ids {
         IdClock::Wall => Ok(IdSource::Wall),
         IdClock::DatabaseClock => {
             let site = build_site(call);
-            let (tx, log, deadline, ..) = step_tx.caller_parts();
-            let rows = query_in(tx, log, &DATABASE_TIME.bind().finish(), deadline)
+            let deadline = step.unit_deadline();
+            let rows = query_in(step.tx, step.log, &DATABASE_TIME.bind().finish(), deadline)
                 .await
                 .map_err(|error| error.failure(&site))?;
             let row = one_row(rows, &DATABASE_TIME).map_err(|error| error.failure(&site))?;
@@ -475,15 +472,16 @@ fn build_err<O: CallerOperation>(failure: BuildFailure) -> Refusal {
 
 pub(crate) async fn run_send(
     request: InCaller<SendTaskRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerSendAnswer, Refusal> {
     let record_name =
         require_perennial_database(&request.database).map_err(build_err::<SendTaskInCaller>)?;
-    let ids = id_source_in(step_tx, SendTaskInCaller::CALL)
+    let ids = id_source_in(&mut step, SendTaskInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let call = SendTaskInCaller::CALL;
     let queues: Vec<&str> = request
         .call
@@ -521,11 +519,11 @@ pub(crate) async fn run_send(
         request.call.trace.as_ref(),
         request.call.item,
         &defaults,
-        Some(creating_run),
+        Some(step.creating_run),
         class,
         run,
     );
-    let prepared = SendTask::prepare(&item, &send_config(codec, limit))?;
+    let prepared = SendTask::prepare(&item, &send_config(codec, step.stored_value_limit))?;
     let op = SendTaskInCaller::new(prepared, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
@@ -533,15 +531,16 @@ pub(crate) async fn run_send(
 
 pub(crate) async fn run_send_batch(
     request: InCaller<SendTaskBatchRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerBatchAnswer, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<SendTaskBatchInCaller>)?;
-    let ids = id_source_in(step_tx, SendTaskBatchInCaller::CALL)
+    let ids = id_source_in(&mut step, SendTaskBatchInCaller::CALL)
         .await
         .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let call = SendTaskBatchInCaller::CALL;
     let queues: Vec<&str> = request
         .call
@@ -587,12 +586,15 @@ pub(crate) async fn run_send_batch(
             request.call.trace.as_ref(),
             item,
             &defaults,
-            Some(creating_run),
+            Some(step.creating_run),
             class,
             run,
         ));
     }
-    let batch = SendTaskBatch::prepare(&TaskSendBatch::new(items), &send_config(codec, limit))?;
+    let batch = SendTaskBatch::prepare(
+        &TaskSendBatch::new(items),
+        &send_config(codec, step.stored_value_limit),
+    )?;
     let op = SendTaskBatchInCaller::new(batch, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<SendTaskBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
@@ -600,15 +602,16 @@ pub(crate) async fn run_send_batch(
 
 pub(crate) async fn run_start(
     request: InCaller<StartWorkflowRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerStartAnswer, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<StartWorkflowInCaller>)?;
-    let ids = id_source_in(step_tx, StartWorkflowInCaller::CALL)
+    let ids = id_source_in(&mut step, StartWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let contract = contract_of::<StartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
     let class = match request.call.item.retention {
@@ -643,11 +646,11 @@ pub(crate) async fn run_start(
         &request.call.workflow,
         request.call.trace.as_ref(),
         request.call.item,
-        Some(creating_run),
+        Some(step.creating_run),
         class,
         run,
     );
-    let prepared = prepare_workflow_start(&item, &start_config(codec, limit))
+    let prepared = prepare_workflow_start(&item, &start_config(codec, step.stored_value_limit))
         .map_err(|error| {
             contract.refused(
                 SubjectTarget::NoTarget,
@@ -662,15 +665,16 @@ pub(crate) async fn run_start(
 
 pub(crate) async fn run_start_batch(
     request: InCaller<StartWorkflowBatchRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerStartBatchAnswer, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<StartWorkflowBatchInCaller>)?;
-    let ids = id_source_in(step_tx, StartWorkflowBatchInCaller::CALL)
+    let ids = id_source_in(&mut step, StartWorkflowBatchInCaller::CALL)
         .await
         .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let contract = contract_of::<StartWorkflowBatchInCaller>();
     let definition = request.call.workflow.definition();
     let retentions: Vec<_> = request
@@ -699,20 +703,22 @@ pub(crate) async fn run_start_batch(
             &request.call.workflow,
             request.call.trace.as_ref(),
             item,
-            Some(creating_run),
+            Some(step.creating_run),
             class,
             run,
         ));
     }
-    let prepared =
-        prepare_workflow_start_batch(&WorkflowStartBatch::new(items), &start_config(codec, limit))
-            .map_err(|error| {
-                contract.refused(
-                    SubjectTarget::NoTarget,
-                    error.failure(&build_site(contract.call)),
-                )
-            })
-            .map_err(build_err::<StartWorkflowBatchInCaller>)?;
+    let prepared = prepare_workflow_start_batch(
+        &WorkflowStartBatch::new(items),
+        &start_config(codec, step.stored_value_limit),
+    )
+    .map_err(|error| {
+        contract.refused(
+            SubjectTarget::NoTarget,
+            error.failure(&build_site(contract.call)),
+        )
+    })
+    .map_err(build_err::<StartWorkflowBatchInCaller>)?;
     let op = StartWorkflowBatchInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
     settle_step::<StartWorkflowBatchInCaller>(target, op.apply_in_tx(tx, log, deadline).await)
@@ -720,15 +726,16 @@ pub(crate) async fn run_start_batch(
 
 pub(crate) async fn run_signal(
     request: InCaller<SignalWorkflowRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<SignalInCallerAnswer, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<SignalWorkflowInCaller>)?;
-    let ids = id_source_in(step_tx, SignalWorkflowInCaller::CALL)
+    let ids = id_source_in(&mut step, SignalWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<SignalWorkflowInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let contract = contract_of::<SignalWorkflowInCaller>();
     let run = request.call.run;
     let (location, knowledge) =
@@ -788,15 +795,16 @@ pub(crate) async fn run_signal(
 
 pub(crate) async fn run_signal_or_start(
     request: InCaller<SignalOrStartWorkflowRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<HeldCallAnswer, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<SignalOrStartWorkflowInCaller>)?;
-    let ids = id_source_in(step_tx, SignalOrStartWorkflowInCaller::CALL)
+    let ids = id_source_in(&mut step, SignalOrStartWorkflowInCaller::CALL)
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
     let class = match request.call.item.retention {
@@ -828,11 +836,11 @@ pub(crate) async fn run_signal_or_start(
         &request.call.workflow,
         request.call.trace.as_ref(),
         request.call.item,
-        Some(creating_run),
+        Some(step.creating_run),
         class,
         run,
     );
-    let start = prepare_workflow_start(&item, &start_config(codec, limit))
+    let start = prepare_workflow_start(&item, &start_config(codec, step.stored_value_limit))
         .map_err(|error| {
             contract.refused(
                 SubjectTarget::NoTarget,
@@ -927,15 +935,16 @@ async fn workflow_definition_in(
 
 pub(crate) async fn run_task_rerun(
     request: InCaller<RerunTaskRunRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerRerunAnswer, Refusal> {
     let record_name =
         require_perennial_database(&request.database).map_err(build_err::<RerunTaskRunInCaller>)?;
-    let ids = id_source_in(step_tx, RerunTaskRunInCaller::CALL)
+    let ids = id_source_in(&mut step, RerunTaskRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
-    let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
+    let origin = step.held_origin();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let call = RerunTaskRunInCaller::CALL;
     let source_run = request.call.source;
     let refused = |failure: Failure| {
@@ -972,15 +981,16 @@ pub(crate) async fn run_task_rerun(
 
 pub(crate) async fn run_workflow_rerun(
     request: InCaller<RerunWorkflowRunRequest>,
-    step_tx: &mut DatabaseStepTx<'_, '_>,
+    mut step: StepCall<'_, '_>,
 ) -> Result<CallerWorkflowRerunOutcome, Refusal> {
     let record_name = require_perennial_database(&request.database)
         .map_err(build_err::<RerunWorkflowRunInCaller>)?;
-    let origin = step_tx.held_origin();
-    let ids = id_source_in(step_tx, RerunWorkflowRunInCaller::CALL)
+    let origin = step.held_origin();
+    let ids = id_source_in(&mut step, RerunWorkflowRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunWorkflowRunInCaller>(f.into()))?;
-    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
+    let deadline = step.unit_deadline();
+    let (tx, log, codec) = (step.tx, step.log, step.codec);
     let contract = contract_of::<RerunWorkflowRunInCaller>();
     let target_run = SubjectTarget::Run(RunId::Workflow(request.call.source));
     let refused = |failure| {
