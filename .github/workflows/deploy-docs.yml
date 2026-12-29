@@ -7,6 +7,11 @@ on:
       - 'website/**'
       - 'core/src/telemetry/catalog_snapshot.txt'
       - '.github/workflows/deploy-docs.yml'
+  # A push whose diff has more than 300 files starts no run when none of the
+  # first 300 files matches a path above (a release merge is such a push).
+  # Then start the deploy by hand on main:
+  #   gh workflow run deploy-docs.yml --ref main
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -52,7 +57,7 @@ jobs:
 
   deploy:
     needs: docs-build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       pages: write
