@@ -14,7 +14,7 @@ This page states a guarantee only when a test proves it. Each row gives the guar
 
 Read this page before you depend on a guarantee. Read it again before a change to your replication, failover or worker stop settings.
 
-A guarantee holds only under its precondition. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
+A guarantee holds only under its precondition. The section [Proven by the Fault Harness](#proven-by-the-fault-harness) gives the behaviour in an outage and a failover. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
 
 ## What the Guarantees Cover
 
@@ -63,7 +63,8 @@ The status states the Python client only. Tests of the core, of the Rust client 
 ## What Ran for This Page
 
 - The Python tests in the [Proof Index](#proof-index) ran on 2026-12-18 from `clients/python` in the 0.9.0 tree, one test at a time, against PostgreSQL 18.2 on macOS arm64 with Python 3.13.5.
-- The core tests, the Rust tests, the TypeScript tests and the fault harness did not run for this page. They are named, with no result.
+- The fault harness ran on 2026-12-28, in the CI run [52396623062](https://github.com/suleymanozkeskin/perennial/actions/runs/52396623062). Its results are in [Proven by the Fault Harness](#proven-by-the-fault-harness).
+- The core tests, the Rust tests and the TypeScript tests did not run for this page. They are named, with no result.
 - Rows marked "Proven by scenario" name live-worker scenario tests. They were not rerun for this page.
 
 To run one Python proof:
@@ -89,7 +90,7 @@ The tests create and drop databases with the prefix `PERENNIAL_TEST_DATABASE_PRE
 | `cancel-running` | `C16`, `X12` | A cancel that a running body refuses leaves the body running. A cancel that stops it ends the run `Cancelled`. A cancel of a thread run that waits for a seat ends it `Cancelled`, and its body never starts. The body reads the cause `TIMEOUT_PASSED` after a timeout, and a later cancel does not change that cause. | None. | Partly proven. 3 tests, all passed ([index](#proof-cancel-running)) | A lost cancel notice. |
 | `fencing-token` | `C19`, `RR5` | A later attempt of a task run that is not a rerun gives a strictly greater token (the token of attempt n is n), and the run id stays the same. Each execution seat gives the token of attempt 1 for the first attempt of its run. Two reads of the token in one attempt give the same token. See [Fencing Token](/perennial/concepts/fencing-token/). | You compare the tokens of one operation key only. | Proven by scenario. 1 scenario test asserts that two reads in one attempt agree; 3 other tests passed ([index](#proof-fencing-token)) | The token across a rerun. A store that refuses a stale write after a real pause. |
 | `queue-and-cluster-caps` | `C4`, `C5` | A cluster cap holds the number of running tasks across two workers. A queue cap holds the number of running tasks of that queue across two workers. | None. | Partly proven. 2 tests, all passed ([index](#proof-queue-and-cluster-caps)) | Queue priority has no proof of its ordering wording. |
-| `database-outage-worker-stays` | `L4`, `L5` | A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: it is stored once, or the task ends as an attempt lost with its worker. |
+| `database-outage-worker-stays` | `L4`, `L5` | A worker whose database does not answer keeps running for 6 s, and logs that it tries again with the connection error. | None. | Partly proven. 1 test, all passed ([index](#proof-database-outage-worker-stays)) | The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). |
 | `two-token-reads-in-attempt` | `C19` | Two reads of the fencing token in one attempt give the same token; the body raises if they differ. | None. | Proven by scenario. 1 test ([index](#proof-two-token-reads-in-attempt)) | None |
 
 ## Graphs
@@ -481,26 +482,77 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Caller transaction | `CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + HeldCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)` | `clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts` |
 | Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/spec_programs_live.test.ts` |
 
+## Proven by the Fault Harness
+
+A row of the harness puts a fault into real processes, shows that the fault happened, and then checks the result. These results are from one run.
+
+| Condition | Value |
+| --------- | ----- |
+| Run | CI run [52396623062](https://github.com/suleymanozkeskin/perennial/actions/runs/52396623062), 2026-12-28 |
+| Commit | `a7aeeb1440`. The folders `core/src` and `faults` are the same as in the tag `v0.9.0`. Some files of the client packages differ |
+| Servers | PostgreSQL 18; PgBouncer 1.24.1 in transaction mode, where a row names it |
+| Settings | `self_stop_after` 150 s (the default is 120 s) and an outage tolerance of 60 s and 256 MiB. The harness calls this profile `default-bounds` |
+| Client | Python. The kill of a worker during an end write also ran with Rust and TypeScript workers |
+| Result | 99 rows: 96 `GREEN`, 3 `AMBER`, 0 `RED` |
+
+`AMBER` means that the row holds with a limit that the documentation states. The three rows are `L2`, `L37-rust-L2` and `L37-ts-L2`: a worker that is killed during an end write loses the result, and the attempt ends as lost with its worker.
+
+The numbers in the table are the values of this run. They are no bounds for other settings.
+
+### A Loss of the Database During an End Write
+
+| Fault | What happened | Rows |
+| ----- | ------------- | ---- |
+| The database refuses connections, does not answer, or is paused for 30 s after the body of an isolated task returned | The worker kept the result and stored it once. The task had one attempt | `L1-refuse`, `L1-blackhole`, `L1-pause` |
+| The database refuses connections for 5 s after the body of a shared async task or a shared thread task returned, and after 64 bodies returned together | The same | `L1-modes` |
+| The connection is reset after the write, before the reply | Each result was stored once, in each execution mode, and in a batch of 64 tasks | `L36` |
+| `SIGTERM` 1 s into an outage of 15 s, with 4 results held | The worker stayed until the database answered, stored the 4 results once, and exited with code 0 | `L20` |
+| The outage is longer than the bounds of the worker | The worker stopped itself before another worker recovered its attempts. The results that it held were lost, and the attempts ended by recovery | `L21`, `L25-past-bound`, `L49-past-span` |
+| The worker is killed during the end write | The attempt ended with `ATTEMPT_LOST_WITH_WORKER`. With a retry on that code, a second attempt completed | `L2` |
+
+### Replication and Failover
+
+| Fault | What happened | Rows |
+| ----- | ------------- | ---- |
+| The primary is killed and its synchronous standby is promoted | A send, a keyed send, a task end and a step of a graph were kept, each committed less than 0.05 s before the kill. With synchronous replication off, the same four were lost | `L24-no-loss`, `L25-no-loss` |
+| The same, with an outage of 48 s | The worker did not restart, and took its work up again after the failover | `L24-regain` |
+| The same under load, through PgBouncer, with an outage of 80 s | 4 workers held 64 results and stored each one once | `L49-count-fill` |
+| The primary is paused, and its standby is promoted | A call on the paused primary ended with an unknown outcome after 40 s and did not hang. The results that the worker held were stored | `L26` |
+| The synchronous standby stops | A send ended after its bound of 30 s with an outcome that permits the repeat. It did not answer "sent" | `L27-standby-lost`, `B1` |
+| The replication to an **asynchronous** standby is cut, and then the standby is promoted | What the standby had was kept. What it had not received was lost: sends, starts, a cancel and a task end. A keyed call that was repeated made a new run | `L46` |
+| PostgreSQL restarts while 8 graphs run | All 8 graphs completed with the right results | `L4` |
+
+### PgBouncer in Transaction Mode
+
+Each row used a direct session URL for the work that needs a session.
+
+| Fault | What happened | Rows |
+| ----- | ------------- | ---- |
+| PgBouncer stops for 4 s while 16 tasks end | Each of the 16 results was stored once, and the worker went on | `L41` |
+| A statement reaches its time limit, and its cancel arrives at another PgBouncer process | With peered processes the statement was cancelled. With processes that are not peered it stayed on the server, and the call still ended, with a lost reply | `L28-peered`, `L28-unpeered` |
+| A failover under load through PgBouncer | See `L49-count-fill` above | `L49-count-fill` |
+
 ## Not Proven
 
 Each item is the intended behaviour. No test that ran for this page checks it. A named test (core, Rust or TypeScript) exists for some items. It did not run.
 
-- **Transaction pooler.** A worker behind a transaction pooler with a direct session URL runs a task and a graph. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` is skipped unless `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler.
-- **A signal at the moment of a suspend.** The signal is not lost and not used twice. The live-worker scenario tests send signals around the suspend, not into the suspend commit. No test races a signal against a suspend.
-- **A loss of the database during an end write.** The effect on the result that a body returned during an outage has no test.
-- **Replication and failover.** A failover loses no commit under synchronous replication. Under asynchronous replication a failover can lose the last commits. See [Deployment Topology](/perennial/operations/deployment-topology/). The fault manifest names `sync-replication-no-loss` and `async-failover-loss-bounded`; no test ran for this page.
+- **Every client feature behind a transaction pooler.** The rows above run tasks. The test `test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_runs_a_task_and_a_graph_to_their_results` in `clients/python/tests/e2e/test_second_set_live.py` runs a task and a graph. It is skipped unless `PERENNIAL_TEST_DATABASE_URL_TRANSACTION` names a transaction pooler, and it did not run for this page.
+- **A signal at the moment of a suspend.** The signal is not lost and not used twice. Core tests race the two writes in both orders, for example `a_signal_and_a_durable_suspend_that_run_at_once_lose_no_signal_in_two_hundred_rounds` in `core/src/sql_tests/v57/races/suspend.rs`: not run for this page. The live-worker scenario tests send signals around the suspend, not into the suspend commit.
+- **More losses during one end write.** No row cuts the connection again while the worker repeats the write, kills the PostgreSQL server at that moment, or cuts the database from the worker that recovers the attempt.
+- **A signal across a failover.** The rows above check sends, keyed sends, task ends and steps of a graph.
+- **Two primaries.** No row lets the old primary accept connections after its standby was promoted. In `L26` it is paused.
 - **The fencing token across a rerun.** The token of a rerun is greater than every attempt before it. Core tests `a_rerun_of_a_chain_outranks_every_attempt_of_every_earlier_run` and `the_token_of_a_rerun_attempt_outranks_every_attempt_before_it_in_the_chain`: not run. The live rerun scenarios do not read the token of a rerun.
 
 ## The Fault Harness
 
-The directory `faults/` holds a Docker harness. It injects a kill, a pause, a network cut (Toxiproxy), a restart or a failover into real processes, and checks invariants after the fault. `faults/manifest.toml` maps 45 guarantee ids to 450 proof entries. An entry has a runner: `cargo` (197), `pytest` (76), `ts-e2e` (49), `ts-unit` (5), `harness-row` (116) or `missing` (7). The runner `missing` marks a proof that is not built: it reports `NOT_EXERCISED`.
+The directory `faults/` holds a Docker harness. It injects a kill, a pause, a network cut (Toxiproxy), a restart or a failover into real processes, and checks invariants after the fault. `faults/manifest.toml` maps 45 guarantee ids to 466 proof entries. An entry has a runner: `cargo` (205), `pytest` (78), `ts-e2e` (55), `ts-unit` (5), `harness-row` (116) or `missing` (7). The runner `missing` marks a proof that is not built: it reports `NOT_EXERCISED`.
 
-The harness did not run for this page. Its manifest still uses the guarantee ids of the 0.8 line, for example `crash-at-most-once` and `task-end-survives-outage`. In this tree:
+The manifest still uses the guarantee ids of the 0.8 line, for example `crash-at-most-once` and `task-end-survives-outage`. In this tree:
 
 - Every `pytest` entry names a test file and function that exist.
 - Every `cargo` entry names a test function that a file of `core/` or `clients/rust/` defines.
 
-A verdict of a fault row is a proof only for the code that the row ran against. Do not read a row of the manifest as a proof of a 0.9.0 row on this page. The rows of this page name the tests that exist and ran.
+A verdict of a fault row is a proof only for the code and the settings that the row ran against. Do not read an entry of the manifest as a proof: only the rows under [Proven by the Fault Harness](#proven-by-the-fault-harness) have a result on this page.
 
 ## Stated Limits
 
