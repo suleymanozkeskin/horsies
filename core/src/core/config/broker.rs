@@ -22,6 +22,12 @@ pub const BROKER_POOL_SIZE_DEFAULT: u32 = 15;
 /// size is the most connections of the pool.
 pub const BROKER_MAX_OVERFLOW_DEFAULT: u32 = 0;
 
+/// The wait after which a pool closes an idle connection, in seconds, in a
+/// config that names none: the `max_idle` default of psycopg's pool
+/// (`psycopg_pool` 3.3.4, `pool.py`: `max_idle: float = 10 * 60.0`), which the
+/// Python client of the released version used.
+pub const POOL_IDLE_CLOSE_DEFAULT_SECONDS: u32 = 600;
+
 /// PostgreSQL broker configuration.
 ///
 /// `Debug` is implemented manually to redact the password in the connection
@@ -90,6 +96,12 @@ pub struct PostgresConfig {
     /// `pool_recycle`): never, or after a number of microseconds.
     #[serde(default = "default_pool_recycle")]
     pub pool_recycle: crate::manifest::PoolRecycle,
+
+    /// When a pool closes a connection that no checkout takes. Default: after
+    /// [`POOL_IDLE_CLOSE_DEFAULT_SECONDS`]. It holds for every pool of the
+    /// process and of its children, except the pool of the runner heartbeat.
+    #[serde(default = "default_pool_idle_close")]
+    pub pool_idle_close: crate::manifest::PoolIdleClose,
 
     /// Whether to log SQL statements.
     #[serde(default)]
@@ -166,6 +178,7 @@ impl std::fmt::Debug for PostgresConfig {
             )
             .field("pool_timeout", &self.pool_timeout)
             .field("pool_recycle", &self.pool_recycle)
+            .field("pool_idle_close", &self.pool_idle_close)
             .field("echo", &self.echo)
             .field("tcp_keepalives", &self.tcp_keepalives)
             .field("tcp_user_timeout", &self.tcp_user_timeout)
@@ -187,6 +200,9 @@ fn default_pool_timeout() -> crate::manifest::WholeMicroseconds {
 }
 fn default_pool_recycle() -> crate::manifest::PoolRecycle {
     crate::manifest::PoolRecycle::after_seconds(1800)
+}
+fn default_pool_idle_close() -> crate::manifest::PoolIdleClose {
+    crate::manifest::PoolIdleClose::after_seconds(POOL_IDLE_CLOSE_DEFAULT_SECONDS)
 }
 
 /// Every field of `PostgresConfig`. An unknown key is refused, as Python's
@@ -211,6 +227,8 @@ struct PostgresConfigWire {
     pool_timeout_micros: crate::manifest::WholeMicroseconds,
     #[serde(default = "default_pool_recycle")]
     pool_recycle: crate::manifest::PoolRecycle,
+    #[serde(default = "default_pool_idle_close")]
+    pool_idle_close: crate::manifest::PoolIdleClose,
     #[serde(default)]
     echo: bool,
     #[serde(default)]
@@ -241,6 +259,7 @@ impl<'de> Deserialize<'de> for PostgresConfig {
             retain_rerun_input_default: wire.retain_rerun_input_default,
             pool_timeout: wire.pool_timeout_micros,
             pool_recycle: wire.pool_recycle,
+            pool_idle_close: wire.pool_idle_close,
             echo: wire.echo,
             tcp_keepalives: wire.tcp_keepalives,
             tcp_user_timeout: wire.tcp_user_timeout,
@@ -423,6 +442,7 @@ impl PostgresConfig {
             retain_rerun_input_default: false,
             pool_timeout: default_pool_timeout(),
             pool_recycle: default_pool_recycle(),
+            pool_idle_close: default_pool_idle_close(),
             echo: false,
             tcp_keepalives: TcpKeepalivesConfig::default(),
             tcp_user_timeout: TcpUserTimeoutConfig::default(),
@@ -562,6 +582,7 @@ mod tests {
             retain_rerun_input_default: false,
             pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
+            pool_idle_close: default_pool_idle_close(),
             echo: false,
             tcp_keepalives: Default::default(),
             tcp_user_timeout: Default::default(),
@@ -583,6 +604,7 @@ mod tests {
             retain_rerun_input_default: false,
             pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
+            pool_idle_close: default_pool_idle_close(),
             echo: false,
             tcp_keepalives: Default::default(),
             tcp_user_timeout: Default::default(),
@@ -602,6 +624,7 @@ mod tests {
             retain_rerun_input_default: false,
             pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
+            pool_idle_close: default_pool_idle_close(),
             echo: false,
             tcp_keepalives: Default::default(),
             tcp_user_timeout: Default::default(),
@@ -621,6 +644,7 @@ mod tests {
             retain_rerun_input_default: false,
             pool_timeout: crate::manifest::WholeMicroseconds::from_secs(30),
             pool_recycle: crate::manifest::PoolRecycle::after_seconds(1800),
+            pool_idle_close: default_pool_idle_close(),
             echo: false,
             tcp_keepalives: Default::default(),
             tcp_user_timeout: Default::default(),

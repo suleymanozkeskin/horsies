@@ -26,8 +26,10 @@ use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManife
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
-use crate::db::{parse_connection_url, ConnectionEnvironment, PoolRole, PoolSizingError, UrlError};
-use crate::manifest::{DatabaseUrl, PoolRecycle, WholeMicroseconds};
+use crate::db::{
+    parse_connection_url, ConnectionEnvironment, IdleClose, PoolRole, PoolSizingError, UrlError,
+};
+use crate::manifest::{DatabaseUrl, PoolIdleClose, PoolRecycle, WholeMicroseconds};
 use crate::process_exit::ProcessExit;
 use crate::worker::from_manifest::AppCodec;
 use crate::worker_manifest::{MetricsEndpoint, WorkerManifest};
@@ -172,6 +174,9 @@ pub struct DatabaseSettings {
     /// The age after which a connection is replaced at its next checkout:
     /// whole microseconds.
     pub recycle_after: Duration,
+    /// When a pool closes a connection that no call takes: whole
+    /// microseconds.
+    pub close_idle_after: IdleClose,
     /// How long sent data may stay unacknowledged before the kernel closes
     /// the connection: whole microseconds.
     pub tcp_user_timeout: Duration,
@@ -191,6 +196,7 @@ impl DatabaseSettings {
             pool_size: defaults.pool_size,
             acquire_timeout: defaults.acquire_timeout,
             recycle_after: defaults.recycle_after,
+            close_idle_after: IdleClose::After(defaults.close_idle_after),
             tcp_user_timeout: defaults.tcp_user_timeout,
             log_statements: false,
         }
@@ -202,6 +208,7 @@ impl DatabaseSettings {
 pub enum DatabaseDurationField {
     AcquireTimeout,
     RecycleAfter,
+    CloseIdleAfter,
     TcpUserTimeout,
 }
 
@@ -211,6 +218,7 @@ impl DatabaseDurationField {
         match self {
             Self::AcquireTimeout => "acquire_timeout",
             Self::RecycleAfter => "recycle_after",
+            Self::CloseIdleAfter => "close_idle_after",
             Self::TcpUserTimeout => "tcp_user_timeout",
         }
     }
@@ -369,6 +377,13 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
         settings.recycle_after,
         DatabaseDurationField::RecycleAfter,
     )?);
+    config.pool_idle_close = match settings.close_idle_after {
+        IdleClose::Never => PoolIdleClose::Never,
+        IdleClose::After(wait) => PoolIdleClose::after_micros(whole_micros_u64(
+            wait,
+            DatabaseDurationField::CloseIdleAfter,
+        )?),
+    };
     config.tcp_user_timeout = TcpUserTimeoutConfig::After {
         microseconds: whole_micros_u64(
             settings.tcp_user_timeout,

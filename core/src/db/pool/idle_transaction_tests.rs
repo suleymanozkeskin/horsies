@@ -58,6 +58,7 @@ fn pool_on(database: &TestDatabase, protocol: StatementProtocol) -> CorePool {
         checkout_wait: Duration::from_secs(30),
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: crate::db::IdleClose::Never,
         protocol,
     };
     let deadlines = PoolDeadlines {

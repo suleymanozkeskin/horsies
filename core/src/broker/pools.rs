@@ -10,7 +10,8 @@
 //!   from the main URL; otherwise session work uses the main pool.
 //! - Every pool: `pool_size + max_overflow` connections, `pool_timeout_seconds` as the
 //!   checkout wait (longer in the pool of the database steps of a child),
-//!   `pool_recycle` as the connection age limit, the 1 s idle
+//!   `pool_recycle` as the connection age limit, `pool_idle_close` as the longest wait of
+//!   an idle connection, the 1 s idle
 //!   ping when `pool_pre_ping` is on, and the TCP keepalives and TCP user
 //!   timeout of the config ([`PostgresConfig::socket_settings`]) on each
 //!   connection. The main pool sends unnamed statements only in PgBouncer
@@ -51,12 +52,12 @@ use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPlanError, ConnectPurpose, ConnectionAge,
-    ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
+    ConnectionEnvironment, CorePool, EnvironmentError, IdleClose, IdlePing, KeptOpen, LoopWork,
     OversizedEvictions, PoolDeadlines, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve,
     SocketSettings, StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
     WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
 };
-use crate::manifest::PoolRecycle;
+use crate::manifest::{PoolIdleClose, PoolRecycle};
 
 /// The longest [`CoreHandle::close`] waits for the writes in flight
 /// (Python's `CLOSE_HANDOFF_TIMEOUT`).
@@ -760,6 +761,7 @@ pub(crate) fn pool_plan(
             false => IdlePing::Off,
         },
         max_age: connection_age(config.pool_recycle),
+        idle_close: idle_close(config.pool_idle_close),
         protocol,
     })
 }
@@ -789,11 +791,21 @@ fn connection_age(recycle: PoolRecycle) -> ConnectionAge {
     }
 }
 
+/// When a pool closes an idle connection. Pure.
+fn idle_close(setting: PoolIdleClose) -> IdleClose {
+    match setting {
+        PoolIdleClose::Never => IdleClose::Never,
+        PoolIdleClose::AfterMicroseconds { microseconds } => {
+            IdleClose::After(microseconds.as_duration())
+        }
+    }
+}
+
 /// The relay pool of one separate app database at `url`, for a worker:
 /// [`APP_OUTBOX_RELAY_CONNECTIONS`] connection with no reserve; unnamed
 /// statements only, because the app database may sit behind a transaction
 /// pooler that the worker's config does not describe; the checkout wait, the
-/// idle ping, the recycle age and the socket settings of the worker's
+/// idle ping, the recycle age, the idle close and the socket settings of the worker's
 /// `config` (never its URLs); and the worker's `loops`, so each unit of the
 /// relay has the deadline of the other units of the worker parent. Connects to
 /// nothing until the first checkout.
@@ -818,6 +830,7 @@ pub(crate) fn app_outbox_relay_pool(
             false => IdlePing::Off,
         },
         max_age: connection_age(config.pool_recycle),
+        idle_close: idle_close(config.pool_idle_close),
         protocol: StatementProtocol::UnnamedOnly,
     };
     let deadlines = PoolDeadlines {
@@ -1080,6 +1093,7 @@ pub(crate) fn unpinged_single_connection_core_pool_for_url(url: &str) -> CorePoo
         checkout_wait: TEST_CHECKOUT_WAIT,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     open_pool(
@@ -1132,6 +1146,7 @@ mod tests {
             plan.max_age,
             ConnectionAge::ReplaceAfter(Duration::from_secs(1800))
         );
+        assert_eq!(plan.idle_close, IdleClose::After(Duration::from_secs(600)));
         assert_eq!(plan.idle_ping, IdlePing::AfterIdle(DEFAULT_IDLE_PING_AFTER));
         assert_eq!(plan.protocol, StatementProtocol::PreparedPerConnection);
     }
@@ -1148,6 +1163,14 @@ mod tests {
         )
         .expect("valid plan");
         assert_eq!(plan.max_age, ConnectionAge::Unlimited);
+    }
+
+    #[test]
+    fn a_pool_that_never_closes_idle_connections_keeps_them() {
+        let mut config = config();
+        config.pool_idle_close = PoolIdleClose::Never;
+        let plan = main_pool_plan(&config, PoolProfile::Producer).expect("valid plan");
+        assert_eq!(plan.idle_close, IdleClose::Never);
     }
 
     #[test]

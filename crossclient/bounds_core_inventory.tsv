@@ -278,6 +278,7 @@ core/src/core/config/bounded.rs	MAX_CLAIM_LIMIT	u32	i32::MAX as u32	no
 core/src/core/config/bounded.rs	MAX_PASS_BATCH_SIZE	u32	i32::MAX as u32	no
 core/src/core/config/broker.rs	BROKER_MAX_OVERFLOW_DEFAULT	u32	0	no
 core/src/core/config/broker.rs	BROKER_POOL_SIZE_DEFAULT	u32	15	no
+core/src/core/config/broker.rs	POOL_IDLE_CLOSE_DEFAULT_SECONDS	u32	600	no
 core/src/core/config/byte_size.rs	BYTES_PER_GIBIBYTE	u64	1_024 * BYTES_PER_MEBIBYTE	no
 core/src/core/config/byte_size.rs	BYTES_PER_KIBIBYTE	u64	1_024	no
 core/src/core/config/byte_size.rs	BYTES_PER_MEBIBYTE	u64	1_024 * BYTES_PER_KIBIBYTE	no
@@ -616,6 +617,7 @@ core/src/db/listener.rs	PROBE_AFTER_SILENCE	Duration	Duration::from_secs(60)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_FIRST	Duration	Duration::from_millis(200)	no
 core/src/db/listener.rs	RECONNECT_BACKOFF_LIMIT	Duration	Duration::from_secs(5)	no
 core/src/db/payload.rs	PAYLOAD_LIMIT	ByteSize	ByteSize::from_mebibytes(8)	no
+core/src/db/pool/upkeep.rs	CLOSE_PASS_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/db/pooling_check.rs	PROBE_SQL	&str	"SELECT 1"	no
 core/src/db/pooling_check.rs	STATEMENT_POOLING_CHECK_BOUND	Duration	Duration::from_secs(10)	no
 core/src/db/pooling_check.rs	TRANSACTION_STEPS	[&str; 3]	["BEGIN", "SELECT 1", "COMMIT"]	no

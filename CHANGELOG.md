@@ -8,6 +8,14 @@ and there is no migration contract between pre-1.0 versions.
 
 ## [Unreleased]
 
+### Changed
+- **A connection pool closes its idle connections.** A connection that waited
+  for a call longer than `close_idle_after` (TypeScript: `closeIdleAfter`) is
+  closed. The default is 10 minutes. `IdleClose.NEVER` (Rust:
+  `IdleClose::Never`) keeps every connection open, as in 0.9.0. The setting is
+  part of the database settings of the three clients, and it holds for the
+  pools of a worker and of its child processes.
+
 ## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in

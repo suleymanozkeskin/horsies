@@ -286,6 +286,7 @@ fn pool_with_unit_time(url: &str, time: Duration) -> CorePool {
         checkout_wait: time,
         idle_ping: IdlePing::Off,
         max_age: ConnectionAge::Unlimited,
+        idle_close: crate::db::IdleClose::Never,
         protocol: StatementProtocol::PreparedPerConnection,
     };
     CorePool::on_checkout_runtime(plan, Arc::new(connect))

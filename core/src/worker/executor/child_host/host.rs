@@ -684,6 +684,7 @@ pub(super) fn child_broker_config(
             CHILD_POOL_CHECKOUT_WAIT_SECONDS,
         ),
         pool_recycle: CHILD_POOL_MAX_AGE,
+        pool_idle_close: connection.pool_idle_close,
         tcp_keepalives: connection.tcp_keepalives.into(),
         tcp_user_timeout: connection.tcp_user_timeout.into(),
         ..PostgresConfig::from_database_url(database_url).with_exact_pool(connections)
@@ -2070,6 +2071,7 @@ mod tests {
             tcp_user_timeout: TcpUserTimeoutConfig::After {
                 microseconds: TcpUserTimeoutMicros::try_from(1_500_000_u64).expect("in bounds"),
             },
+            pool_idle_close: crate::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::Kept,
         };
         let config = child_broker_config(URL, &connection, child_pool(2, false));
@@ -2096,6 +2098,7 @@ mod tests {
         let connection = ChildConnection {
             tcp_keepalives: TcpKeepalivesConfig::Off,
             tcp_user_timeout: TcpUserTimeoutConfig::SystemDefault,
+            pool_idle_close: crate::manifest::PoolIdleClose::Never,
             server_sessions: ServerSessions::PgBouncerTransactionMode {
                 session_database_url: DatabaseUrl::new(SESSION_URL.to_owned()),
             },
