@@ -14,6 +14,16 @@ python.tests = [
   "clients/python/tests/e2e/test_cluster_live.py::test_a_task_that_uses_its_retry_budget_on_two_workers_is_attempted_by_both",
 ]
 python.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that ran when its worker was killed fails as a lost attempt",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that a killed worker was running completes on another worker when the loss is retried",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task that uses its retry budget on two workers is attempted by both",
+]
+typescript.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child."
+rust.tests = [
+  "perennial-test-worker --exact test_a_killed_worker_loses_its_runs_and_a_retry_policy_recovers_them",
+]
+rust.not_covered = "The time between the kill and the end (set by the death span of the worker). A network cut, a paused database and an out-of-memory kill of a child. The names of the two workers in the attempt rows."
 
 [[claim]]
 id = "claim-ahead-runs-once"
@@ -27,6 +37,15 @@ python.tests = [
   "clients/python/tests/e2e/test_cluster_live.py::test_a_second_worker_that_starts_while_the_first_holds_a_claim_ahead_does_not_run_the_body_again",
 ]
 python.not_covered = "A lost reply of a start."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead by a killed worker is taken by a live worker and runs once",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead and a task with two workers and short leases never run a body twice",
+]
+typescript.not_covered = "A lost reply of a start. A second worker that starts while the first holds a claim ahead."
+rust.tests = [
+  "perennial-test-worker --exact test_a_prefetched_claim_of_a_killed_worker_runs_once_on_the_other_worker",
+]
+rust.not_covered = "A lost reply of a start. A second worker that starts while the first holds a claim ahead. Two workers that claim ahead with short leases."
 
 [[claim]]
 id = "child-crash-one-attempt"
@@ -53,6 +72,10 @@ python.tests = [
   "clients/python/tests/e2e/test_task_shared_children_live.py::test_a_timed_out_thread_task_ends_when_its_body_returns_its_neighbour_is_not_lost_and_the_next_task_runs_on_a_new_child",
 ]
 python.not_covered = "No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The scenario test `tests/e2e/scenarios/test_mod_02_noisy.py` covers the culprit of a blocked loop."
+typescript.tests = [
+  "clients/typescript/tests/e2e/thread_seats_live.test.ts::a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child",
+]
+typescript.not_covered = "No neighbour outlives `max_drain_time`; no `TASK_STUCK` case in this row. The scenario test `tests/e2e/scenarios/test_mod_02_noisy.py` covers the culprit of a blocked loop. A timeout beside healthy sibling children. A timeout that ends without a retry. The kill of the subprocesses of a task."
 
 [[claim]]
 id = "parent-death"
@@ -116,6 +139,15 @@ python.tests = [
   "clients/python/tests/e2e/test_cluster_live.py::test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_across_two_workers",
 ]
 python.not_covered = "Queue priority has no proof of its ordering wording."
+typescript.tests = [
+  "clients/typescript/tests/e2e/cluster_live.test.ts::the cluster cap holds the number of running tasks across two workers",
+  "clients/typescript/tests/e2e/cluster_live.test.ts::a queue cap holds across two workers and two queues run at the same time each at its cap",
+]
+typescript.not_covered = "Queue priority has no proof of its ordering wording."
+rust.tests = [
+  "perennial-test-worker --exact test_cluster_cap_holds_across_two_workers",
+]
+rust.not_covered = "Queue priority has no proof of its ordering wording. A queue cap across two workers."
 
 [[claim]]
 id = "database-outage-worker-stays"
@@ -127,6 +159,14 @@ python.tests = [
   "clients/python/tests/e2e/test_second_set_live.py::test_a_worker_whose_database_does_not_answer_keeps_running_logs_that_it_tries_again_and_stops_at_sigterm",
 ]
 python.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness)."
+typescript.tests = [
+  "clients/typescript/tests/e2e/database_topologies_live.test.ts::a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM",
+]
+typescript.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). That the worker keeps running for 6 s: the test checks it when the log line comes."
+rust.tests = [
+  "perennial-test-worker --exact a_worker_whose_database_does_not_answer_tries_again_and_stops_at_sigterm",
+]
+rust.not_covered = "The stop at `SIGTERM` during the outage: the test sends the signal but does not assert the exit. A result that the body returned during an outage: see [Proven by the Fault Harness](#proven-by-the-fault-harness). That the worker keeps running for 6 s: the test checks it when the log line comes."
 
 [[claim]]
 id = "two-token-reads-in-attempt"
@@ -300,6 +340,14 @@ python.tests = [
   "clients/python/tests/integration/test_wait_edges_create.py::test_create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/integration/wait_edges.test.ts::refuses two limited durable functions that run each other with RUN_LIMIT_WAIT_CYCLE",
+]
+typescript.not_covered = ""
+rust.tests = [
+  "perennial-engine --exact wait_edges_e2e::create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle",
+]
+rust.not_covered = ""
 
 [[claim]]
 id = "database-step-atomic"
@@ -336,6 +384,10 @@ python.tests = [
   "clients/python/tests/e2e/scenarios/test_ver_02_claims.py::test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restore_them",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_02_claims.test.ts::ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them",
+]
+typescript.not_covered = ""
 
 [[claim]]
 id = "versions-and-move-to-version"
@@ -347,6 +399,10 @@ python.tests = [
   "clients/python/tests/e2e/scenarios/test_ver_03_pricing.py::test_ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_03_pricing.test.ts::ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version",
+]
+typescript.not_covered = ""
 
 [[claim]]
 id = "patches-across-a-deploy"
@@ -358,6 +414,10 @@ python.tests = [
   "clients/python/tests/e2e/scenarios/test_ver_01_loans.py::test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one",
+]
+typescript.not_covered = ""
 
 [[claim]]
 id = "worker-kill-during-a-turn"
@@ -370,6 +430,11 @@ python.tests = [
   "clients/python/tests/e2e/scenarios/test_flt_06_poison_wake_up.py::test_flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_cmp_01_composition.test.ts::cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill",
+  "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour",
+]
+typescript.not_covered = ""
 
 [[claim]]
 id = "send-and-rerun-in-caller-transaction"
@@ -397,6 +462,11 @@ python.tests = [
   "clients/python/tests/e2e/test_caller_transactions_live.py::test_a_held_signal_or_start_is_applied_at_the_relay_notice_that_its_commit_sends",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_02_storefront.test.ts::txn_02_storefront_on_its_own_database",
+  "clients/typescript/tests/e2e/scenarios/test_ctl_02_03_payouts.test.ts::ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline",
+]
+typescript.not_covered = ""
 
 [[claim]]
 id = "unkeyed-send-in-transaction"
@@ -410,6 +480,10 @@ python.tests = [
   "clients/python/tests/e2e/scenarios/test_transactions.py::test_txn_02_storefront_on_its_own_database",
 ]
 python.not_covered = "A connection lost before the commit on a real database failure."
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction",
+]
+typescript.not_covered = "A connection lost before the commit on a real database failure."
 
 [[claim]]
 id = "keyed-send-start-signal-in-transaction"
@@ -424,6 +498,10 @@ python.tests = [
   "clients/python/tests/e2e/test_caller_transactions_live.py::test_signal_in_a_caller_transaction",
 ]
 python.not_covered = ""
+typescript.tests = [
+  "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction",
+]
+typescript.not_covered = "A keyed send in two transactions that both commit."
 
 [[claim]]
 id = "schedule-fires-survive-restart"

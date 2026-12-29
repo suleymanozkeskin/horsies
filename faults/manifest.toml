@@ -5564,3 +5564,197 @@ runner = "pytest"
 id = "clients/python/tests/integration/test_ss2_bounds_tokens_and_payloads.py"
 requires = ["postgres-createdb"]
 kind = "LINK"
+
+[[entry]]
+cell = "L2/worker-kill"
+guarantee = "L2"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that ran when its worker was killed fails as a lost attempt"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L2/retried-on-another-worker"
+guarantee = "L2"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that a killed worker was running completes on another worker when the loss is retried"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R1/budget-across-workers"
+guarantee = "R1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task that uses its retry budget on two workers is attempted by both"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R7/stale-claim"
+guarantee = "R7"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead by a killed worker is taken by a live worker and runs once"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C1/two-workers-claim-ahead"
+guarantee = "C1"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a task claimed ahead and a task with two workers and short leases never run a body twice"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "R16/shared-thread"
+guarantee = "R16"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/thread_seats_live.test.ts::a timed-out thread task ends when its body returns, its neighbour keeps its value, and the next task runs in a new child"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C4/hard-cap-race"
+guarantee = "C4"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::the cluster cap holds the number of running tasks across two workers"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C5/two-workers"
+guarantee = "C5"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/cluster_live.test.ts::a queue cap holds across two workers and two queues run at the same time each at its cap"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "C4/hard-cap-race"
+guarantee = "C4"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact test_cluster_cap_holds_across_two_workers"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "layer2_cluster"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+
+[[entry]]
+cell = "P8-1/refused-at-create"
+guarantee = "P8-1"
+client = "typescript"
+runner = "ts-unit"
+id = "clients/typescript/tests/integration/wait_edges.test.ts::refuses two limited durable functions that run each other with RUN_LIMIT_WAIT_CYCLE"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-1/refused-at-create"
+guarantee = "P8-1"
+client = "rust"
+runner = "cargo"
+id = "perennial-engine --exact wait_edges_e2e::create_refuses_two_limited_durable_functions_that_run_each_other_with_run_limit_wait_cycle"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "client_integration"
+
+[[entry]]
+cell = "D44p/reorder"
+guarantee = "D44p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_02_claims.test.ts::ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_and_an_unblock_restores_them"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P8-10/move-to-version"
+guarantee = "P8-10"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_03_pricing.test.ts::ver_03_workers_serve_the_versions_they_register_a_move_replays_first_and_a_child_takes_the_newest_version"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D43p/patch-across-a-deploy"
+guarantee = "D43p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ver_01_loans.test.ts::ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the_new_one"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D01p/composition-worker-kill"
+guarantee = "D01p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_cmp_01_composition.test.ts::cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_survives_a_worker_kill"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "D60p/poison-wake-up"
+guarantee = "D60p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_flt_06_poison_wake_up.test.ts::flt_06_a_wake_up_that_kills_its_child_is_quarantined_at_the_crash_limit_and_spares_its_neighbour"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O17p/app-database"
+guarantee = "O17p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_txn_02_storefront.test.ts::txn_02_storefront_on_its_own_database"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "O16p/held-answer"
+guarantee = "O16p"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_ctl_02_03_payouts.test.ts::ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "P12/scenarios"
+guarantee = "P12"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_txn_01_order_intake.test.ts::txn_01_order_intake_in_the_applications_own_transaction"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L4/worker-stays"
+guarantee = "L4"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/database_topologies_live.test.ts::a worker whose database does not answer keeps running, logs that it tries again, and stops at SIGTERM"
+requires = ["postgres-createdb"]
+kind = "LINK"
+
+[[entry]]
+cell = "L4/worker-stays"
+guarantee = "L4"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact a_worker_whose_database_does_not_answer_tries_again_and_stops_at_sigterm"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "database_topologies_live"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
