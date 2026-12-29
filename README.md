@@ -16,9 +16,10 @@ Usually, you are forced to pick which guarantee to give up:
 
 Perennial refuses those trade-offs. You get **all** of it.
 
-[**Documentation**](<!-- docs url -->) | [**Guarantees & Proofs**](<!--
-guarantees url -->) | [**Benchmarks**](<!-- bench url -->) |
-[**Changelog**](<!-- changelog url -->)
+[**Documentation**](https://suleymanozkeskin.github.io/perennial/) |
+[**Guarantees & Proofs**](https://suleymanozkeskin.github.io/perennial/concepts/guarantees/) |
+[**Benchmarks**](https://suleymanozkeskin.github.io/perennial/benchmarks/) |
+[**Changelog**](https://suleymanozkeskin.github.io/perennial/changelog/)
 
 ---
 
@@ -40,9 +41,9 @@ wait on a graph.
 mode — on PostgreSQL:** with one job in each process, the Rust client is
 the fastest of the 10 queue libraries measured, Redis ones included (8,155
 jobs/s), and every client is faster than every other PostgreSQL queue.
-Durable functions reach 238–272 10-step runs/s with steps in the process,
-against 160–199 for Temporal's local activities,
-with about 40 % less CPU per step ([benchmarks](<!-- bench url -->)).
+Durable functions reach 238–272 10-step runs/s with inline steps, **4.60×**
+and **4.45×** the speed of Temporal's activities, which use 6.3× the CPU per
+step ([benchmarks](https://suleymanozkeskin.github.io/perennial/benchmarks/)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
 shared thread seats — chosen per task with explicit concurrency tuning,
@@ -53,7 +54,7 @@ untyped exceptions, explicit repairable outcomes for lost network
 replies, and offline static verification before boot.
 - **Proven guarantees, not claims:** every documented guarantee names its
 precondition, its exact boundary, and the test or fault-injection run
-that proves it ([guarantees](<!-- guarantees url -->)).
+that proves it ([guarantees](https://suleymanozkeskin.github.io/perennial/concepts/guarantees/)).
 - **MIT-licensed and free forever:** no Pro tier, no paid add-ons, no
 paywalled recovery or retention, and no license trap.
 
@@ -191,19 +192,21 @@ mid-step crashes without running a worker fleet.
 
 Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
-duplicate executions — [full benchmark report](<!-- bench url -->)):
+duplicate executions — [full benchmark report](https://suleymanozkeskin.github.io/perennial/benchmarks/)):
 
-![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. Engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. Engines that record a step only after it ends, so a crash leaves no trace of the running step and it runs again: DBOS 3.9.0 443 and 457, Temporal with local activities 160 and 199, Inngest 4.83 and 34.8.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. The bars show the engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. DBOS, Temporal local activities and Inngest record a step only after it ends and are not in this comparison.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 What is on record for one step, and what a crash does to it:
 
 | | Perennial, inline step | Temporal, activity (its most durable form) |
 |---|---|---|
 | **Before the step runs** | The step, its input, its first attempt and a started event | The [scheduled activity](https://docs.temporal.io/references/events#activitytaskscheduled), with its input, timeouts and retry policy |
-| **While it runs** | Which attempt runs, and since when | No start in its history: it is written [only when the activity closes](https://docs.temporal.io/references/events#activitytaskstarted) |
-| **A retry** | Every attempt, with its start, its end and its cause | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) |
-| **After a crash** | A recorded loss. The step runs again only if your retry policy allows it | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout), under its retry policy |
-| **Speed** | **4.60×** at 8 runs open, **4.45×** at 96 | 1× |
+| **While it runs** | Which attempt runs, and since when | No start in its history: it is written [only when the activity closes](https://docs.temporal.io/references/events#activitytaskstarted). The current attempt is in its workflow state |
+| **A committed step survives a crash** | Yes | Yes |
+| **Attempt history** | Every attempt, with its start, end and cause (immutable) | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) (mutable) |
+| **Crash semantics** | A recorded loss, retried only if your retry policy lists its code. A worker that loses its beat stops itself before its work goes to another worker. Each attempt has a fencing token | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout). The default retry policy has [no attempt limit](https://docs.temporal.io/encyclopedia/retry-policies#maximum-attempts) |
+| **Durability with your data** | One commit in your own PostgreSQL database: a workflow start in your transaction, and a database step with your rows | A [separate service](https://docs.temporal.io/temporal-service): your commit and the workflow start are two writes |
+| **Speed** (runs/s, 10 steps each) | **238 runs/s** at 8 runs open, **272** at 96 (**4.60×** and **4.45×**) | 51.9 runs/s at 8 runs open, 61.2 at 96 (with raised request limits) |
 
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
 **272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
@@ -211,11 +214,9 @@ What is on record for one step, and what a crash does to it:
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
 (**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
-- **Engines that record a step only after it ends** write less, and a crash
-leaves no trace of the running step. DBOS is the fastest of them, with 443
-and 457 runs/s. Temporal's local activities store all results together when
-the workflow task completes, so a crash runs the finished steps again;
-Perennial's inline steps still have **1.49×** and **1.37×** their speed.
+- DBOS, Temporal local activities and Inngest record a step only after it
+ends. They are not in this comparison; their runs are on the [benchmark
+page](https://suleymanozkeskin.github.io/perennial/benchmarks/).
 - **No work, 8 processes × 1 job each (20,000 jobs):** **8,155 jobs/s**
 steady with the Rust client, **the fastest of the 10 libraries measured**,
 on Redis or PostgreSQL. The Python client has 6,384 jobs/s and the
@@ -234,15 +235,15 @@ PostgreSQL.
 before it starts and after it ends, and still needs little CPU and little
 worker memory:
 
-- **Inline durable steps** use about 40 % less CPU per step than
-Temporal's local activities: 2.75 against 4.83 ms at 8 open runs, 2.82
-against 4.83 ms at 96.
-- **Dispatched durable steps** use the least CPU of all engines measured:
-10.3 and 7.93 ms per step, against 13.2 and 12.7 for Inngest, 17.3 and
-17.7 for Temporal, and 47.4 and 33.1 for Hatchet.
-- **The Python workers** need the least memory of the durable engines, each
-with its Python SDK: 222 to 286 MiB, against 332 to 335 for Inngest, 333 to
-408 for Temporal, 416 to 430 for DBOS, and 838 to 851 for Hatchet.
+- **Inline durable steps** run in the process of the function and use 2.75 ms
+of CPU per step at 8 open runs and 2.82 ms at 96. Temporal's activities go
+to a worker and use 17.3 and 17.7 ms: **6.3×** as much.
+- **Dispatched durable steps** use the least CPU of the engines that record
+every step before it runs: 10.3 and 7.93 ms per step, against 17.3 and 17.7
+for Temporal's activities, and 47.4 and 33.1 for Hatchet.
+- **The Python workers** need the least memory of the same engines, each with
+its Python SDK: 222 to 286 MiB, against 333 to 385 for Temporal's activities
+and 838 to 851 for Hatchet.
 - **The Rust client** has the lowest worker memory in every benchmark,
 durable and queue: 46 to 152 MiB.
 
@@ -282,4 +283,4 @@ paywall, and no license trap. Every fix and every feature ships for
 everyone, and self-hosting stays first-class.
 
 Perennial is pre-1.0. Breaking API changes can occur before 1.0 and are
-recorded in the [changelog](<!-- changelog url -->).
+recorded in the [changelog](https://suleymanozkeskin.github.io/perennial/changelog/).
