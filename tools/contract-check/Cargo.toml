@@ -20,5 +20,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "time", "net", "io-util"] }
 tokio-postgres = "=0.7.18"
 
+[dev-dependencies]
+# The list of the crates of the core.
+toml = "1"
+
 [lints]
 workspace = true

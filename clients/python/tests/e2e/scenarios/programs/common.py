@@ -8,6 +8,7 @@ from typing import Final
 
 import perennial
 from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.topology import scenario_database
 from tests import environment
 
 
@@ -92,7 +93,7 @@ def mixed_worker(name: str, *, isolated: int, shared_seats: int) -> perennial.Wo
 
 def worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.AsyncPerennial:
     created = perennial.AsyncPerennial.create(
-        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+        definitions, database=scenario_database(environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, perennial.Ok), created
     return created.value
@@ -101,7 +102,7 @@ def worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> 
 def blocking_worker_app(definitions: perennial.Definitions, worker: perennial.Worker) -> perennial.Perennial:
     """The blocking app of a worker, for the `serve_blocking` entry (Perennial.serve())."""
     created = perennial.Perennial.create(
-        definitions, database=perennial.Database(url=environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
+        definitions, database=scenario_database(environment.required_variable(ledger.DATABASE_URL_VARIABLE)), worker=worker
     )
     assert isinstance(created, perennial.Ok), created
     return created.value

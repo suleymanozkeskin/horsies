@@ -18,7 +18,8 @@ import tomllib
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-ROOTS = ('core/src', 'clients/rust/perennial/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
+# The source folders besides those of the core, which core/tests/fixtures/crates.toml names.
+OTHER_ROOTS = ('clients/rust/perennial/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
 CONSTANT = re.compile(r'^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.+?);?\s*$')
 # `scripts/gen_build_text.py` writes it: a digest is no bound, and it changes with each change of a bridge.
 BUILD_TEXT_FILE = 'build_text.rs'
@@ -31,6 +32,11 @@ def is_test_file(path: Path) -> bool:
     return any(part == 'tests' or part.endswith('_tests') for part in parts) or path.name.endswith('_tests.rs') or path.name in {'tests.rs', 'test_support.rs'}
 
 
+def roots() -> tuple[str, ...]:
+    crates = tomllib.loads((REPOSITORY_ROOT / 'core/tests/fixtures/crates.toml').read_text(encoding='utf-8'))['crate']
+    return (*(f'{crate["folder"]}/src' for crate in crates), *OTHER_ROOTS)
+
+
 def registered_uses() -> set[tuple[str, str]]:
     registry = tomllib.loads((REPOSITORY_ROOT / 'crossclient' / 'bounds.toml').read_text(encoding='utf-8'))
     return {(use['file'], use['name']) for entry in registry['bound'] for use in entry['uses']}
@@ -39,7 +45,7 @@ def registered_uses() -> set[tuple[str, str]]:
 def main() -> int:
     registered = registered_uses()
     rows: list[tuple[str, str, str, str, str]] = []
-    for root in ROOTS:
+    for root in roots():
         for path in sorted((REPOSITORY_ROOT / root).rglob('*.rs')):
             if is_test_file(path) or path.name == BUILD_TEXT_FILE:
                 continue
