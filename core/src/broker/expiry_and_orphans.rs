@@ -380,14 +380,11 @@ pub async fn run_deadline_pass(
                 | EndTaskRunItemOutcome::TaskAbsent => {
                     report.skipped += 1;
                 }
-                EndTaskRunItemOutcome::MissingLeaf { leaf_name } => {
-                    return Err(RowDecodeError::Shape {
-                        statement: "terminalization_call_end_task_run_batch",
-                        reason: format!(
-                            "task run {task_run_id} is not ended, its leaf {leaf_name} is missing"
-                        ),
-                    }
-                    .into());
+                EndTaskRunItemOutcome::LeafNotMade { leaf_name } => {
+                    return Err(not_ended(task_run_id, &leaf_name, "is not made yet"));
+                }
+                EndTaskRunItemOutcome::LeafGone { leaf_name } => {
+                    return Err(not_ended(task_run_id, &leaf_name, "is gone"));
                 }
             }
         }
@@ -395,6 +392,16 @@ pub async fn run_deadline_pass(
 
     tx.commit(deadline).await?;
     Ok(report)
+}
+
+/// The failure of a deadline pass whose task run `task_run_id` cannot end, because its leaf
+/// `leaf_name` is missing for the reason `why`. The pass rolls back and ends no run. Pure.
+fn not_ended(task_run_id: Uuid, leaf_name: &str, why: &str) -> BrokerError {
+    RowDecodeError::Shape {
+        statement: "terminalization_call_end_task_run_batch",
+        reason: format!("task run {task_run_id} is not ended, its leaf {leaf_name} {why}"),
+    }
+    .into()
 }
 
 /// Runs one bounded deadline pass over `perennial_wake_up_queue` state-6 waiters
