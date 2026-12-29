@@ -113,7 +113,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "L4/refuse"
@@ -205,7 +205,7 @@ runner = "harness-row"
 id = "L27-task-end"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); stop synchronous PostgreSQL standby while 2 ISOLATED tasks finalize: proves end-write SyncRep waiters cancel on server clock within [deadline - tol, deadline + E] (recording cancel-to-reply and cancelled-commit count per run), local primary commits emit zero AttemptRecordCompleted while standby is absent, retries_delta >= 2 * expected_tasks across initial + replay, held_ends >= 2 at observe-window end, spans stay within min(RB, F) and W - I, and tasks store once with exact results after pg-standby returns with 0 worker restarts"
+note = "Linux Docker host (Docker socket); the synchronous standby stops while 2 ISOLATED tasks end. Each end write is cancelled at its time limit on the clock of the server and repeated. The worker acknowledges no end while the standby is away, also when the primary has the commit, and stores each result once after the standby is back, with 0 restarts"
 
 [[entry]]
 cell = "L4/failover-under-load"
@@ -450,7 +450,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "R6/check-text"
@@ -533,7 +533,7 @@ runner = "harness-row"
 id = "L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost perennial_start_attempt reply (net.reset after commit); proven via perennial_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
+note = "The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply"
@@ -764,7 +764,7 @@ runner = "harness-row"
 id = "L37-rust-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost perennial_start_attempt reply (net.reset after commit); proven via perennial_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
+note = "Rust worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/clients"
@@ -774,7 +774,7 @@ runner = "harness-row"
 id = "L37-ts-L3-start"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost perennial_start_attempt reply (net.reset after commit); proven via perennial_finalize_unstarted_released_total{from=\"running\"} >= 1 and claim_count >= 2"
+note = "TypeScript worker. The connection is reset while the replies to the begin of claimed tasks come back. No task ends as lost without a body run, every task runs its body once and completes in one attempt, and the worker stays up"
 
 [[entry]]
 cell = "R8/lost-claim-reply-clients"
@@ -784,7 +784,7 @@ runner = "harness-row"
 id = "L37-rust-L3-claim"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost claim_pass reply (the link is cut after the claim commits and while its reply is delayed); orphan CLAIMED rows reclaimed within lease + renew bound"
+note = "Rust worker: the link is cut after a claim commits and while its reply is delayed, in a burst of 20 tasks. The claimed tasks that no worker knows are claimed again after their lease, and every task completes once"
 
 [[entry]]
 cell = "R8/lost-claim-reply-clients"
@@ -794,7 +794,7 @@ runner = "harness-row"
 id = "L37-ts-L3-claim"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Lost claim_pass reply (the link is cut after the claim commits and while its reply is delayed); orphan CLAIMED rows reclaimed within lease + renew bound"
+note = "TypeScript worker: the link is cut after a claim commits and while its reply is delayed, in a burst of 20 tasks. The claimed tasks that no worker knows are claimed again after their lease, and every task completes once"
 
 [[entry]]
 cell = "L17/stalled-parent"
@@ -865,7 +865,7 @@ id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 5 within W plus the exit margin, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
 
 [[entry]]
 cell = "L17/beats-blocked"
@@ -894,7 +894,7 @@ runner = "harness-row"
 id = "L19-claim-loss"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "libfaketime steps PostgreSQL wall clock forward past running_stale_threshold_ms (monotonic untouched) while 4 ISOLATED seats are busy: proves stale recovery (running_failed + running_retried), owner detects ClaimLost and stops lost bodies (KillAtOnce + 2 s KillAfterGrace) within derived detection/grace/overlap bounds using real /proc GONE sampling, zero attempt-1 external writes, and attempt-2 fenced completion"
+note = "The database clock jumps forward while 4 ISOLATED seats run a task (libfaketime; the monotonic clock is untouched). No recovery starts: the 4 attempts stay open, their child processes live, worker and reaper go on beating, and each task completes in its first attempt with one external write"
 
 [[entry]]
 cell = "L17/suspend"
@@ -971,7 +971,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "C19/values"
@@ -1168,7 +1168,7 @@ id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW (CALIBRATION)"
 fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): blackhole past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 5 within W plus the exit margin, child killed in bounds, zero overlap; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s)"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the blackhole. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
 
 [[entry]]
 cell = "L5/lock"
@@ -1199,7 +1199,7 @@ id = "L7"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_does_not_isolate_exit_79"]
-note = "Shared L7 row verdict (single row covers both blackhole and frozen_server sub-cases; any failing sub-case colors all L7 cells): docker pause postgres past regain bound on default-bounds (W=fail_closed_window=150s, I=runner_heartbeat=30s, RB=regain_bound=95s; observed exit 5 within W plus the exit margin; fast can never be GREEN and reports INCONCLUSIVE when passing because W=25s, I=1s, RB=25s give W-I=24s <= RB=25s); proves child killed in bounds, idle reaper survives, and recovery completes with zero overlap"
+note = "One verdict for two cases, a blackhole of the network and a frozen server; a failed case colors every L7 cell. This cell is the frozen server (docker pause postgres); the idle reaper stays up. The worker kills its child and stops itself with exit code 5 within self_stop_after (150 s) and a margin, and the second attempt starts with no overlap. Only default-bounds can be GREEN: on fast, self_stop_after is 25 s and the row cannot separate this stop from the one of the beat watchdog, so it reports INCONCLUSIVE"
 
 [[entry]]
 cell = "L5/conn-exhaust"
@@ -1240,7 +1240,7 @@ id = "L22"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "ACCESS EXCLUSIVE lock on perennial_tasks and docker pause postgres with O < fault < T (< RB) (calibrated at default-bounds 45s vs O=35s, T=60s, RB=95s; fast T=8s <= O=17s reports INCONCLUSIVE when passing and RED on real defects): no fail-closed stop, beats cancel within [I-0.25s, I+E] and resume after fault"
+note = "An ACCESS EXCLUSIVE lock on perennial_workers, and docker pause postgres, each shorter than the outage tolerance (45 s of 60 s on default-bounds). The worker does not stop itself, its blocked beats are cancelled within their bound and go on after the fault, with 0 restarts and one attempt for each task. On fast the tolerance is 8 s and below the time to reconnect, so the row reports INCONCLUSIVE when it passes"
 
 [[entry]]
 cell = "L5/exit-codes"
@@ -1397,7 +1397,7 @@ id = "L24-owner-gone"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Linux Docker host (Docker socket); sync PostgreSQL failover below tolerance with reaper repointed first: proves public.perennial_unheld_worker_owners call delta >= 1 while worker is cut, zero OWNER_GONE recovery, and worker regain with newer generation on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The reaper reaches the new primary first, while the worker is still cut. The reaper reads the worker rows there and recovers nothing: each held task completes in one attempt that the worker recorded, and both processes stay up. Only default-bounds can prove it (an outage between 35 s and 60 s); fast reports INCONCLUSIVE when healthy, because its tolerance of 8 s is below the 17 s to reconnect"
 
 [[entry]]
 cell = "X1/isolated"
@@ -1974,7 +1974,7 @@ runner = "harness-row"
 id = "L19-db-forward"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "libfaketime steps PostgreSQL wall clock forward past running_stale_threshold_ms without Postgres restart: proves worker and reaper stay running with 0 restarts and HTTP 200 /livez + /readyz (monotonic watchdogs unaffected) and follow-up work executes cleanly on the stepped DB clock"
+note = "The database clock jumps forward without a restart of PostgreSQL (libfaketime). Worker and reaper stay up with 0 restarts and answer 200 on /livez and /readyz, and a new task runs on the jumped clock and completes"
 
 [[entry]]
 cell = "C6/db-backward"
@@ -2374,7 +2374,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "S6/concurrent"
@@ -2588,7 +2588,7 @@ runner = "harness-row"
 id = "L47-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python psycopg.AsyncConnection: upstream reset_peer on COMMIT after send_in_async before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "Python, psycopg.AsyncConnection: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/conn-lost-before-commit"
@@ -2598,7 +2598,7 @@ runner = "harness-row"
 id = "L47-python-sqlalchemy"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): upstream reset_peer on COMMIT after send_in_async before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "Python, SQLAlchemy AsyncConnection: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/conn-lost-before-commit"
@@ -2608,7 +2608,7 @@ runner = "harness-row"
 id = "L47-rust-sqlx"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust sqlx (SqlxCaller): upstream reset_peer on COMMIT after send_in_with_options before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "Rust, sqlx: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/conn-lost-before-commit"
@@ -2618,7 +2618,7 @@ runner = "harness-row"
 id = "L47-rust-tokio-postgres"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust tokio-postgres (TokioPostgresCaller): upstream reset_peer on COMMIT after send_in_with_options before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "Rust, tokio-postgres: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/conn-lost-before-commit"
@@ -2628,7 +2628,7 @@ runner = "harness-row"
 id = "L47-ts-pg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript pg (pgTransaction): upstream reset_peer on COMMIT after app.sendIn before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "TypeScript, pg: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/conn-lost-before-commit"
@@ -2638,7 +2638,7 @@ runner = "harness-row"
 id = "L47-ts-postgres-js"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript postgres.js (postgresTransaction): upstream reset_peer on COMMIT after app.sendIn before COMMIT; verifies atomic rollback (0 orders, CommandNotRecorded, 0 tasks) and idempotent retry + replay"
+note = "TypeScript, postgres.js: an order row and a keyed send after the commit in one caller transaction; the connection is reset before COMMIT reaches the server. No order row and no task stay, and the held call answers that it was not committed. The same transaction again, with the same key, commits both once and makes one task, and a third use of the key answers the same run"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2648,7 +2648,7 @@ runner = "harness-row"
 id = "L48-send-in-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python psycopg.AsyncConnection: downstream reset_peer on COMMIT after send_in_async plus per-driver uncommitted control; verifies command_result_async recovery, TaskKeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Python, psycopg.AsyncConnection: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2658,7 +2658,7 @@ runner = "harness-row"
 id = "L48-send-in-python-sqlalchemy"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): downstream reset_peer on COMMIT after send_in_async plus per-driver uncommitted control; verifies command_result_async recovery, TaskKeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Python, SQLAlchemy AsyncConnection: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2668,7 +2668,7 @@ runner = "harness-row"
 id = "L48-send-in-rust-sqlx"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust sqlx (SqlxCaller): downstream reset_peer on COMMIT after send_in_with_options plus per-driver uncommitted control; verifies command_result recovery, KeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Rust, sqlx: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2678,7 +2678,7 @@ runner = "harness-row"
 id = "L48-send-in-rust-tokio-postgres"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust tokio-postgres (TokioPostgresCaller): downstream reset_peer on COMMIT after send_in_with_options plus per-driver uncommitted control; verifies command_result recovery, KeyReplayed with 1 task per key, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Rust, tokio-postgres: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2688,7 +2688,7 @@ runner = "harness-row"
 id = "L48-send-in-ts-pg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript pg (pgTransaction): downstream reset_peer on COMMIT after app.sendIn plus per-driver uncommitted control; verifies app.commandResult recovery, taskKeyReplayed with 1 task per key, and commandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "TypeScript, pg: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/send-in-lost-commit-reply"
@@ -2698,7 +2698,7 @@ runner = "harness-row"
 id = "L48-send-in-ts-postgres-js"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript postgres.js (postgresTransaction): downstream reset_peer on COMMIT after app.sendIn plus per-driver uncommitted control; verifies app.commandResult recovery, taskKeyReplayed with 1 task per key, and commandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "TypeScript, postgres.js: an order row and a keyed send after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the run; the same key again answers the same run, with one task in all. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no task. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O15p/logic"
@@ -2942,7 +2942,7 @@ runner = "harness-row"
 id = "L48-rerun-in-python-psycopg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python psycopg.AsyncConnection: downstream reset_peer on COMMIT after rerun_task_in_async plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result_async recovery, RerunKeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Python, psycopg.AsyncConnection: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/rerun-in-caller-tx-lost-commit-reply"
@@ -2952,7 +2952,7 @@ runner = "harness-row"
 id = "L48-rerun-in-python-sqlalchemy"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Python SQLAlchemy AsyncConnection (postgresql+psycopg): downstream reset_peer on COMMIT after rerun_task_in_async plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result_async recovery, RerunKeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Python, SQLAlchemy AsyncConnection: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/rerun-in-caller-tx-lost-commit-reply"
@@ -2962,7 +2962,7 @@ runner = "harness-row"
 id = "L48-rerun-in-rust-sqlx"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust sqlx (SqlxCaller): downstream reset_peer on COMMIT after rerun_task_in plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result recovery, KeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Rust, sqlx: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/rerun-in-caller-tx-lost-commit-reply"
@@ -2972,7 +2972,7 @@ runner = "harness-row"
 id = "L48-rerun-in-rust-tokio-postgres"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "Rust tokio-postgres (TokioPostgresCaller): downstream reset_peer on COMMIT after rerun_task_in plus per-driver uncommitted control; verifies parse_rerun_command_id + command_result recovery, KeyReplayed (1 rerun per key), rerun completion, and CommandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "Rust, tokio-postgres: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/rerun-in-caller-tx-lost-commit-reply"
@@ -2982,7 +2982,7 @@ runner = "harness-row"
 id = "L48-rerun-in-ts-pg"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript pg (pgTransaction): downstream reset_peer on COMMIT after app.rerunTaskIn plus per-driver uncommitted control; verifies app.parseRerunCommandId + app.commandResult recovery, keyReplay (1 rerun per key), rerun completion, and commandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "TypeScript, pg: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "O22p/rerun-in-caller-tx-lost-commit-reply"
@@ -2992,7 +2992,7 @@ runner = "harness-row"
 id = "L48-rerun-in-ts-postgres-js"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "TypeScript postgres.js (postgresTransaction): downstream reset_peer on COMMIT after app.rerunTaskIn plus per-driver uncommitted control; verifies app.parseRerunCommandId + app.commandResult recovery, keyReplay (1 rerun per key), rerun completion, and commandNotRecorded distinction (toxic firing on COMMIT reply inferred from active toxic + COMMIT connection error + pre-retry committed order row)"
+note = "TypeScript, postgres.js: an order row and a keyed rerun of a failed task after the commit in one caller transaction; the server commits, and the reply of COMMIT is lost. The stored text of the held call reads back and answers the rerun; the same key again answers the same rerun, which completes once. Control in the same row: a transaction whose COMMIT never reached the server answers not committed, with no rerun. That the reply was lost is inferred from the active toxic, the connection error at COMMIT and the committed order row"
 
 [[entry]]
 cell = "R03p/concurrent"
@@ -3140,7 +3140,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "RR1/db-restart"
@@ -3254,7 +3254,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "RR1/scale"
@@ -3274,7 +3274,7 @@ runner = "harness-row"
 id = "L39"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "db.refuse on worker proxies longer than workflow_recovery_failure_limit reaper check intervals"
+note = "The database refuses the worker for longer than 25 recovery turns while 8 graphs are open. Lost connections never count toward the crash limit of a run: no run is stopped at that limit, and all 8 graphs complete with the right results. The worker may stop itself once in the outage; after the restore it does not"
 
 [[entry]]
 cell = "D60p/limit-logic"
@@ -3558,7 +3558,7 @@ runner = "harness-row"
 id = "L19-schedule-slot"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "libfaketime steps PostgreSQL wall clock forward across active latest-only and catch-up 5 s interval schedules: proves >= 2 pre-jump and >= 2 post-jump slots per schedule, zero duplicate slot timestamps or task IDs across live + history, deterministic perennial_schedule_slot_task_id match, latest-only backlog skip, and full task completion"
+note = "The database clock jumps forward while a latest-only and a catch-up schedule of 5 s fire. Each has at least 2 fires before and 2 after the jump, no fire time and no run id occurs twice, each run id is the one of its fire time, the latest-only schedule skips the gap, and every fired task completes"
 
 [[entry]]
 cell = "SC9/logic"
@@ -3652,7 +3652,7 @@ runner = "harness-row"
 id = "L24-deadline-below-rtt"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Linux Docker host (Docker socket); sync PostgreSQL failover with pg-repl latency toxic D_above = end_write_deadline + 2500ms (3.5s on fast, 32.5s on default-bounds) strictly above the profile's end-write deadline: proves perennial_complete_tasks_fused WorkDeadline cancel + replay never emits AttemptRecordCompleted for an un-replicated end, keeps the end held across fenced primary SIGKILL before D_above elapses, and completes once with exact result after standby promotion with 0 worker restarts"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. Before that, the replication is slower (3.5 s on fast, 32.5 s on default-bounds) than the time limit of an end write. The worker repeats the write and acknowledges no end that the standby does not have, keeps the end, and stores it once with its exact result after the promotion, with 0 restarts"
 
 [[entry]]
 cell = "P13/long-failover"
@@ -3673,7 +3673,7 @@ id = "L26"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_prove_held_ends_below_tolerance"]
-note = "Linux Docker host (Docker socket); docker pause sync PostgreSQL primary (TCP kept alive) and promote pg-standby while old primary stays paused until cleanup: proves isolated single-connection producer probe (pool_pre_ping=False) ends within [P - 0.25s, P + WORST_END_AFTER_DEADLINE + 2s] with typed CoreServerError(57014) or CoreConnectionError and discards the dead connection before repoint (second probe ends within [P - 0.25s, P + CANCEL_GRACE - 1.5s]), same handle reaches promoted new primary, zero lost commits, held ends and workflow complete once (held during pause proven on default-bounds; worker statements in flight at pause are not separated from repoint on fast), and worker/reaper regain within RB with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous primary is paused with its TCP connections open, and the standby is promoted. A call on the paused primary ends within its time limit and a margin, with a refusal or an unknown outcome, and its dead connection is not used again; the same client then reaches the new primary. No confirmed commit is lost, the held ends and the workflow complete once, and worker and reaper stay up. That the ends were held during the pause is proven on default-bounds only"
 
 [[entry]]
 cell = "P13/standby-lost"
@@ -3684,7 +3684,7 @@ id = "L27-standby-lost"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["held_ends_not_proven"]
-note = "A producer send that waits for the standby ends at its statement bound of 30 s, which is above the 25 s after which the worker of the fast profile stops itself: so default-bounds. Linux Docker host (Docker socket); stop synchronous PostgreSQL standby, run 3 delayed short-deadline producer sends plus an ISOLATED worker end, then SIGKILL & fence pg-primary and promote pg-standby: proves producer and worker SyncRep waiters cancel on server clock within [deadline - tol, deadline + E], 3/3 locally committed sends return retryable TaskSendEnqueueFailed (0 Ok), worker emits 0 AttemptRecordCompleted before kill, fault proof confirms unacknowledged primary-only rows are absent on promoted standby (0 acked commits during outage; acknowledged-commit durability is exercised by L24), and the surviving worker stores its held end once on timeline 2 with 0 restarts"
+note = "Linux Docker host (Docker socket); the synchronous standby stops, 3 sends and one end write wait for it, and then the primary is killed and the standby promoted. The waits end at their time limit. None of the 3 sends answers that it was sent, although the primary had their commits, and the new primary does not have them. The worker stores its held end once there, with 0 restarts. A send waits up to 30 s, longer than self_stop_after of the fast profile (25 s), so the row needs default-bounds"
 
 [[entry]]
 cell = "P13/under-load"
@@ -3705,7 +3705,7 @@ runner = "harness-row"
 id = "L46"
 requires = ["docker-tier2"]
 kind = "ROW"
-note = "Asynchronous standby failover negative control (test_l46_async_failover.py): under async replication a failover loses only the documented transactions, and v5.7 async commits and sync commits produce the documented state on the promoted standby"
+note = "Negative control: the replication to an asynchronous standby is cut, and then the standby is promoted. What the standby had is kept. What it had not received is lost: a send, a keyed send, a start, a cancel, a claim, a lease renewal and a task end. A keyed call that is repeated makes a new run, the attempt whose end was lost is recovered as lost, a task whose claim was lost runs its body again, a graph whose progress was lost goes on to its end, and new work completes"
 
 [[entry]]
 cell = "L4/regain"
@@ -3716,7 +3716,7 @@ id = "L24-regain"
 requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
 fast_inconclusive_reasons = ["profile_cannot_separate_tolerance_from_overhead"]
-note = "Linux Docker host (Docker socket); sync PostgreSQL failover below tolerance: proves worker and reaper survive with 0 restarts and regain liveness locks with strictly newer generations within derived RB on default-bounds (O=35s < outage < T=60s; fast reports INCONCLUSIVE when healthy because T=8s <= O=17s)"
+note = "Linux Docker host (Docker socket); the synchronous primary is killed and its standby promoted. The outage is shorter than the tolerance. Worker and reaper stay up with 0 restarts and are live again on the new primary within their bound, and a new task completes. Only default-bounds can prove it (an outage between 35 s and 60 s); fast reports INCONCLUSIVE when healthy, because its tolerance of 8 s is below the 17 s to reconnect"
 
 [[entry]]
 cell = "L5/past-bound"
@@ -3737,7 +3737,7 @@ id = "L39B"
 requires = ["docker-toxiproxy", "profile=default-bounds"]
 fast_inconclusive_reasons = ["worker_self_stopped_before_probe"]
 kind = "ROW"
-note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s; the fast profile cannot reach the pre-regain probe because self_stop_after equals liveness_regain_bound_s (25s) and the 28s outage exits the worker (exit 5) before worker-pg is restored"
+note = "After an outage longer than the time to regain, only the main pool of the worker comes back and its session connection stays down. The claim loop runs and claims nothing; when the session is back, all 4 tasks complete in one attempt. The fast profile cannot reach this: self_stop_after is 25 s, and the outage of 28 s stops the worker first"
 
 [[entry]]
 cell = "P12/smoke"

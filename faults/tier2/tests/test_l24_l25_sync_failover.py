@@ -2464,8 +2464,8 @@ async def test_l24_sync_failover_below_tolerance(tier2_env: Tier2FaultEnv) -> No
             f'worker cut for derived {window.nominal_outage_s:g}s (> check_interval={timing.check_interval_s:g}s)'
         ),
         invariant=(
-            'Reaper runs public.perennial_unheld_worker_owners (delta >= 1 on promoted standby) while '
-            'worker is cut yet triggers zero OWNER_GONE recovery; worker regains with a newer '
+            'Reaper reads perennial.perennial_workers (scans >= 1 on promoted standby) while '
+            'worker is cut yet recovers none of its tasks; worker regains with a newer '
             'generation; fast profile reports INCONCLUSIVE when healthy because T <= O'
         ),
         clients='Python',
@@ -3902,11 +3902,11 @@ async def test_l24_deadline_below_rtt_no_acknowledged_loss(tier2_env: Tier2Fault
         row='L24-deadline-below-rtt',
         fault=(
             f'Install pg-repl latency D={bounds.repl_latency_s:g}s strictly above profile '
-            f'end_write_deadline={bounds.end_write_deadline_s:g}s so perennial_complete_tasks_fused '
+            f'end_write_deadline={bounds.end_write_deadline_s:g}s so the end write '
             f'cancels SyncRepWaitForLSN and replays, then SIGKILL & fence sync primary strictly < D'
         ),
         invariant=(
-            'Worker never emits AttemptRecordCompleted for an un-replicated end across '
+            'Worker never acknowledges an un-replicated end across '
             'WorkDeadline cancel + replay; end stays held (held_ends >= 1, retries_delta >= 1) '
             'and completes once with exact result after standby promotion with 0 worker restarts'
         ),

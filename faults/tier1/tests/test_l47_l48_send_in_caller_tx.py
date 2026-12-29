@@ -1,4 +1,4 @@
-"""Fault Rows L47 and L48 (Python, Rust, TypeScript): transactional ``send_in`` and ``rerun_task_in`` under connection resets.
+"""Fault Rows L47 and L48 (Python, Rust, TypeScript): a keyed send and a keyed rerun after the commit of a caller transaction, under connection resets.
 
 Each ``(cell, client, driver)`` has its own manifest row ID, pytest test, per-driver uncommitted
 control (for L48), and independent ``RowRecord`` across all six supported driver adapters:
@@ -18,20 +18,19 @@ Toxiproxy address: the fault hits that driver's connection, and the later "backe
 a present sample before it.
 
 Cells covered per driver:
-- ``L47-*`` (``O22p/conn-lost-before-commit``): an order row and a send in one transaction over
-  ``producer-pg``; ``CommandNotRecorded`` and ``0`` orders while it is open; Toxiproxy ``upstream``
+- ``L47-*`` (``O22p/conn-lost-before-commit``): an order row and a held keyed send in one transaction over
+  ``producer-pg``; the call is not committed and there are ``0`` orders while it is open; Toxiproxy ``upstream``
   ``reset_peer`` so ``COMMIT`` fails before it reaches the server. Proves atomic rollback (``0``
-  orders, ``CommandNotRecorded``, ``0`` tasks), then retries the whole transaction with the same key
+  orders, a call that was not committed, ``0`` tasks), then retries the whole transaction with the same key
   (one commit of both, one task) and replays the key in a third transaction.
 - ``L48-send-in-*`` (``O22p/send-in-lost-commit-reply``): ``downstream`` ``reset_peer`` on ``COMMIT``, so
   the server commits while the caller's ``COMMIT`` fails on a lost connection (proven by the active
   toxic read-back, the ``COMMIT`` connection error and the committed order row). After the backend
-  is gone, ``command_result`` recovers ``TaskEnqueued``; the keyed retry replays ``TaskKeyReplayed``
-  with one task per key; a per-driver uncommitted control (``upstream`` ``reset_peer``) returns
-  ``CommandNotRecorded``.
+  is gone, ``held_answer`` answers the run; the keyed retry answers the same run
+  with one task per key; a per-driver uncommitted control (``upstream`` ``reset_peer``) was
+  not committed.
 - ``L48-rerun-in-*`` (``O22p/rerun-in-caller-tx-lost-commit-reply``): the same steps for
-  ``rerun_task_in`` on a seeded failed source task (``RerunEnqueued``, ``RerunKeyReplayed``, 2 tasks
-  in all: source and rerun).
+  a held keyed rerun of a seeded failed source task (2 tasks in all: source and rerun).
 
 The task's completion, exact value and single attempt are sanity gates: the fault on the producer
 connection cannot reach the worker's execution.
@@ -1097,49 +1096,49 @@ def _cell_labels(cell: Cell, who: str) -> CellLabels:
     match cell:
         case Cell.L47:
             return CellLabels(
-                fault=f'Upstream reset_peer on COMMIT after send_in ({who}) before the server receives COMMIT',
+                fault=f'Upstream reset_peer on COMMIT after a held keyed send ({who}) before the server receives COMMIT',
                 invariant=(
-                    'Neither the order row nor the task survives the uncommitted reset; CommandNotRecorded; '
+                    'Neither the order row nor the task survives the uncommitted reset; the held call was not committed; '
                     'the keyed retry commits both once and the key replays (sanity: the task completes once '
                     'with its exact value)'
                 ),
                 precondition=(
-                    f'Order row + send_in in one {who} transaction over producer-pg; one backend of the '
+                    f'Order row + held keyed send in one {who} transaction over producer-pg; one backend of the '
                     f'transaction, idle in transaction, from the proxy address while it is open'
                 ),
             )
         case Cell.L48_SEND_IN:
             return CellLabels(
                 fault=(
-                    f'Downstream reset_peer on COMMIT after send_in ({who}) + paired upstream reset_peer '
+                    f'Downstream reset_peer on COMMIT after a held keyed send ({who}) + paired upstream reset_peer '
                     f'uncommitted control (firing inferred from the active toxic + COMMIT connection error + '
                     f'committed order row)'
                 ),
                 invariant=(
-                    'command_result(parse_command_id) recovers TaskEnqueued after the lost COMMIT reply; the '
-                    'keyed retry replays TaskKeyReplayed with one task per key; the uncommitted control reads '
-                    'CommandNotRecorded (sanity: the task completes once with its exact value)'
+                    'The stored text of the held call reads back and answers the run after the lost COMMIT reply; the '
+                    'keyed retry answers the same run with one task per key; the uncommitted control was '
+                    'not committed (sanity: the task completes once with its exact value)'
                 ),
                 precondition=(
-                    f'Caller keeps the command id text and an idempotency key in a {who} transaction over '
+                    f'Caller keeps the text of the held call and an idempotency key in a {who} transaction over '
                     f'producer-pg; one backend from the proxy address while it is open'
                 ),
             )
         case Cell.L48_RERUN_IN:
             return CellLabels(
                 fault=(
-                    f'Downstream reset_peer on COMMIT after rerun_task_in ({who}) + paired upstream reset_peer '
+                    f'Downstream reset_peer on COMMIT after a held keyed rerun ({who}) + paired upstream reset_peer '
                     f'uncommitted control (firing inferred from the active toxic + COMMIT connection error + '
                     f'committed order row)'
                 ),
                 invariant=(
-                    'command_result(parse_rerun_command_id) recovers RerunEnqueued after the lost COMMIT reply; '
-                    'the keyed retry replays RerunKeyReplayed with one rerun per key; the uncommitted control '
-                    'reads CommandNotRecorded (sanity: the rerun completes once with its exact value)'
+                    'The stored text of the held call reads back and answers the rerun after the lost COMMIT reply; '
+                    'the keyed retry answers the same rerun with one rerun per key; the uncommitted control '
+                    'was not committed (sanity: the rerun completes once with its exact value)'
                 ),
                 precondition=(
                     f'Source task failed with {RERUN_SEED_ERROR_CODE} under kept rerun input; the caller keeps '
-                    f'the command id text and an idempotency key in a {who} transaction over producer-pg'
+                    f'the text of the held call and an idempotency key in a {who} transaction over producer-pg'
                 ),
             )
 
