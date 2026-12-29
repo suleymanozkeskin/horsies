@@ -193,13 +193,16 @@ Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
 (3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
 duplicate executions — [full benchmark report](<!-- bench url -->)):
 
-![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. Engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Engines that record a step only after it ends, so a crash leaves no trace of the running step and it runs again: DBOS 3.9.0 443 and 457, Temporal with local activities 160 and 199, Inngest 4.83 and 34.8.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. Engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. Engines that record a step only after it ends, so a crash leaves no trace of the running step and it runs again: DBOS 3.9.0 443 and 457, Temporal with local activities 160 and 199, Inngest 4.83 and 34.8.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/durable-throughput.png)
 
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
-**272 runs/s** at 96. That is **4.60×** and **4.45×** Temporal 1.33.0's
-activities, which also record every step before it runs. Perennial commits
-each step start before the body runs and each step end before the next step
-starts.
+**272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
+1.33.0's activities, its most durable mode, and it is more durable: a
+Perennial inline step is on record before its body runs, with every attempt
+and its end and cause. The start of a Temporal activity is written to its
+history [only when the activity
+closes](https://docs.temporal.io/references/events#activitytaskstarted), and
+a retry keeps only the last attempt.
 - **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
 (**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
 (**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
