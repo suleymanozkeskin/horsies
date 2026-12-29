@@ -256,7 +256,7 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
     assert (
         f'pub const WORKER_RESERVED_CONNECTIONS: NonZeroU32 = '
         f'match NonZeroU32::new({cfg.WORKER_RESERVED_CONNECTIONS}) {{'
-    ) in pool_rs
+    ) in sizing_rs
     assert 'Reserve::KeepFree(kept) => self.size.get() - kept.get(),' in pool_rs
 
     beats_rs = (CORE_SRC / 'worker' / 'runner_beats.rs').read_text(encoding='utf-8')
@@ -264,9 +264,9 @@ def test_finalize_and_pool_mirrors_pinned_to_core() -> None:
         f'sizing: PoolSizing::new({cfg.RUNNER_HEARTBEAT_POOL_CONNECTIONS}, Reserve::NoReserve)'
     ) in beats_rs
 
-    span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
-    assert 'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);' in span_rs
-    assert 'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);' in span_rs
+    resend_rs = (CORE_SRC / 'workflow_engine' / 'durable' / 'inline_step.rs').read_text(encoding='utf-8')
+    assert 'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);' in resend_rs
+    assert 'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);' in resend_rs
 
 
 def test_l49_profile_derives_pools_flushers_and_the_pgbouncer_pool() -> None:
@@ -1244,13 +1244,13 @@ def test_past_span_beat_and_send_wait_mirrors_pinned_to_core() -> None:
         f'const BEAT_RETRY_MAX_DELAY: Duration = Duration::from_secs({cfg.BEAT_RETRY_MAX_DELAY_MS // 1_000});'
     ) in beats_rs
     assert 'let max_delay = BEAT_RETRY_MAX_DELAY.min(beat_interval.max(Duration::from_millis(1)));' in beats_rs
-    span_rs = (CORE_SRC / 'worker' / 'end_write_span.rs').read_text(encoding='utf-8')
+    resend_rs = (CORE_SRC / 'workflow_engine' / 'durable' / 'inline_step.rs').read_text(encoding='utf-8')
     assert (
         f'pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis({cfg.END_SEND_FIRST_WAIT_MS});'
-    ) in span_rs
+    ) in resend_rs
     assert (
         f'pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs({cfg.END_SEND_LONGEST_WAIT_MS // 1_000});'
-    ) in span_rs
+    ) in resend_rs
     assert cfg.END_SEND_LONGEST_WAIT_MS == cfg.LIVENESS_PROBE_INTERVAL_MS
 
 
