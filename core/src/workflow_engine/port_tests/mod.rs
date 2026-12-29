@@ -30,6 +30,7 @@ mod parent_propagation;
 mod pause_resume_cancel;
 mod refused_starts;
 mod released_children;
+mod root_origin_reads;
 mod run_end_rules;
 pub(crate) mod run_end_support;
 mod run_state_notices;

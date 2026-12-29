@@ -20,7 +20,8 @@
 //! - The slot is one fixed-size value per connection. Other notices are
 //!   logged at debug level and not kept.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use tokio_postgres::error::{DbError, Severity};
 
@@ -78,19 +79,19 @@ pub(crate) fn notice_kind(severity: Option<Severity>, routine: Option<&str>) -> 
 }
 
 /// The notice slot of one connection, shared by its driver task (the writer)
-/// and its pooled connection (the reader). The mutex orders the driver's
-/// write before the client's read: the reply passes through the driver after
-/// the write.
+/// and its pooled connection (the reader). Release/Acquire ordering on the
+/// atomic flag orders the driver's write before the client's read: the reply
+/// passes through the driver after the write.
 #[derive(Clone, Debug)]
 pub(crate) struct ConnectionNotices {
-    slot: Arc<Mutex<NoticeSlot>>,
+    replication_wait_cancelled: Arc<AtomicBool>,
 }
 
 impl ConnectionNotices {
     /// An empty slot.
     pub(crate) fn new() -> ConnectionNotices {
         ConnectionNotices {
-            slot: Arc::new(Mutex::new(NoticeSlot::NoWarning)),
+            replication_wait_cancelled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -102,7 +103,11 @@ impl ConnectionNotices {
     /// The slot as the last statement left it. The client reads it after the
     /// reply.
     pub(crate) fn read(&self) -> NoticeSlot {
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+        if self.replication_wait_cancelled.load(Ordering::Acquire) {
+            NoticeSlot::ReplicationWaitCancelled
+        } else {
+            NoticeSlot::NoWarning
+        }
     }
 
     /// Keeps the mark of `notice` when it is a replication-wait warning, and
@@ -125,11 +130,14 @@ impl ConnectionNotices {
         }
     }
 
-    /// Writes `value` into the slot. The guarded value is one `Copy` enum
-    /// written in one assignment, so a lock poisoned by a panic elsewhere
-    /// still holds a whole value and is used as it is.
+    /// Writes `value` into the slot atomically without taking a mutex.
     fn write(&self, value: NoticeSlot) {
-        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = value;
+        let cancelled = match value {
+            NoticeSlot::NoWarning => false,
+            NoticeSlot::ReplicationWaitCancelled => true,
+        };
+        self.replication_wait_cancelled
+            .store(cancelled, Ordering::Release);
     }
 }
 
@@ -142,6 +150,25 @@ mod tests {
         assert_eq!(
             notice_kind(Some(Severity::Warning), Some(SYNC_REPLICATION_WAIT_ROUTINE)),
             NoticeKind::ReplicationWaitCancelled,
+        );
+    }
+
+    #[test]
+    fn connection_notices_clear_and_read_are_lock_free_and_zero_alloc() {
+        let notices = ConnectionNotices::new();
+        let before = crate::test_support::allocator::alloc_count_of_this_thread();
+        for _ in 0..100 {
+            notices.clear();
+            assert_eq!(notices.read(), NoticeSlot::NoWarning);
+            notices.write(NoticeSlot::ReplicationWaitCancelled);
+            assert_eq!(notices.read(), NoticeSlot::ReplicationWaitCancelled);
+        }
+        let after = crate::test_support::allocator::alloc_count_of_this_thread();
+        assert_eq!(after - before, 0);
+        // Guard against regressing back to Arc<Mutex<NoticeSlot>> (larger than AtomicBool).
+        assert_eq!(
+            std::mem::size_of_val(&*notices.replication_wait_cancelled),
+            std::mem::size_of::<AtomicBool>(),
         );
     }
 

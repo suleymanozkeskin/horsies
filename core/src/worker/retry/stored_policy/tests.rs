@@ -149,7 +149,7 @@ fn the_end_values_of_each_bound_read() {
         r#"{"max_retries": 1, "intervals_micros": [1000000], "jitter_percent": 0, "max_delay_micros": 1, "retry_for": ["A"]}"#,
     );
     assert_eq!(lowest.max_retries, 1);
-    assert_eq!(lowest.intervals_micros, vec![MIN_RETRY_INTERVAL_MICROS]);
+    assert_eq!(&*lowest.intervals_micros, &[MIN_RETRY_INTERVAL_MICROS]);
     assert_eq!(lowest.jitter_percent, 0);
     assert_eq!(lowest.delay_cap, DelayCap::AtMost(1));
 
@@ -159,8 +159,8 @@ fn the_end_values_of_each_bound_read() {
     ));
     assert_eq!(highest.max_retries, MAX_RETRY_ATTEMPTS);
     assert_eq!(
-        highest.intervals_micros,
-        vec![MAX_RETRY_DURATION_MICROS; MAX_POLICY_INTERVALS]
+        &*highest.intervals_micros,
+        vec![MAX_RETRY_DURATION_MICROS; MAX_POLICY_INTERVALS].as_slice()
     );
     assert_eq!(highest.jitter_percent, 100);
 }
