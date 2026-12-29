@@ -1,0 +1,111 @@
+"""Reads ``spec/model/guarantees.toml``: what the guarantees page claims, written by a person."""
+
+from __future__ import annotations
+
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from faults.runner.model import ClientKind, Err, Ok, Outcome
+
+PROOF_CLIENTS: Final = (ClientKind.PYTHON, ClientKind.TYPESCRIPT, ClientKind.RUST)
+"""The clients that have a status of their own, in page order. A core test is a proof under the client that relies on it."""
+
+_CLAIM_KEYS: Final = frozenset({'id', 'area', 'promises', 'guarantee', 'precondition', 'not_covered', 'proofs'})
+_FAULT_KEYS: Final = frozenset({'section', 'fault', 'result', 'rows'})
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """One guarantee of the page and the proofs that it names."""
+
+    id: str
+    area: str
+    promises: tuple[str, ...]
+    guarantee: str
+    precondition: str
+    not_covered: str
+    proofs: Mapping[ClientKind, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class FaultClaim:
+    """One line of a fault table: a fault, what happened, and the rows of the harness that show it."""
+
+    section: str
+    fault: str
+    result: str
+    rows: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Claims:
+    claims: tuple[Claim, ...]
+    faults: tuple[FaultClaim, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimsUnreadable:
+    path: str
+    cause: str
+
+
+def _text(item: Mapping[str, Any], key: str) -> str:
+    value = item[key]
+    if not isinstance(value, str) or '\n' in value:
+        raise ValueError(f'{key} is not a text of one line: {value!r}')
+    return value
+
+
+def _texts(item: Mapping[str, Any], key: str) -> tuple[str, ...]:
+    value = item[key]
+    if not isinstance(value, list) or not all(isinstance(part, str) for part in value):
+        raise ValueError(f'{key} is not a list of texts: {value!r}')
+    return tuple(value)
+
+
+def _known_keys(item: Mapping[str, Any], known: frozenset[str]) -> None:
+    if unknown := set(item) - known:
+        raise ValueError(f'unknown keys {sorted(unknown)}')
+
+
+def _claim(item: Mapping[str, Any]) -> Claim:
+    _known_keys(item, _CLAIM_KEYS)
+    proofs = {ClientKind(client): _texts(item['proofs'], client) for client in item['proofs']}
+    if unknown := set(proofs) - set(PROOF_CLIENTS):
+        raise ValueError(f'{item["id"]}: no status for {sorted(client.value for client in unknown)}')
+    if not any(proofs.values()):
+        raise ValueError(f'{item["id"]}: no proof')
+    return Claim(
+        id=_text(item, 'id'),
+        area=_text(item, 'area'),
+        promises=_texts(item, 'promises'),
+        guarantee=_text(item, 'guarantee'),
+        precondition=_text(item, 'precondition'),
+        not_covered=_text(item, 'not_covered'),
+        proofs=proofs,
+    )
+
+
+def _fault(item: Mapping[str, Any]) -> FaultClaim:
+    _known_keys(item, _FAULT_KEYS)
+    rows = _texts(item, 'rows')
+    if not rows:
+        raise ValueError(f'{item["fault"]}: no row')
+    return FaultClaim(section=_text(item, 'section'), fault=_text(item, 'fault'), result=_text(item, 'result'), rows=rows)
+
+
+def load_claims(path: Path) -> Outcome[Claims, ClaimsUnreadable]:
+    """Read the claims file. An empty ``not_covered`` says that the proofs cover the whole claim."""
+    try:
+        document = tomllib.loads(path.read_text(encoding='utf-8'))
+        claims = tuple(_claim(item) for item in document['claim'])
+        faults = tuple(_fault(item) for item in document['fault'])
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        return Err(ClaimsUnreadable(path=str(path), cause=f'{type(error).__name__}: {error}'))
+    ids = [claim.id for claim in claims]
+    if repeated := sorted({name for name in ids if ids.count(name) > 1}):
+        return Err(ClaimsUnreadable(path=str(path), cause=f'repeated claims {repeated}'))
+    return Ok(Claims(claims=claims, faults=faults))

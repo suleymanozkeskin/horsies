@@ -432,6 +432,7 @@ def load_manifest(path: Path) -> Outcome[Manifest, ManifestError]:
                 cargo_target=cargo_target,
                 cargo_manifest=cargo_manifest,
                 note=note,
+                amber_allowed=item.get(AMBER_ALLOWED_KEY) is True,
             ),
         )
 

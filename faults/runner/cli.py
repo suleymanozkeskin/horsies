@@ -164,6 +164,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help='Directory to write report.json and report.md (default: <repo>/faults/out/<run_id>).',
     )
     parser.add_argument(
+        '--commit',
+        default=None,
+        metavar='SHA',
+        help='The commit of the tree, for a tree without git (default: read from git).',
+    )
+    parser.add_argument(
         '--assert-all-green',
         action='store_true',
         help='Exit non-zero if any selected entry finishes with a verdict other than GREEN.',
@@ -303,7 +309,7 @@ def run_cli(
     out_dir = args.out_dir if args.out_dir is not None else (root / 'faults' / 'out' / run_id)
     metadata = RunReportMetadata(
         run_id=run_id,
-        git_sha=_git_sha(root),
+        git_sha=args.commit if args.commit is not None else _git_sha(root),
         selector=selector_label,
         profile=args.profile,
         started_at=started_at,

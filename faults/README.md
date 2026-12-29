@@ -419,3 +419,14 @@ It does not evaluate `cfg` and does not compile. A name that passes and is no te
 - **`0`**: Default mode when every selected entry finishes `GREEN`, `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`; `--baseline` when no entry is `SETUP_FAILED`; `--resolve-only` when all runnable entries resolve.
 - **`1`**: Default mode when any entry is `RED` or `SETUP_FAILED`; `--assert-all-green` when any entry is not `GREEN` (including `AMBER`, `INCONCLUSIVE`, or `NOT_EXERCISED`); `--baseline` when any entry is `SETUP_FAILED`; `--resolve-only` when any entry fails resolution.
 - **`2`**: Usage error, invalid manifest (including `kind="LINK"` paired with `runner="missing"`), unknown guarantee, missing opt-in, missing required database/pooler URL, invalid `PERENNIAL_TEST_DATABASE_PREFIX`, or server disposability refusal.
+
+## The Evidence of the Guarantees Page
+
+A person writes the claims in `spec/model/guarantees.toml`. `faults/evidence_page` writes the results into the marked blocks of `website/src/content/docs/concepts/guarantees.md`.
+
+1. `faults/evidence_page collect <report.json>...` joins the reports of one commit into `faults/evidence/results.json`. It reads the reports of `faults/run` and of the fault jobs of `group-verify`. It refuses reports of different commits.
+2. `faults/evidence_page write` writes the page. `--out FILE` writes to another file, and `--check` only compares.
+
+A claimed proof must be `GREEN`. An `AMBER` row passes only when its entry has `amber_allowed`, and the page shows it as `AMBER`. A fault row must have passed in the profile `default-bounds`. When one claimed proof did not pass, the program writes nothing and names each one.
+
+In a tree without git, give `faults/run` the commit with `--commit`.
