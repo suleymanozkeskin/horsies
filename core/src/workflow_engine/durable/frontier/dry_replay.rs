@@ -208,12 +208,14 @@ async fn load_context(
     // The transaction ends here and is not only dropped: a dropped one closes its
     // connection, and the origin of the root is read on the same one.
     roll_back(tx, deadline).await?;
-    let Some((row, version_meta, steps, outcomes, cancelled_causes, stored_value_limit)) = loaded
+    let Some((stored_run, version_meta, steps, outcomes, cancelled_causes, stored_value_limit)) =
+        loaded
     else {
         return Ok(Err(NotReplayable::gone(
             "the run or its version has no record",
         )));
     };
+    let super::DurableRunWithInput { run: row, input } = stored_run;
     let origin = row.run_origin()?;
     let root_origin = match row.root_workflow_run_id == row.id {
         true => origin.clone(),
@@ -224,7 +226,7 @@ async fn load_context(
     };
     drop(conn);
     let decoded_input =
-        match durable_run_input(inputs.pool, log, &row, inputs.codec.as_ref()).await? {
+        match durable_run_input(inputs.pool, log, &row, input, inputs.codec.as_ref()).await? {
             DurableRunInput::Decoded(bytes) => bytes,
             DurableRunInput::CodecFailed(cause) => return Ok(Err(input_not_read(&cause))),
             DurableRunInput::Unreadable(cause) => return Ok(Err(input_not_read(&cause))),
@@ -261,7 +263,7 @@ struct ContextParts {
     leaves: LeafNames,
     version_meta: VersionMeta,
     stored_value_limit: usize,
-    decoded_input: Vec<u8>,
+    decoded_input: super::SharedBytes,
     cursor: ReplayCursor,
     origin: super::WorkflowRunOrigin,
     root_origin: super::WorkflowRunOrigin,
@@ -335,7 +337,7 @@ type CancelledCauses = std::collections::HashMap<
 >;
 
 type Journal = (
-    super::DurableRunRow,
+    super::DurableRunWithInput,
     VersionMeta,
     Vec<super::RecordedStepRow>,
     Vec<super::RecordedStepOutcomeRow>,
@@ -382,23 +384,15 @@ async fn read_journal(
 ) -> Result<Option<Journal>, BrokerError> {
     let (log, run) = (inputs.log, inputs.run);
     let deadline = inputs.pool.worker_parent_work_deadline();
-    let load = load_durable_run_row_in(
-        tx,
-        log,
-        &leaves.run_leaf,
-        run.workflow_run_id,
-        run.retention_class_id,
-        false,
-        deadline,
-    );
-    let row = match load.await? {
-        LeafAnswer::Answered(Some(row)) => row,
+    let load = load_durable_run_row_in(tx, log, &leaves.run_leaf, run, None, false, deadline);
+    let loaded = match load.await? {
+        LeafAnswer::Answered(Some(loaded)) => loaded,
         LeafAnswer::Answered(None) | LeafAnswer::LeafGone => return Ok(None),
     };
     let (_now, stored_value_limit) =
         read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let Some(version_meta) =
-        load_version_meta_in(tx, log, row.workflow_version_id, deadline).await?
+        load_version_meta_in(tx, log, loaded.run.workflow_version_id, deadline).await?
     else {
         return Ok(None);
     };
@@ -408,7 +402,7 @@ async fn read_journal(
         &leaves.steps_leaf,
         run.workflow_run_id,
         run.retention_class_id,
-        row.segment_first_seq,
+        loaded.run.segment_first_seq,
         deadline,
     );
     let LeafAnswer::Answered(steps) = load.await? else {
@@ -420,7 +414,7 @@ async fn read_journal(
         leaves,
         run.workflow_run_id,
         run.retention_class_id,
-        row.segment_first_seq,
+        loaded.run.segment_first_seq,
         deadline,
     );
     let LeafAnswer::Answered(outcomes) = load.await? else {
@@ -431,7 +425,7 @@ async fn read_journal(
         return Ok(None);
     };
     Ok(Some((
-        row,
+        loaded,
         version_meta,
         steps,
         outcomes,
