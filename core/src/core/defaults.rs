@@ -10,7 +10,7 @@
 /// Minimum cluster `stored_value_limit_bytes` (1 KiB): the bound of the
 /// registry, in this unsigned form.
 pub const STORED_VALUE_MIN_BYTES: u64 =
-    crate::broker::registries::STORED_VALUE_MIN_BYTES.unsigned_abs();
+    crate::core::declarations::STORED_VALUE_MIN_BYTES.unsigned_abs();
 
 /// Maximum encoded size of a single stored user value (256 MiB).
 pub const STORED_VALUE_MAXIMUM: usize = 268_435_456;
@@ -82,7 +82,7 @@ pub const DECLARED_ERROR_CODE_MAX_BYTES: usize = 64;
 /// Maximum finite retention period in whole days (50 years): the bound of
 /// the registry, in this unsigned form.
 pub const RETENTION_PERIOD_MAXIMUM_DAYS: u16 =
-    crate::broker::registries::RETENTION_PERIOD_MAXIMUM.unsigned_abs();
+    crate::core::declarations::RETENTION_PERIOD_MAXIMUM.unsigned_abs();
 
 /// Target number of leaf partitions per retention period (`leaf_days = max(1, ceil(days / 16))`).
 pub const LEAVES_PER_PERIOD: u16 = 16;
@@ -111,7 +111,7 @@ pub const DEFAULT_REQUEST_RECORD_DAYS: u16 = 1;
 
 /// Maximum allowed cluster operational retention window in days (5 years).
 pub const CLUSTER_WINDOW_MAX_DAYS: u16 =
-    crate::broker::registries::MAX_CLUSTER_WINDOW_DAYS.unsigned_abs();
+    crate::core::declarations::MAX_CLUSTER_WINDOW_DAYS.unsigned_abs();
 
 /// Retention duration for `perennial_schedule_fire_refusals` records in days.
 pub const SCHEDULE_REFUSAL_KEEP_DAYS: u16 = 30;
@@ -167,7 +167,7 @@ pub const DEFAULT_BATCHES_AT_ONCE: u32 = 4;
 /// Maximum declared concurrent batches across the cluster: the bound of the
 /// registry, in this unsigned form.
 pub const BATCHES_AT_ONCE_MAXIMUM: u32 =
-    crate::broker::registries::BATCHES_AT_ONCE_MAXIMUM.unsigned_abs();
+    crate::core::declarations::BATCHES_AT_ONCE_MAXIMUM.unsigned_abs();
 
 /// Default shared lock table entries reserved for non-perennial applications.
 pub const DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS: u32 = 1_000;
@@ -195,7 +195,7 @@ pub const MAX_ATTEMPTS_MAX: u16 = 32_767;
 
 /// Maximum `max_open` places per run-limit key: the bound of the registry,
 /// in this unsigned form.
-pub const RUN_LIMIT_MAXIMUM: u32 = crate::broker::registries::RUN_LIMIT_MAXIMUM.unsigned_abs();
+pub const RUN_LIMIT_MAXIMUM: u32 = crate::core::declarations::RUN_LIMIT_MAXIMUM.unsigned_abs();
 
 /// Maximum run-limit keys processed per grow-pass transaction.
 pub const GROW_BATCH: usize = 64;
@@ -266,7 +266,7 @@ pub const STOP_STEPS_MAXIMUM: usize = 1_000;
 
 /// Maximum buffered signals per `(workflow_run_id, signal_name)`.
 pub const SIGNAL_BUFFER_LIMIT_MAXIMUM: u32 =
-    crate::broker::registries::MAX_SIGNAL_BUFFER_LIMIT.unsigned_abs();
+    crate::core::declarations::MAX_SIGNAL_BUFFER_LIMIT.unsigned_abs();
 
 /// Maximum number of end hooks attached to one run or step.
 pub const HOOKS_PER_SUBJECT_MAXIMUM: usize = 8;

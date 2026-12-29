@@ -8,7 +8,7 @@ input selects the jobs and the revert checks (see "Scope").
 ## Start a run
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution -f ref=integration/group-N
+gh workflow run group-verify.yml --ref 0.9.1 -f ref=integration/group-N
 ```
 
 - `-f ref=...` is the branch, tag or commit to verify. The `resolve` job reads
@@ -38,7 +38,7 @@ The `scope` input selects the jobs and the revert checks of the run.
 | Input | Values | Effect |
 |---|---|---|
 | `scope` | `changed` (default), `full` | `changed` runs the jobs that read a changed path and the revert checks of a changed file or entry. `full` runs every job and every revert check. |
-| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/program/durable-execution`. A branch name is read as a branch of the repository. |
+| `since` | a commit id, a branch name, or empty (default) | The start of the change. Empty means the merge base of the tested commit and `origin/0.9.1`. A branch name is read as a branch of the repository. |
 
 When to use each scope:
 
@@ -143,7 +143,7 @@ Set `fault_rows` to run fault rows of `faults/tier1` and `faults/tier2`
 against the tested commit:
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution \
+gh workflow run group-verify.yml --ref 0.9.1 \
   -f ref=integration/group-N \
   -f fault_rows=all \
   -f fault_profile=default-bounds \
@@ -217,7 +217,7 @@ Run every row on both profiles from one dispatch, with no other run of the
 workflow at the same time:
 
 ```sh
-gh workflow run group-verify.yml --ref program/durable-execution \
+gh workflow run group-verify.yml --ref 0.9.1 \
   -f ref=<exit commit> \
   -f fault_rows=all \
   -f fault_profile=both \

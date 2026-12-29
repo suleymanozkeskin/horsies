@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::check::CheckedClient;
 use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock, SendsAndStarts};
+use crate::operations::caller::step_call::StepCall;
 use crate::operations::operation::EarlierCall;
 use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
@@ -26,7 +27,6 @@ use crate::refusal::{
     SubjectTarget,
 };
 use crate::worker::executor::protocol::StoredValueLimitBytes;
-use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// Who may run an operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,14 +291,11 @@ pub trait WireCallerOperation: CallerOperation<Answer: WriteWire + ReadWire> {
     fn build<'a>(request: Self::Request, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self>;
 
     /// Builds and runs this operation inside the database step's open
-    /// transaction `tx`. Sealed: only the core implements this trait.
-    fn run_in_database_step<'a, 'step, 'tx>(
+    /// transaction, as the call `step`. Sealed: only the core implements this trait.
+    fn run_in_database_step<'a, 'tx>(
         request: Self::Request,
-        tx: &'a mut DatabaseStepTx<'step, 'tx>,
-    ) -> StepCallerFuture<'a, Self::Answer>
-    where
-        'step: 'a,
-        'tx: 'a;
+        step: StepCall<'a, 'tx>,
+    ) -> StepCallerFuture<'a, Self::Answer>;
 }
 
 /// The result of one operation on the wire: the answer JSON and its value

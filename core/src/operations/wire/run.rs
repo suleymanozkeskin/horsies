@@ -38,6 +38,7 @@ use crate::client::{
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::failure::lift_refusal;
+use crate::operations::caller::step_call::StepCall;
 use crate::operations::list::{
     caller_operation_of, client_operation_of, ClientOperation, OPERATION_SCHEMAS,
 };
@@ -502,18 +503,18 @@ impl ClientCore {
     }
 }
 
-/// Runs the operation `O` in the database step's transaction `tx` for a wire call.
+/// Runs the operation `O` for the wire call `step` of a database step.
 ///
 /// Errors: the refusal of the call. A defect panics with a [`PerennialDefect`]
 /// payload.
 pub(crate) async fn run_one_in_database_step<O: WireCallerOperation>(
     args: &Value,
     area: ValueArea<'_>,
-    tx: &mut crate::workflow_engine::durable::database_step::DatabaseStepTx<'_, '_>,
+    step: StepCall<'_, '_>,
 ) -> Result<WireAnswer, Refusal> {
     let request: O::Request =
         read_request(O::CALL, SubjectTarget::NoTarget, args, area, O::REFUSALS)?;
-    let answer = O::run_in_database_step(request, tx).await?;
+    let answer = O::run_in_database_step(request, step).await?;
     Ok(encode_answer(&answer))
 }
 

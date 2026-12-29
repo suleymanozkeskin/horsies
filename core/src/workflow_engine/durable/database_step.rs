@@ -141,6 +141,7 @@ use crate::db::{
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
+use crate::operations::caller::step_call::StepCall;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
@@ -474,11 +475,6 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         self.remaining_ms
     }
 
-    /// Where the run ids that this step's calls mint come from.
-    pub(crate) const fn id_clock(&self) -> IdClock {
-        self.ids
-    }
-
     /// The deadline of one unit of the body that starts now: one statement,
     /// or one call of the core in the step's transaction.
     fn unit_deadline(&self) -> WorkDeadline {
@@ -527,38 +523,19 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         }
     }
 
-    /// The held-call origin of the calls that this database step makes: the
-    /// parent run and this step's sequence. Pure.
-    pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
-        crate::broker::outbox::HeldCallOrigin::database_step(
-            self.creating_run,
-            self.creating_step_seq,
-        )
-    }
-
-    /// What a call of the body runs on: the transaction of the step, its
-    /// deadline and the facts of the run. It gives no pool: the step holds a
-    /// connection of its pool, and in an isolated child process it is the only
-    /// one, so a call that asks for a second one can never go on.
-    pub(crate) fn caller_parts(
-        &mut self,
-    ) -> (
-        &mut Transaction<'tx>,
-        StatementLog,
-        WorkDeadline,
-        &dyn ValueCodec,
-        usize,
-        Uuid,
-    ) {
-        let deadline = self.unit_deadline();
-        (
-            self.tx,
-            self.log,
-            deadline,
-            self.codec,
-            self.stored_value_limit,
-            self.creating_run,
-        )
+    /// The call of the body that starts now, for one operation of the core. It
+    /// borrows the transaction of the step, so the step makes one call at a time.
+    fn step_call(&mut self) -> StepCall<'_, 'tx> {
+        StepCall {
+            tx: self.tx,
+            log: self.log,
+            unit_time: Duration::from_millis(self.remaining_ms),
+            codec: self.codec,
+            stored_value_limit: self.stored_value_limit,
+            creating_run: self.creating_run,
+            creating_step_seq: self.creating_step_seq,
+            ids: self.ids,
+        }
     }
 
     /// Runs one caller-transaction operation inside this database step's
@@ -592,7 +569,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         };
         let area = ValueArea::new(&call.values);
         let result = match caller_operation_of(op) {
-            Some(name) => caller::run_in_database_step(name, args, area, self).await,
+            Some(name) => caller::run_in_database_step(name, args, area, self.step_call()).await,
             None => raise_shape(
                 None,
                 &ShapeRefused {
@@ -645,7 +622,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         let target = O::target_of(&request);
         let result =
             match crate::operations::wire::run::read_back(O::CALL, target, O::REFUSALS, &request) {
-                Ok(request) => O::run_in_database_step(request, self).await,
+                Ok(request) => O::run_in_database_step(request, self.step_call()).await,
                 Err(refusal) => Err(refusal),
             };
         let result = result.map_err(lift_refusal);
@@ -719,13 +696,13 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         item: &PreparedTaskSend,
         mode: crate::broker::enqueue_task::SendMode,
     ) -> Result<CallerSendOutcome, DatabaseStepBodyError> {
-        let origin = self.held_origin();
-        let deadline = self.unit_deadline();
-        let mut own = OwnTransaction::new(self.tx, deadline);
+        let app_database = self.app_database.clone();
+        let call = self.step_call();
+        let origin = call.held_origin();
+        let deadline = call.unit_deadline();
+        let mut own = OwnTransaction::new(call.tx, deadline);
         let mut run = CallerRun::new(&mut own);
-        match send_in_caller_with_origin(&mut run, self.app_database.clone(), item, mode, origin)
-            .await
-        {
+        match send_in_caller_with_origin(&mut run, app_database, item, mode, origin).await {
             Ok(commit) => Ok(commit.committed_by_the_core()),
             Err(CallerCallError::Call(error)) => Err(DatabaseStepBodyError::Outbox(error)),
             Err(CallerCallError::Statement(error)) => {

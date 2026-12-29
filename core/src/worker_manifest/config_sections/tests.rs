@@ -461,8 +461,8 @@ fn retention_window_cases() -> Vec<BoundCase> {
     ]
 }
 
-/// The cases of the periods and the intervals of the retention section. A
-/// period of 36 hours is not whole days.
+/// The cases of the periods of the retention section. A period of 36 hours is
+/// not whole days.
 fn retention_period_cases() -> Vec<BoundCase> {
     vec![
         retention_case(
@@ -484,28 +484,6 @@ fn retention_period_cases() -> Vec<BoundCase> {
             },
             "retention.queue_retention.bulk",
             bound_of!(wire::RetentionPeriodDays),
-        ),
-        retention_case(
-            Box::new(|config: &mut AppConfig| {
-                config.retention.partition_maintenance_interval_seconds = 0;
-            }),
-            RetentionField::PartitionMaintenanceIntervalSeconds,
-            "retention.partition_maintenance_interval_seconds",
-            bound_of!(wire::MaintenanceIntervalSeconds),
-        ),
-        retention_case(
-            Box::new(|config: &mut AppConfig| {
-                config.retention.retention_sweep_interval_seconds = 0;
-            }),
-            RetentionField::RetentionSweepIntervalSeconds,
-            "retention.retention_sweep_interval_seconds",
-            bound_of!(wire::SweepIntervalSeconds),
-        ),
-        retention_case(
-            Box::new(|config: &mut AppConfig| config.retention.retention_delete_batch_size = 0),
-            RetentionField::RetentionDeleteBatchSize,
-            "retention.retention_delete_batch_size",
-            bound_of!(wire::DeleteBatchSize),
         ),
     ]
 }
