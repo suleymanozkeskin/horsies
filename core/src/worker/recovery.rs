@@ -27,9 +27,10 @@ use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
+    LostAttemptCause,
 };
 use crate::broker::BrokerError;
-use crate::catalog::{BuiltInCode, SeatEndCode};
+use crate::catalog::SeatEndCode;
 use crate::core::defaults::{
     END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
 };
@@ -61,7 +62,6 @@ mod retention_ports;
 pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
-pub(crate) use owner_gone::read_begun_attempts_of_runs;
 #[cfg(test)]
 pub(crate) use owner_gone::reap_unreaped_workers;
 pub use owner_gone::{
@@ -69,6 +69,7 @@ pub use owner_gone::{
     DeadWorkerClock, DeadWorkerDeclared, DeadWorkerEntryReleaser, NextSettlement,
     ReapWorkersOptions, ReapWorkersReport, SettleRule,
 };
+pub(crate) use owner_gone::{read_begun_attempts_of_registration, read_begun_attempts_of_runs};
 pub use pass_memory::{PurgeTurnMemory, ReaperPassMemory};
 use step::StepPoolClosed;
 pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
@@ -394,21 +395,25 @@ fn lost_column<'row, T: FromSql<'row>>(
     })
 }
 
-/// Evaluates whether a dead worker's `state = 3` attempt should retry with
-/// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
-fn compute_recovery_retry(attempt: i16, lost: Option<&LostTaskRun>) -> Option<EndTaskRunRetry> {
+/// Evaluates whether a lost `state = 3` attempt should retry with the code of
+/// `cause` based on stored `retry_policy` task options.
+fn compute_recovery_retry(
+    attempt: i16,
+    lost: Option<&LostTaskRun>,
+    cause: LostAttemptCause,
+) -> Option<EndTaskRunRetry> {
     let meta = lost?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
         return None;
     }
     let text = std::str::from_utf8(&meta.options_encoded).ok()?;
-    let code = BuiltInCode::AttemptLostWithWorker.as_str();
+    let code = cause.code().as_str();
     let stored = read_stored_options(Some(text));
     match evaluate_retry(
         stored.retry(),
         attempt,
         meta.max_attempts,
-        SeatEndCode::WorkerLost,
+        cause.seat_end(),
         code,
         None,
         Utc::now(),
@@ -423,6 +428,109 @@ fn compute_recovery_retry(attempt: i16, lost: Option<&LostTaskRun>) -> Option<En
     }
 }
 
+/// The ends of the begun attempts `entries` of the worker `worker_id`, lost for
+/// `cause`, with the retry that the policy of each task run in `lost_runs` gives.
+///
+/// Errors: an entry whose columns make no fence.
+fn lost_attempt_items(
+    entries: &[DeadWorkerBegunAttempt],
+    lost_runs: &HashMap<Uuid, LostTaskRun>,
+    worker_id: i32,
+    cause: LostAttemptCause,
+) -> Result<Vec<EndTaskRunItem>, BrokerError> {
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let fence = AttemptFence::new(
+            entry.task_run_id,
+            entry.claim_generation,
+            worker_id,
+            entry.attempt,
+        )
+        .map_err(|cause| {
+            let attempt = format!(
+                "the attempt of task run {} on the worker {worker_id}",
+                entry.task_run_id
+            );
+            ContractBreach::does_not_decode(attempt, cause)
+        })?;
+
+        // State 5 (StopRequested) never retries; perennial_end_task_run overrides
+        // to Cancelled using stop_cause.
+        let retry = if entry.state == BEGUN {
+            compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id), cause)
+        } else {
+            None
+        };
+
+        items.push(EndTaskRunItem::lost_attempt(
+            fence,
+            entry.retention_class_id,
+            retry,
+            cause,
+        ));
+    }
+    Ok(items)
+}
+
+impl TaskEndDeadWorkerReleaser {
+    /// Ends the begun attempts `entries` of the worker `worker_id` as lost for
+    /// `cause`, by the retry policy of each task, in batches, and gives how
+    /// many it ended. An entry that another actor ended meanwhile is passed by.
+    ///
+    /// Errors: [`BrokerError`] of a read or a batch; the batches before it stay.
+    pub(crate) async fn end_lost_attempts(
+        &self,
+        pool: &CorePool,
+        log: StatementLog,
+        worker_id: i32,
+        entries: &[DeadWorkerBegunAttempt],
+        cause: LostAttemptCause,
+    ) -> Result<u64, BrokerError> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+
+        let lost_runs = read_lost_task_runs(pool, log, entries).await?;
+        let mut total_handled: u64 = 0;
+
+        for chunk in entries.chunks(END_BATCH_MAXIMUM) {
+            let items = lost_attempt_items(chunk, &lost_runs, worker_id, cause)?;
+            let batch_outcome = end_task_run_batch(
+                pool,
+                log,
+                None,
+                &items,
+                EndBatchOptions::default(),
+                Some(&self.notice_pump),
+            )
+            .await?;
+
+            for (task_run_id, outcome) in &batch_outcome.results {
+                match outcome {
+                    EndTaskRunItemOutcome::Applied { next_attempt, .. }
+                    | EndTaskRunItemOutcome::AlreadyApplied { next_attempt, .. } => {
+                        total_handled += 1;
+                        if next_attempt.is_none() {
+                            if let Some(entry) =
+                                chunk.iter().find(|e| e.task_run_id == *task_run_id)
+                            {
+                                log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
+                            }
+                        }
+                    }
+                    EndTaskRunItemOutcome::LostClaim { .. }
+                    | EndTaskRunItemOutcome::SourceStateConflict { .. }
+                    | EndTaskRunItemOutcome::TaskAbsent
+                    | EndTaskRunItemOutcome::LeafNotMade { .. }
+                    | EndTaskRunItemOutcome::LeafGone { .. } => {}
+                }
+            }
+        }
+
+        Ok(total_handled)
+    }
+}
+
 impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
     fn release_begun_attempts<'a>(
         &'a self,
@@ -431,80 +539,8 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
         worker_id: i32,
         entries: &'a [DeadWorkerBegunAttempt],
     ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>> {
-        Box::pin(async move {
-            if entries.is_empty() {
-                return Ok(0);
-            }
-
-            let lost_runs = read_lost_task_runs(pool, log, entries).await?;
-            let mut total_handled: u64 = 0;
-
-            for chunk in entries.chunks(END_BATCH_MAXIMUM) {
-                let mut items = Vec::with_capacity(chunk.len());
-                for entry in chunk {
-                    let fence = AttemptFence::new(
-                        entry.task_run_id,
-                        entry.claim_generation,
-                        worker_id,
-                        entry.attempt,
-                    )
-                    .map_err(|cause| {
-                        let attempt = format!(
-                            "the attempt of task run {} on the dead worker {worker_id}",
-                            entry.task_run_id
-                        );
-                        ContractBreach::does_not_decode(attempt, cause)
-                    })?;
-
-                    // State 5 (StopRequested) never retries; perennial_end_task_run overrides
-                    // to Cancelled using stop_cause.
-                    let retry = if entry.state == BEGUN {
-                        compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id))
-                    } else {
-                        None
-                    };
-
-                    items.push(EndTaskRunItem::recovery_worker_lost(
-                        fence,
-                        entry.retention_class_id,
-                        retry,
-                    ));
-                }
-
-                let batch_outcome = end_task_run_batch(
-                    pool,
-                    log,
-                    None,
-                    &items,
-                    EndBatchOptions::default(),
-                    Some(&self.notice_pump),
-                )
-                .await?;
-
-                for (task_run_id, outcome) in &batch_outcome.results {
-                    match outcome {
-                        EndTaskRunItemOutcome::Applied { next_attempt, .. }
-                        | EndTaskRunItemOutcome::AlreadyApplied { next_attempt, .. } => {
-                            total_handled += 1;
-                            if next_attempt.is_none() {
-                                if let Some(entry) =
-                                    chunk.iter().find(|e| e.task_run_id == *task_run_id)
-                                {
-                                    log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
-                                }
-                            }
-                        }
-                        EndTaskRunItemOutcome::LostClaim { .. }
-                        | EndTaskRunItemOutcome::SourceStateConflict { .. }
-                        | EndTaskRunItemOutcome::TaskAbsent
-                        | EndTaskRunItemOutcome::LeafNotMade { .. }
-                        | EndTaskRunItemOutcome::LeafGone { .. } => {}
-                    }
-                }
-            }
-
-            Ok(total_handled)
-        })
+        let cause = LostAttemptCause::WorkerDied;
+        Box::pin(self.end_lost_attempts(pool, log, worker_id, entries, cause))
     }
 }
 
@@ -1463,7 +1499,7 @@ mod sweep_answer_tests {
 mod dead_worker_releaser_tests {
     use super::*;
     use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-    use crate::catalog::{AttemptEndedBy, RunEndKind};
+    use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind};
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;

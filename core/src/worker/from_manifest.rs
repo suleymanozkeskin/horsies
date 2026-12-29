@@ -191,7 +191,9 @@ pub use crate::core::declarations::{AppCodec, AppDefinitions};
 pub use notices::HeldCommandRelayEnd;
 pub(crate) use serve::log_settlement;
 #[cfg(test)]
-pub(in crate::worker) use serve::reconcile_claimed_wake_ups_at_the_stop;
+pub(in crate::worker) use serve::{
+    reconcile_claimed_wake_ups_at_the_stop, write_own_stop_past_lost_ends,
+};
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;

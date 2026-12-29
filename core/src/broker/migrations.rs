@@ -2,9 +2,9 @@
 //! in [`MIGRATIONS_TABLE`], the install advisory lock and the client family
 //! record, on the statement layer ([`crate::db`]).
 //!
-//! The chain of this build is one migration: the baseline, version
+//! The chain of this build is the baseline, version
 //! [`BASELINE_MIGRATION_VERSION`] (`1`), followed by the migrations of
-//! [`LATER_MIGRATIONS`] (none in 0.9.0). The default install applies
+//! [`LATER_MIGRATIONS`]. The default install applies
 //! [`BaselineForm::RowRules`] (the bookkeeping tables, the readable baseline
 //! schema, the generated row rule functions, the bookkeeping helpers and the
 //! task and workflow functions) in one `READ COMMITTED` transaction with one
@@ -120,7 +120,14 @@ pub(crate) struct LaterMigration {
 
 /// The migrations after the baseline that this build ships, versions
 /// ascending. 0.9.0 ships the baseline only.
-pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[];
+pub(crate) const LATER_MIGRATIONS: &[LaterMigration] = &[LaterMigration {
+    version: 2,
+    // The migration comes with the error code `ATTEMPT_LOST_NOT_HELD_BY_WORKER`,
+    // which a build of version 1 cannot read.
+    min_compatible_version: 2,
+    description: "an attempt whose end is not recorded",
+    sql: include_str!("../../migrations/0002_attempt_end_not_recorded.sql"),
+}];
 
 /// Description stored in [`MIGRATIONS_TABLE`] for the default baseline install.
 const DEFAULT_BASELINE_DESCRIPTION: &str = "baseline schema";
@@ -321,7 +328,7 @@ pub fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
 }
 
 /// Highest embedded migration version of this build: the version of its
-/// last migration (`1` in 0.9.0).
+/// last migration.
 pub fn expected_schema_version() -> i64 {
     shipped_chain().newest().version
 }

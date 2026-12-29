@@ -179,6 +179,33 @@ static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
+/// Reads up to `$2` begun or stop-requested (`state IN (3, 5)`) attempt entries
+/// that worker `$1` holds, via the unbounded lease index, while the row of the
+/// worker has the start time `$3`.
+static READ_BEGUN_ATTEMPTS_OF_REGISTRATION: TypedStatement = TypedStatement::new(
+    "read_begun_attempts_of_registration",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM perennial.perennial_attempt_queue \
+     WHERE claimed_at IS NOT NULL \
+       AND lease_until >= '-infinity'::timestamptz \
+       AND lease_until <= 'infinity'::timestamptz \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+       AND EXISTS ( \
+           SELECT 1 FROM perennial.perennial_workers w \
+           WHERE w.worker_id = $1 AND w.booted_at = $3 \
+       ) \
+     ORDER BY lease_until, task_run_id \
+     LIMIT $2",
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Timestamptz,
+    ],
+);
+
 /// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
 /// `$1` via `perennial_wake_up_queue_claimed_by_worker` in ascending
 /// `workflow_run_id` order, after the workflow run `$3`.
@@ -1244,6 +1271,36 @@ pub(crate) async fn read_begun_attempts_of_runs(
 ) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
     let stmt = &READ_BEGUN_ATTEMPTS_OF_RUNS;
     let bound = stmt.bind().value(&worker_id).value(&runs).finish();
+    log.log(stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// At most `limit` begun and stop-requested attempt entries of the worker
+/// `worker_id` that registered at `booted_at`; none when its row is gone or
+/// belongs to another registration. Reads only.
+///
+/// Errors: [`BrokerError`] when the statement or the decode of a row failed.
+pub(crate) async fn read_begun_attempts_of_registration(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    booted_at: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let stmt = &READ_BEGUN_ATTEMPTS_OF_REGISTRATION;
+    let bound = stmt
+        .bind()
+        .value(&worker_id)
+        .value(&limit)
+        .value(&booted_at)
+        .finish();
     log.log(stmt);
     let rows = pool
         .query(

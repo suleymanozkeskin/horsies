@@ -107,7 +107,7 @@ timeout_seconds = 900
 # contract tests read the text of the baseline functions: the order of their permit
 # returns, and the writers of each table.
 [[rules]]
-paths = ["core/baseline/**"]
+paths = ["core/baseline/**", "core/migrations/**"]
 groups = ["core-schema", "core-state-events", "core-contracts"]
 
 [[rules]]

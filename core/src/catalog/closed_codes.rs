@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (41 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
+// 1. BuiltInCode (42 variants) + PROCESS_LOSS_CODES (10) + TIMEOUT_CODES (2)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by Perennial for task runs, attempts, and steps.
@@ -92,6 +92,11 @@ pub enum BuiltInCode {
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    /// The database shows the attempt begun by a worker that lives and does not
+    /// hold it: a failover lost the record of its end. The body has normally run
+    /// to its end, so the code is no process loss: a retry policy retries it only
+    /// when it names the code itself.
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
@@ -177,6 +182,7 @@ impl BuiltInCode {
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
         Self::AttemptLostWithWorker,
+        Self::AttemptLostNotHeldByWorker,
         Self::AttemptLostAtWorkerShutdown,
         Self::AttemptLostSeatLeaseExpired,
         Self::AttemptLostSeatDefect,
@@ -224,6 +230,7 @@ impl BuiltInCode {
                 "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
             }
             Self::AttemptLostWithWorker => "ATTEMPT_LOST_WITH_WORKER",
+            Self::AttemptLostNotHeldByWorker => "ATTEMPT_LOST_NOT_HELD_BY_WORKER",
             Self::AttemptLostAtWorkerShutdown => "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
             Self::AttemptLostSeatLeaseExpired => "ATTEMPT_LOST_SEAT_LEASE_EXPIRED",
             Self::AttemptLostSeatDefect => "ATTEMPT_LOST_SEAT_DEFECT",
@@ -278,6 +285,7 @@ impl BuiltInCode {
                 Some(Self::AttemptLostWhenReusedChildProcessDied)
             }
             "ATTEMPT_LOST_WITH_WORKER" => Some(Self::AttemptLostWithWorker),
+            "ATTEMPT_LOST_NOT_HELD_BY_WORKER" => Some(Self::AttemptLostNotHeldByWorker),
             "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" => Some(Self::AttemptLostAtWorkerShutdown),
             "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" => Some(Self::AttemptLostSeatLeaseExpired),
             "ATTEMPT_LOST_SEAT_DEFECT" => Some(Self::AttemptLostSeatDefect),
@@ -2227,7 +2235,7 @@ impl SeatEndCode {
         }
     }
 
-    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
+    /// Valid for `perennial_task_run_ends.ended_how` (codes 7..=16, 19..=25, 27).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2239,6 +2247,7 @@ impl SeatEndCode {
                 | Self::KilledAsNeighbourOfBlockedLoop
                 | Self::BlockedSharedEventLoop
                 | Self::StuckChildKilled
+                | Self::EndNotRecorded
                 | Self::LostInReusedChildProcess
                 | Self::BodyEnded
                 | Self::StoppedAtStopRequest
@@ -2361,6 +2370,7 @@ impl SeatEndCode {
             }
             Self::TimeLimitAloneInOwnCode => Some(BuiltInCode::TaskTimeout),
             Self::WorkerLost => Some(BuiltInCode::AttemptLostWithWorker),
+            Self::EndNotRecorded => Some(BuiltInCode::AttemptLostNotHeldByWorker),
             Self::LostWithSharedChildProcess => {
                 Some(BuiltInCode::AttemptLostWithSharedChildProcess)
             }
@@ -2386,7 +2396,6 @@ impl SeatEndCode {
             | Self::WorkflowRunEnded
             | Self::QuarantinedWorkflowRun
             | Self::NewSegment
-            | Self::EndNotRecorded
             | Self::TimeLimitOnSharedSeat
             | Self::TimeLimitInDatabaseCall
             | Self::DatabaseCallFailed
@@ -4035,7 +4044,7 @@ mod tests {
         assert_eq!(SeatEndCode::from_db_code(31), None);
         assert_eq!(
             attempt_codes,
-            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
+            vec![7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 27]
         );
         assert_eq!(
             wake_up_codes,

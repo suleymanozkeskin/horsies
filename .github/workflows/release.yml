@@ -694,7 +694,7 @@ jobs:
           set -euo pipefail
           core="target/package/perennial-core-${VERSION}.crate"
           core_files="$(tar -tzf "$core" | sed "s|^perennial-core-${VERSION}/||")"
-          for folder in baseline webui-dist; do
+          for folder in baseline migrations webui-dist; do
             expected="$(git ls-files -- "core/$folder" | sed 's|^core/||' | LC_ALL=C sort)"
             actual="$(printf '%s\n' "$core_files" | { grep "^$folder/" || true; } | LC_ALL=C sort)"
             if [ -z "$expected" ]; then
@@ -710,7 +710,7 @@ jobs:
           done
           client="target/package/perennial-engine-${VERSION}.crate"
           client_files="$(tar -tzf "$client" | sed "s|^perennial-engine-${VERSION}/||")"
-          for folder in baseline webui-dist; do
+          for folder in baseline migrations webui-dist; do
             carried="$(printf '%s\n' "$client_files" | { grep "^$folder/" || true; })"
             if [ -n "$carried" ]; then
               echo "::error::$client carries $folder/; the core owns it"

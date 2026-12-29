@@ -219,6 +219,45 @@ impl RunKey {
     }
 }
 
+/// Why recovery ends a begun attempt as lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LostAttemptCause {
+    /// The worker of the attempt was declared dead, or it lost sight of the
+    /// attempt.
+    WorkerDied,
+    /// The worker of the attempt lives and does not hold the attempt.
+    NotHeldByWorker,
+}
+
+impl LostAttemptCause {
+    /// The error code of the end. Pure.
+    pub(crate) const fn code(self) -> BuiltInCode {
+        match self {
+            Self::WorkerDied => BuiltInCode::AttemptLostWithWorker,
+            Self::NotHeldByWorker => BuiltInCode::AttemptLostNotHeldByWorker,
+        }
+    }
+
+    /// The seat end of the attempt. Pure.
+    pub(crate) const fn seat_end(self) -> SeatEndCode {
+        match self {
+            Self::WorkerDied => SeatEndCode::WorkerLost,
+            Self::NotHeldByWorker => SeatEndCode::EndNotRecorded,
+        }
+    }
+
+    /// The error message of the end. Pure.
+    const fn message(self) -> &'static str {
+        match self {
+            Self::WorkerDied => "worker died while running attempt",
+            Self::NotHeldByWorker => {
+                "the database shows this attempt begun, and its living worker does not hold it: the \
+                 record of its end is lost, and its body may have run to its end"
+            }
+        }
+    }
+}
+
 /// One item submitted to [`end_task_run_batch`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndTaskRunItem {
@@ -299,25 +338,42 @@ impl EndTaskRunItem {
         }
     }
 
-    /// Constructs a dead-worker recovery end/retry item (`ended_by = Recovery`,
-    /// `ended_how = WorkerLost`, `error_code = ATTEMPT_LOST_WITH_WORKER`).
+    /// Constructs a dead-worker recovery end/retry item: [`Self::lost_attempt`]
+    /// for [`LostAttemptCause::WorkerDied`].
     pub fn recovery_worker_lost(
         fence: AttemptFence,
         retention_class_id: i16,
         retry: Option<EndTaskRunRetry>,
+    ) -> Self {
+        Self::lost_attempt(
+            fence,
+            retention_class_id,
+            retry,
+            LostAttemptCause::WorkerDied,
+        )
+    }
+
+    /// Constructs the end/retry item of an attempt that was lost for `cause`
+    /// (`ended_by = Recovery`, the seat end, the code and the message of
+    /// `cause`).
+    pub(crate) fn lost_attempt(
+        fence: AttemptFence,
+        retention_class_id: i16,
+        retry: Option<EndTaskRunRetry>,
+        cause: LostAttemptCause,
     ) -> Self {
         Self {
             task_run_id: fence.task_run_id,
             retention_class_id,
             ended_by: AttemptEndedBy::Recovery,
             fence: Some(fence),
-            seat_end: Some(SeatEndCode::WorkerLost),
+            seat_end: Some(cause.seat_end()),
             exit_facts: None,
             key: RunKey::NotRead,
             codec_root: None,
             kind: EndTaskRunKind::Failed {
-                error_code: BuiltInCode::AttemptLostWithWorker.as_str().to_owned(),
-                error_message: Some("worker died while running attempt".to_owned()),
+                error_code: cause.code().as_str().to_owned(),
+                error_message: Some(cause.message().to_owned()),
                 error_data: None,
                 retry,
             },

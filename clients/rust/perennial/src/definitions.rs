@@ -14,8 +14,8 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use perennial_core::check::{DefinitionSite, SourceLocation};
 use perennial_core::host::MatchKeyRule;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Cluster};
@@ -25,7 +25,7 @@ use crate::context::{
     RunStop, SignalArrival, SignalReceived, WorkflowContext,
 };
 use crate::graph::{GraphBuilder, GraphEnd};
-use crate::json_values::{EncodedInput, input_text_of};
+use crate::json_values::{input_text_of, EncodedInput};
 use crate::outcomes::{MaybeKeyedSent, MaybeKeyedStarted, MaybeSent, MaybeStarted};
 use crate::reasons::*;
 use crate::registry::{
@@ -337,6 +337,7 @@ pub enum BuiltInCode {
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
     AttemptLostWithWorker,
+    AttemptLostNotHeldByWorker,
     AttemptLostAtWorkerShutdown,
     AttemptLostSeatLeaseExpired,
     AttemptLostSeatDefect,
@@ -397,6 +398,7 @@ impl BuiltInCode {
         BuiltInCode::AttemptLostWithSharedChildProcess,
         BuiltInCode::AttemptLostWhenReusedChildProcessDied,
         BuiltInCode::AttemptLostWithWorker,
+        BuiltInCode::AttemptLostNotHeldByWorker,
         BuiltInCode::AttemptLostAtWorkerShutdown,
         BuiltInCode::AttemptLostSeatLeaseExpired,
         BuiltInCode::AttemptLostSeatDefect,
@@ -3877,27 +3879,28 @@ mod tests {
             BuiltInCode::AttemptLostWithSharedChildProcess => 17,
             BuiltInCode::AttemptLostWhenReusedChildProcessDied => 18,
             BuiltInCode::AttemptLostWithWorker => 19,
-            BuiltInCode::AttemptLostAtWorkerShutdown => 20,
-            BuiltInCode::AttemptLostSeatLeaseExpired => 21,
-            BuiltInCode::AttemptLostSeatDefect => 22,
-            BuiltInCode::AttemptLostSeatStartTimedOut => 23,
-            BuiltInCode::AttemptLostSeatStartFailed => 24,
-            BuiltInCode::NeighbourBlockedLoop => 25,
-            BuiltInCode::NeighbourStuck => 26,
-            BuiltInCode::TaskBlockedEventLoop => 27,
-            BuiltInCode::StepInputRefused => 28,
-            BuiltInCode::RunLimitFull => 29,
-            BuiltInCode::ChildDepthLimitReached => 30,
-            BuiltInCode::SignalWaitTimedOut => 31,
-            BuiltInCode::UnhandledFailedOutcome => 32,
-            BuiltInCode::FailedOutcomeReturned => 33,
-            BuiltInCode::UnhandledMaybeOutcome => 34,
-            BuiltInCode::WorkerResolutionError => 35,
-            BuiltInCode::ResultRefusedByValueCodec => 36,
-            BuiltInCode::ResultRefusedByDatabase => 37,
-            BuiltInCode::TaskCancelled => 38,
-            BuiltInCode::ValueTooLargeToRecord => 39,
-            BuiltInCode::ValueTooLargeToPublish => 40,
+            BuiltInCode::AttemptLostNotHeldByWorker => 20,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 21,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 22,
+            BuiltInCode::AttemptLostSeatDefect => 23,
+            BuiltInCode::AttemptLostSeatStartTimedOut => 24,
+            BuiltInCode::AttemptLostSeatStartFailed => 25,
+            BuiltInCode::NeighbourBlockedLoop => 26,
+            BuiltInCode::NeighbourStuck => 27,
+            BuiltInCode::TaskBlockedEventLoop => 28,
+            BuiltInCode::StepInputRefused => 29,
+            BuiltInCode::RunLimitFull => 30,
+            BuiltInCode::ChildDepthLimitReached => 31,
+            BuiltInCode::SignalWaitTimedOut => 32,
+            BuiltInCode::UnhandledFailedOutcome => 33,
+            BuiltInCode::FailedOutcomeReturned => 34,
+            BuiltInCode::UnhandledMaybeOutcome => 35,
+            BuiltInCode::WorkerResolutionError => 36,
+            BuiltInCode::ResultRefusedByValueCodec => 37,
+            BuiltInCode::ResultRefusedByDatabase => 38,
+            BuiltInCode::TaskCancelled => 39,
+            BuiltInCode::ValueTooLargeToRecord => 40,
+            BuiltInCode::ValueTooLargeToPublish => 41,
         }
     }
 
@@ -3935,12 +3938,10 @@ mod tests {
     #[test]
     fn built_in_code_refuses_a_text_that_is_no_code() {
         let refused = serde_json::from_str::<BuiltInCode>("\"NOT_A_CODE\"");
-        assert!(
-            refused
-                .expect_err("refused")
-                .to_string()
-                .contains("NOT_A_CODE")
-        );
+        assert!(refused
+            .expect_err("refused")
+            .to_string()
+            .contains("NOT_A_CODE"));
     }
 
     // ---- Run limits
@@ -4067,11 +4068,9 @@ mod tests {
     fn an_input_that_does_not_encode_is_kept_as_its_reason() {
         let mut map = std::collections::BTreeMap::new();
         map.insert(vec![1_u8], 1_u8);
-        assert!(
-            encode_input(&map)
-                .expect_err("a map with a non-text key does not encode")
-                .contains("key")
-        );
+        assert!(encode_input(&map)
+            .expect_err("a map with a non-text key does not encode")
+            .contains("key"));
     }
 
     // ---- Definitions

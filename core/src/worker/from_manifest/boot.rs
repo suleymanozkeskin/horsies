@@ -51,8 +51,8 @@ use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
 use crate::broker::process_listener::ProcessListener;
 use crate::broker::registries::{
-    register_worker_with_codec, ExecutionMode, RegisteredIds, RegistrationRequest,
-    StartedConfiguration, TaskKind, WorkerIdentity,
+    register_worker_with_codec, ExecutionMode, RegisteredIds, RegisteredWorker,
+    RegistrationRequest, StartedConfiguration, TaskKind, WorkerIdentity,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
@@ -113,6 +113,7 @@ use crate::worker::runner_beats::{
 };
 use crate::worker::scheduler::service::SchedulerConfig;
 use crate::worker::served_app::ServedApp;
+use crate::worker::worker::lost_ends::LostEndRule;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorConfig};
 use crate::worker::worker_state::HandlerChildSnapshotState;
 use crate::worker_manifest::{
@@ -415,7 +416,7 @@ async fn register(
     session_work: &CorePool,
     request: &RegistrationRequest,
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
-) -> Result<RegisteredIds, RegistrationRefused> {
+) -> Result<RegisteredWorker, RegistrationRefused> {
     let bound = session_work.caller_work_bound();
     let mut connection = session_work
         .checkout(CheckoutClass::Batch)
@@ -427,7 +428,7 @@ async fn register(
     )
     .await
     {
-        Ok(Ok(ids)) => Ok(ids),
+        Ok(Ok(registered)) => Ok(registered),
         Ok(Err(error)) => Err(RegistrationRefused::Refused(error)),
         Err(_elapsed) => {
             // The cut may leave the transaction open on the connection.
@@ -648,6 +649,8 @@ struct BootContext<'a> {
     log: StatementLog,
     /// The telemetry of the worker.
     telemetry: WorkerTelemetryParts,
+    /// `perennial_workers.booted_at` of the registration of this process.
+    booted_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// The coordinator of a worker registered as `ids`, with the claim setup
@@ -700,6 +703,15 @@ pub(super) fn end_batch_options_of(plan: &BootPlan) -> EndBatchOptions {
     EndBatchOptions::of_declared_limit(plan.stored_value_limit.get())
 }
 
+/// When the recovery loop of a worker does its work.
+#[derive(Clone, Copy)]
+pub(super) struct RecoverySchedule {
+    /// The wait between two recovery turns.
+    pub(super) turn_every: Duration,
+    /// When the worker looks for its lost ends.
+    pub(super) lost_ends: LostEndRule,
+}
+
 /// The serving parts of a booted worker: the coordinator (with the relays
 /// of the separate app databases), the outcome writer of the slots (on the
 /// coordinator's end batcher), the pools of the children and their spawner,
@@ -729,8 +741,7 @@ pub(crate) struct ServingParts {
     /// handlers.
     pub(super) handler: HandlerParts,
     pub(super) drain_timeout: Duration,
-    /// The wait between two recovery turns.
-    pub(super) recovery_turn_every: Duration,
+    pub(super) recovery: RecoverySchedule,
     /// The interval of the worker state snapshots.
     pub(super) snapshot_every: Duration,
     /// The facts of the worker that its snapshots repeat.
@@ -865,7 +876,7 @@ async fn boot_connected(
         crate::worker::from_manifest::AppCodec::PlainValues => None,
         crate::worker::from_manifest::AppCodec::Codec(codec) => Some(codec.as_ref()),
     };
-    let ids = register(
+    let RegisteredWorker { booted_at, ids } = register(
         pools.pools().session_work(),
         &registration_of(&start.definitions, plan),
         codec,
@@ -882,6 +893,7 @@ async fn boot_connected(
         listener: connection.listener(),
         log,
         telemetry: booted_telemetry.parts,
+        booted_at,
     };
     match boot_serving(&context, &ids, &beats, stop, booted_telemetry.handler_child).await {
         Ok(serving) => Ok((beats, serving)),
@@ -1214,11 +1226,14 @@ fn serving_parts_of(
         notices: running.notices,
         handler: running.handler,
         drain_timeout: profile.drain_timeout.get(),
-        recovery_turn_every: recovery_turn_interval(
-            Duration::from_micros(context.plan.recovery.check_interval_micros),
-            context.plan.claim_lease,
-            Duration::from_micros(context.plan.recovery.beat_interval_micros),
-        ),
+        recovery: RecoverySchedule {
+            turn_every: recovery_turn_interval(
+                Duration::from_micros(context.plan.recovery.check_interval_micros),
+                context.plan.claim_lease,
+                Duration::from_micros(context.plan.recovery.beat_interval_micros),
+            ),
+            lost_ends: LostEndRule::of_timing(context.booted_at, &context.plan.timing),
+        },
         snapshot_every: Duration::from_micros(
             context.plan.recovery.worker_state_snapshot_interval_micros,
         ),

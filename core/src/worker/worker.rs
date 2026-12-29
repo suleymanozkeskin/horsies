@@ -504,6 +504,7 @@ pub enum WorkerCoordinatorError {
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
 mod isolated_routes;
+pub(crate) mod lost_ends;
 mod refused_wake_ups;
 mod unsettled_attempts;
 mod wake_up_ends;
@@ -619,6 +620,8 @@ pub struct WorkerCoordinator {
     held_ends: HeldEnds,
     batcher: FinalizeBatcher<CoreEndBatchWriter>,
     releaser: TaskEndDeadWorkerReleaser,
+    /// Asks the recovery loop for a look for lost ends ([`lost_ends`]).
+    lost_end_look: tokio::sync::Notify,
     learned_skips: Mutex<LearnedSkips>,
     live_wake_ups: LiveWakeUps,
     /// The errors after committed wake-up claims, begins or end writes that
@@ -691,6 +694,7 @@ impl WorkerCoordinator {
             held_ends: config.held_ends,
             batcher,
             releaser,
+            lost_end_look: tokio::sync::Notify::new(),
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
