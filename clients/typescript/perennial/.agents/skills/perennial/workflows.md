@@ -114,10 +114,12 @@ Rules of a graph:
 
 - Required: `name`, `version`, `input`, `output`, `execution`, `deadline` (`null` is a written choice; a workflow with a `WAIT` run limit takes a finite deadline: `LIMITED_WORKFLOW_WITHOUT_DEADLINE`). Give the builder and `checkInputs` (1 to 100 sample inputs) to `implement`.
   `perennial check` runs the builder on each sample and validates the graph, with no database.
-- The builder is pure. It reads no clock, randomness or environment (`GRAPH_BUILDER_READS_CLOCK`). It returns `g.end(...)`.
+- The builder is pure. It reads no clock, randomness or environment. `check` finds a clock read only (`GRAPH_BUILDER_READS_CLOCK`): randomness and environment are your duty. It returns `g.end(...)`.
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, task, input, { waitsFor, startBy, queue, priority, publishAs, endHooks })`, `g.child(id, workflow, input, { ..., priority })`,
   `g.signalWait(id, signal, { until, matchKey, waitsFor })`, `g.sleep(id, until, { waitsFor })`, `g.join(id, join)`.
+  `queue` must be the queue of a definition in `Definitions` (`NODE_QUEUE_NOT_IN_DEFINITIONS`).
+  When `until` of a signal wait passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. A node that needs its value is skipped, and a join with `node.ended()` goes on.
 - A node with no `waitsFor` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
   `valuesOf(nodes)` and `outcomesOf(nodes)` stand for an array in order. Use them only inside the input of a later node.
@@ -134,6 +136,8 @@ Rules of a graph:
 A durable function is a normal `async` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
 `perennial check` scans bodies for these (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others). Put side effects in tasks.
+Use no `Promise.all`, `Promise.race` or timer in the body (`DURABLE_BODY_CONCURRENCY_PRIMITIVE`). Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
+Do not catch and ignore what a `ctx` call throws: a swallowed suspend quarantines the run (`DURABLE_SUSPEND_SWALLOWED`).
 
 ```ts
 import { defineDurableFunction, defineSignal } from "perennial-engine";
@@ -200,6 +204,7 @@ Rules of a durable function:
 - A failed outcome that the body never looks at ends the run as failed (`UNHANDLED_FAILED_OUTCOME`). `ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, Perennial stops every step that is still open (a member that did not come first in a `waitFirst` or `waitFirstList` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `whenParentEnds`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
+  A running step gets its stop request in the next wake-up after the run is `ENDING`, also after a cancel and at the deadline. A body that returns before that keeps its value, and its step ends `COMPLETED`.
 
 ### Steps, children and waits
 
@@ -208,7 +213,7 @@ Rules of a durable function:
 | `await ctx.runStep(task, input)` | Run a queued task, wait for its end. Returns `COMPLETED`, a declared error (by its code), or `NOT_COMPLETED`. |
 | `await ctx.startStep(task, input)` | Start a step with no wait. Returns a `Pending`. |
 | `await ctx.startSteps(task, [{ input, ... }, ...])` | Start one step for each item (1 to 10,000). Returns their `Pending` in item order: pass them to `waitAllList`. A refused item is a failed step; the others start. Above 1,000 steps in a segment, raise `maxStepsPerSegment`. |
-| `await ctx.runInlineStep(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. The retry policy of the task applies. `check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). When the wake-up time limit passes, the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, but JavaScript cannot stop its body: it goes on and its effects happen. Read `attempt.stopRequest()` before each effect, and return the request. |
+| `await ctx.runInlineStep(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. The retry policy of the task applies. `check` refuses an inline step of an isolated task, and of a `SHARED_THREAD` task in a `SHARED_ASYNC` function (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the wake-up time limit (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). When the wake-up time limit passes, the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`, but JavaScript cannot stop its body: it goes on and its effects happen. Read `attempt.stopRequest()` before each effect, and return the request. |
 | `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction. Its writes commit once, together with the record of the step. A group with `databaseStepConnections: 0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
@@ -219,9 +224,9 @@ Rules of a durable function:
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration`, a `Date` or an `Instant`. |
 | `await ctx.stopSteps(pendings)` | Stops 1 to 1,000 open steps or children, and waits until each one has ended. An empty or a longer list quarantines the run: stop a longer list in parts. |
-| `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no Perennial. |
+| `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `ctx.record` gives `OK` (`value`), or `ERR` with `VALUE_TOO_LARGE` for a value above 1 MiB. `compute` does no I/O and calls no Perennial. |
 | `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
-| `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
+| `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `OK` or `ERR`: return `next.value` of an `OK`. With open steps or children it is refused (`NEW_SEGMENT_WITH_OPEN_STEPS`): wait for them or stop them first. Return the segment right after the call, with no other `ctx` call between the two. `ctx.segmentStepsLeft()` gives the places left in the segment. |
 
 `ctx.wait`, `ctx.waitFirst` and `ctx.waitFirstList` take `unfinished` (default `"LET_RUN"`). With `"STOP"`, the open steps and children that have not finished are stopped (at most 1,000 open steps), and the answer comes when they have ended.
 The engine records members by position, so reordering the members of a wait that is still open, across a deploy, is a change that the version rule must handle.
@@ -229,6 +234,7 @@ The names of `waitFirst` are keys of an object literal. `check` gives `WAIT_MEMB
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
+The answer of `EndRequest.arrival()` is `END_REQUESTED`. Return `answer.endRunCancelled()` to end the run cancelled. A run that is still open at the end of the window (`windowEndsAt`) ends cancelled (`END_WINDOW_PASSED`).
 List in `otherTargets` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `otherTargets` (`WAIT_TARGETS_NOT_DECLARED`). It also refuses a call that writes a definition that the list does not have (`ctx.state(chargeCard.ref(runId))`). A ref whose definition the call does not write is checked at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
@@ -298,7 +304,8 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 ```
 
 - List its body in `Definitions({ tasks: [...] })`. A durable body runs it with `await ctx.runDatabaseStep(recordSale, item)`. The tables are in the Perennial database.
-- `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
+- Set the timeout below the wake-up time limit (60 s by default). `check` does not compare the two.
+- `tx.connection.query(text, params)` takes `$1` placeholders and gives a `StatementAnswer`, `{ rows, rowCount }`. A row is an array of its values, each with the type `unknown`. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`). One statement answers at most 10,000 rows (`ANSWER_TOO_LARGE`).
 - A failed statement throws `DatabaseStatementFailed`. Its `cause.kind` is `REFUSED_BY_DATABASE` (with `sqlstate`), `CONNECTION_LOST` (the next wake-up runs the body again) or `REFUSED_BY_ENGINE` (with `code`).
 - A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
 - The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`. A send or a start of `tx.now` exists if and only if the step commits.
@@ -309,6 +316,7 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
   List it in `signals: [...]` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval, { by: "ann" }, { dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
   `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`. A payload that does not fit its schema gives an `INVALID_CALL` with `PAYLOAD_REFUSED`.
+  A signal to a run whose buffer for that name is full gives `NOT_SIGNALED` with `SIGNAL_BUFFER_FULL`. Nothing is written; send it again after a wait took one. A run that is ending gives `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`.
 - `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SIGNALED_OPEN_RUN` or `STARTED_WITH_SIGNAL`. It does neither, and gives `NOT_SIGNALED_OR_STARTED`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`).
   After a lost reply (`MAYBE_SIGNALED_OR_STARTED`) call `app.repeat(maybe)`. With the optional `dedupKey`, make the same call again instead.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
@@ -428,6 +436,8 @@ async function startAndApprove(app: Perennial): Promise<number> {
 ```
 
 - `app.start(workflow, input, { deadline, delay, priority, retention })` (`deadline` is a `Duration` above 0; a send takes `startBy`), `startKeyed`, `startBatch`, `startBatchKeyed`: the same outcomes as `send` (`STARTED`, `NOT_STARTED`, `MAYBE_STARTED`; a keyed start also `ALREADY_STARTED` and `KEY_CONFLICT`, and `MAYBE_KEYED_STARTED` for a lost reply; `startBatchKeyed` gives `KEYED_BATCH_STARTED`).
+  `retention` must be one that a registered definition uses. Another one gives `NOT_STARTED` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
+  `orderFlow.parseLostStart(text)` and `orderFlow.parseLostKeyedStart(text)` read back a stored lost start.
 - `app.wait(run, { maxWait })` gives `COMPLETED`, a declared error (by its code), `NOT_COMPLETED`, `STILL_OPEN` or `NOT_READ`. A graph adds `END_JOIN_NOT_MET` to the reasons of `NOT_COMPLETED`.
 - Commands: `app.pause(run, { reason })`, `app.resume`, `app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason })`,
   `app.fail(run, { runningSteps, reason })`, `app.requestEnd(run, { window, reason })`, `app.unblock(run, { quarantine, reason })`, `app.moveToVersion`.

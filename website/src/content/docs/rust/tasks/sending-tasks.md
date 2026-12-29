@@ -64,7 +64,7 @@ The options are builder calls on the call:
 | `.start_by(start_by)` | The latest time at which an attempt may begin: `StartBy::FirstAttempt(time)` or `StartBy::EveryAttempt(time)`. |
 | `.priority(n)` | The priority of the run, 1 (highest) to 100. No call: the queue's priority. |
 | `.queue(queue)` | The queue of this send. No call: the task's queue. |
-| `.retention(retention)` | The retention of the run: `Retention::days(n)` or `Retention::forever()`. No call: the client carries none and the core uses the registered task definition's retention class. |
+| `.retention(retention)` | The retention of the run: `Retention::days(n)` or `Retention::forever()`. No call: the client carries none and the core uses the registered task definition's retention class. It must be one that a registered definition uses. Another one gives `NotSent` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`. |
 
 ```rust
 use std::time::Duration;

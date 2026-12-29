@@ -1,6 +1,6 @@
 # Configuration, checks and the test runtime
 
-All names import from the top level: `from perennial import ...`.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`.
 Open this page for: `Definitions`, `AsyncPerennial.create`, worker profiles and execution modes, schedules, telemetry,
 the value codec, app databases and the outbox, the CLI, static and live checks, and the test runtime.
 
@@ -76,6 +76,9 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `SharedThreadProcesses` | `Execution.SHARED` + `def` | `count`, `seats_per_process` 1 to 256, `max_drain_time`, `database_step_connections` |
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
+Each group also takes `recycle_after_count=` and `recycle_above_memory_bytes=`: the worker replaces a child process after that many attempts, or above that memory. With no setting it replaces none for these reasons.
+`max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
+
 `database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 
 ```python
@@ -105,11 +108,11 @@ FULL_WORKER = Worker(
 - `child_preload` (Linux): `ChildPreload.LIBRARY` (default) forks each child from a process that imported Perennial once; each child imports the app itself.
   `APP` shares the imported app too: module code runs once, so make clients, connections and threads in `child_process_start` and not at import. An import that fails or leaves a thread or a socket is refused (`APP_PRELOAD_REFUSED`), and so is a worker that your own program starts.
   `NO_PRELOAD` starts each child as a new process.
-- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions(cluster=Cluster(...))` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `cluster_cap`. A live worker with other settings is a finding of the live check.
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
   Start it from the CLI: `perennial worker module:attr`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
@@ -133,7 +136,7 @@ NIGHTLY_PING = Schedule(
 WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=ScheduleSet('monitoring', (NIGHTLY_PING,)))
 ```
 
-- A pattern is `interval(every)`, `hourly(minute=)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
+- A pattern is `interval(every)`, `hourly(minute=, second=0)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
   `monthly(day=, hour=, minute=)` or `cron('5-field expression')`. It fires in the IANA zone that you give.
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
 - `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a past UTC day fires too. Only when retention deletes that day, or deleted it, is the fire refused (`ID_RANGE_CLOSED`), and the schedule goes on.
@@ -169,7 +172,7 @@ async def run_fire_times_example(url: str) -> None:
 | `telemetry=Telemetry(logs=LogFormat.JSON, metrics=MetricsEndpoint(port=9464), otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, the metrics and probe endpoint (on `localhost` unless `host=` names another host), OTLP traces. The default is text logs, no endpoint and no traces. |
 | `value_codec=` | A `ValueCodec` with `encode(data, context)` and `decode(data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `None` when the key was destroyed: the value reads as `ValueErased`. |
 | `app_databases=(AppDatabase('billing', url=..., relay_wake=RelayWake.listen_on_database_url()),)` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `await app.ops.install_outbox('billing')`; the live check reports `APP_DATABASE_OUTBOX_MISSING` without it. `relay_wake` is required: `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`. |
-| `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. |
+| `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. `app.with_give_up_after(bound)` is the same app with another `give_up_after` for its calls. It shares the connections. A bound of zero is one try. |
 
 ## The CLI
 
@@ -179,7 +182,7 @@ perennial check   myapp.setup:DEFINITIONS    # static checks, no database
 perennial check   myapp.setup:app --live     # static checks plus the live checks against the database
 perennial installation reset myapp.setup:app --current <uuid>   # a new installation id after a database copy is restored
 perennial skills install --target DIR        # copy these skill files to <DIR>/perennial/ (--force replaces a changed copy)
-perennial get-docs                           # download the docs of the installed version
+perennial get-docs                           # download the docs of the installed version (--output DIR sets the folder, --ref main takes the main branch)
 ```
 
 `module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncPerennial` or a `Perennial` (`--live` and `worker` need an app).
@@ -238,7 +241,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 | `await TestRuntime.create(definitions, url=...)` | `Ok(runtime)` or `Err(...)`. The runtime has no worker profile. |
 | `runtime.app` | An `AsyncPerennial`. Send, start, signal, wait and read as in production. |
 | `await runtime.run_next()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(False)`: nothing was due. |
-| `await runtime.run_until_idle(max_items=n)` | Run every due item. `Ok(steps)`, or `Err(ItemLimitReached)`. |
+| `await runtime.run_until_idle(max_items=n)` | Run every due item. `Ok(steps)`, or `Err` with `ITEM_LIMIT_REACHED` when it ran `max_items` items and did not yet find that nothing is due: give more than the count of due items. |
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |

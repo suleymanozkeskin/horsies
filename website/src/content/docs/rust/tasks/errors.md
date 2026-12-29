@@ -63,7 +63,7 @@ A cancel, a fail or a passed deadline of the run is no error of a `ctx` call. Th
 - `RetryCondition::AfterCallChange`: the same call is refused again; change the call or its input.
 - `RetryCondition::AfterDeploymentChange`: the same call can work after a deployment change (registration, grant, schema, setting or build).
 - `RetryCondition::AfterTargetStateChange`: nothing was written; the state of the target refuses the call now, and the same call can work after the state changes.
-- `RetryCondition::ReconcileByIds`: no call can tell whether the first call committed; reconcile by the run ids that the reason holds.
+- `RetryCondition::ReconcileByIds`: only `app.repeat` and `app.held_answer` give it (`OutcomeUnknowable`): retention removed the record of the first call, so no call can tell whether it committed. Read the runs that its `run_ids` names.
 - `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
 Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/perennial/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.

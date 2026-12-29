@@ -2204,9 +2204,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
 class Schedules:
 
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
-    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
-    reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
+    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: after a
+    lost reply `retry` is `SAME_CALL_READS_THE_STATE`, and `app.repeat` does not take it. Each write
+    sets a state, so the same call again is safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
 
 
     __slots__ = ('_core',)

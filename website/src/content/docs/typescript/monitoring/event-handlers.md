@@ -187,7 +187,7 @@ event: ended FAILED
 ## How the Reader Works
 
 - `feed.register(name, { start, maxLag })` creates the reader. `start: "NOW"` reads the events after the call. `start: "OLDEST"` reads from the oldest kept event. `maxLag` is at least 1 minute. A reader of the same name that exists keeps its position and the call answers `READER_ALREADY_REGISTERED`.
-- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait` for the first one. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
+- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait` for the first one. `maxWait` can be zero: the read then gives what is there now. Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you processed.
 - A `FEED_WINDOW` holds `events` and `lastPosition`. Each item has `event`, `position` and `at`. Save `lastPosition` or the `position` of an item, and pass it as `acknowledgeTo` in the next read.
 - A `FEED_EMPTY` holds the `position` to pass in the next read.
 - A `MAYBE_ACKNOWLEDGED` means that the acknowledgment may have happened and no events came back. The same call again is safe.

@@ -166,7 +166,7 @@ The test proves five behaviours in one run:
 | Call | Does |
 |------|------|
 | `runNext()` | Runs one step: the first of these that has work: the recovery, the move of new events into the feed, the due fires, one wake-up, one attempt. `OK(true)` does not say that a body ran. `OK(false)`: nothing was due. Use `runUntilIdle` to run a body to its end. |
-| `runUntilIdle({ maxItems })` | Runs due work until none is due. Answers the step count. `maxItems` is 1 to 1,000,000. A run that needs more steps gives `ITEM_LIMIT_REACHED`. |
+| `runUntilIdle({ maxItems })` | Runs due work until none is due. Answers the step count. `maxItems` is 1 to 1,000,000. It gives `ITEM_LIMIT_REACHED` when it ran `maxItems` items and did not yet find that nothing is due: give more than the count of due items. |
 | `clock.advance(by)` | Moves the database clock forward. Timers that are now due fire at the next step. `by` is more than 0. |
 | `clock.now()` | Reads the database clock. |
 | `withBody(task, standIn)` | Runs `standIn` in place of the body of `task` in this runtime. A database step task takes a stand-in with `(tx, input)`. |

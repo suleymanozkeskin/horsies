@@ -14,7 +14,7 @@ Use a graph when the structure is data: fan-out over a list, a fixed pipeline, j
 Use a durable function when the next step depends on a result, a signal or a time.
 Tasks are the steps of both. See `tasks.md` for tasks, sends and waits.
 
-All names import from the top level: `from perennial import ...`.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`.
 
 ## Graphs
 
@@ -106,6 +106,7 @@ Rules of a graph:
 - A node id is unique in the graph (1 to 255 bytes). A graph has at most 10,000 nodes.
 - Nodes: `g.task(id, task, input, waits_for=, start_by=, queue=, priority=, publish_as=, end_hooks=)`, `g.child(id, workflow, input, ..., priority=)`,
   `g.signal_wait(id, SignalClass, until=, match_key=)`, `g.sleep(id, until, waits_for=)`, `g.join(id, join)`.
+  When `until` of a signal wait passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. A node that needs its value is skipped, and a join with `node.ended()` goes on.
 - A node with no `waits_for` runs at once. A node whose join can never hold is skipped.
 - Data flows through inputs: `node.value()` stands for the output of a node that completes; `node.outcome()` stands for its outcome.
   `values_of(nodes)` and `outcomes_of(nodes)` stand for a tuple in order. Use them only inside the input of a later node.
@@ -162,10 +163,11 @@ async def order_flow(ctx: AsyncWorkflowContext, input: Basket) -> WorkflowResult
 
 Rules of a durable function:
 
-- Required: `name`, `version` (1 to 32,767), `execution`, `deadline` (`None` is a written choice).
+- Required: `name`, `version` (1 to 32,767), `execution`, `deadline` (`None` is a written choice). A workflow with a `WhenFull.WAIT` run limit needs a deadline: `None` is refused (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
   Options: `queue`, `retention`, `signals`, `published`, `end_hooks`, `run_limit`, `patches`, `max_steps_per_segment` (1,000), `other_targets`.
 - A body returns `Ok(value)`, `Err(declared error)`, a failed outcome of a `ctx` call (`NotCompleted`, `NotSent`, `NotRead`, ...), `EndRunCancelled` or the `NewSegment` that `ctx.new_segment` gives.
   Returning a failed outcome ends the run as failed, with that call as the cause. A declared error of a step is yours to map: say what it means for the run.
+  The answer of `EndRequest.arrival()` is `EndRequested`. Return `request.end_run_cancelled()` to end the run cancelled. A run that is still open at the end of the window ends cancelled (`END_WINDOW_PASSED`).
 - To end the run with the failure of a step or a child, return `outcome.passed_up()`: `Completed` and `NotCompleted` stay as they are, and a declared error becomes `Err(error)`.
   Write `match (await ctx.run_step(task, input)).passed_up():` with `case Completed(value): ...` and `case failure: return failure`. The type checker refuses the return when the errors of the run do not include the error of the step.
   To handle a failure, match the outcome itself. A `case Err(...)` after `passed_up()` is not a look at the outcome, so the run ends with `UNHANDLED_FAILED_OUTCOME` when the body returns something else.
@@ -173,6 +175,7 @@ Rules of a durable function:
   `case _:` and `case other:` do not count. `perennial.ignore(outcome)` is the one deliberate discard.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, Perennial stops every step that is still open (a member that lost a `wait_first` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `when_parent_ends`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
+  This holds for a cancel and a deadline too. A running step gets its stop request in the next wake-up after the run is `ENDING`. A body that returns before that keeps its value, and its step ends `COMPLETED`.
 
 ### Steps, children and waits
 
@@ -180,7 +183,7 @@ Rules of a durable function:
 |---|---|
 | `await ctx.run_step(task, input)` | Run a queued task, wait for its end. Returns `StepOutcome`: `Completed`, a declared error, or `NotCompleted(...)`. |
 | `await ctx.start_step(task, input)` | Start a step with no wait. Returns `Pending`. |
-| `await ctx.start_steps(task, [StepItem(input, ...), ...])` | Start one step for each item (1 to 10,000). Returns their `Pending` in item order: pass them to `wait_all_list`. A refused item is a failed step; the others start. Above 1,000 steps in a segment, raise `max_steps_per_segment`. |
+| `await ctx.start_steps(task, [StepItem(input, ...), ...])` | Start one step for each item (1 to 10,000). Returns their `Pending` in item order: pass them to `wait_all_list`. A refused item is a failed step; the others start. Above 1,000 steps in a segment, raise `max_steps_per_segment`. `ctx.segment_steps_left()` gives the steps that are left before `SEGMENT_FULL`. |
 | `await ctx.run_inline_step(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. It follows the retry policy of the task. `check` refuses a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), a task whose mode the seat of the wake-up cannot run (`INLINE_STEP_ISOLATION_REFUSED`), and a task whose timeout is not below `wake_up_time_limit` (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
 | `await ctx.run_database_step(db_task, input)` | Run a `@perennial.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. `priority=` (1 to 100) sets the priority of the child run, here and in `start_child`; with none it has the priority of its queue. |
@@ -189,13 +192,13 @@ Rules of a durable function:
 | `await ctx.wait_first(Named('a', m1), Named('b', m2), until=...)` | The first of 2 to 8 members, or `until`. The answer is `First('a', answer)` or `TimeReached`. Match the name first, then the answer in a second `match`: a type checker does not see a nested pattern as complete. A name is written text, an identifier of ASCII letters, digits and `_` (not `_` alone), and unique in the call (`WAIT_MEMBER_NAME_NOT_LITERAL`, `WAIT_MEMBER_NAME_EMPTY`, `WAIT_MEMBER_NAME_NOT_IDENTIFIER`, `WAIT_MEMBER_NAME_REPEATED`). The record holds positions: do not reorder the members of an open wait without a new version or a patch. |
 | `await ctx.wait_first_list(members, until=...)` | The first of a list of 1 to 10,000 members of one answer type. The answer is `FirstOfList(index, answer)` or `TimeReached`. |
 | `unfinished=perennial.Unfinished.STOP` | An option of these three waits. The open steps and children that have not finished are stopped, and the answer comes when they have ended. The default `LET_RUN` lets them go on. |
-| `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
+| `await ctx.wait_all(p1, p2, ...)` | Every member, 1 to 8 (`Pending`, `ChangeOf.end(...)`). For more, use `wait_all_list`. Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Stops 1 to 1,000 open steps or children, and waits until each one has ended. An empty or a longer list quarantines the run: stop a longer list in parts. |
 | `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no Perennial. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
 | `await ctx.patch_applies(PATCH)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
-| `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
+| `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. With open steps or children it is refused (`NEW_SEGMENT_WITH_OPEN_STEPS`): wait for them or stop them first. Return the segment right after the call, with no other `ctx` call between the two: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
@@ -238,7 +241,7 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
     return Ok(input.sku)
 ```
 
-- List it in `Definitions(tasks=(...))`. A durable body runs it with `await ctx.run_database_step(record_sale, item)`. The tables are in the Perennial database.
+- List it in `Definitions(tasks=(...))`. A durable body runs it with `await ctx.run_database_step(record_sale, item)`. The tables are in the Perennial database. Set the timeout below the wake-up time limit (60 s by default). `check` does not compare the two.
 - `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a `StatementAnswer`: `rows` (a tuple for each row, with untyped columns) and `row_count` (`None` for a command with no count). It is not psycopg: `%s` and a cursor belong to the connection of your own transaction. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
 - A failed statement raises `DatabaseStatementFailed`. Its `cause` is `StatementRefusedByDatabase(sqlstate)`, `StatementConnectionLost()` (the next wake-up runs the body again) or `StatementRefusedByEngine(code)`.
 - A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock and a serialization failure (SQLSTATE class 40) need no retry policy: they use no attempt, and the next wake-up runs the body again, whatever the body returned.
@@ -249,7 +252,7 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> DatabaseStepRe
 - Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@perennial.signal(name, buffer_limit=1..10000, match_key=MatchKey.NOT_TAKEN)`.
   List it in `signals=(...)` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval(by='ann'), dedup_key=None)`. A buffered signal waits until a wait takes it.
-  `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
+  `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to a run whose buffer for that name is full gives `NotSignaled` with `SIGNAL_BUFFER_FULL`. Nothing is written; send it again after a wait took one. A run that is ending gives `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
 - `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts a run with the key and the signal when the key names no run. It gives `SignaledOpenRun` or `StartedWithSignal`.
   It does neither, and gives `NotSignaledOrStarted`, when the run of the key is ending (`KEY_RUN_ENDING`), when it ended and its `keep` has not passed (`KEY_RUN_ENDED_INSIDE_WINDOW`), or when it ended and the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`).
   After a lost reply (`MaybeSignaledOrStarted`) call `app.repeat(maybe)`. With the optional `dedup_key=text`, make the same call again instead.
@@ -275,7 +278,8 @@ A replay that finds a different step than the record quarantines the run (see `m
 
 `end_hooks=(EndHook.task(audit),)` starts a task when the run ends. The task input is `RunEndHookInput[In, T, E]`
 (`.run`, `.input`, `.end`, `.end_kind`). `ctx.run_step(..., end_hooks=[...])` and `g.task(..., end_hooks=[...])` hook one step or node (`StepEndHookInput`).
-A hook target is a queued task or a workflow (`EndHook.workflow(target)`). At most 8 hooks per definition. Read them with `app.end_hooks(run)`.
+`EndHook.task(target, start_within=)` bounds the time in which every attempt of the hook must begin.
+A hook target is a queued task or a workflow (`EndHook.workflow(target)`). At most 8 hooks per definition. Read them with `app.end_hooks(run)`, and those of one step or node with `app.end_hooks(run, step=1)` or `app.end_hooks(graph_run, step='node_id')`.
 
 ## Compose graphs and durable functions
 
@@ -319,9 +323,12 @@ async def start_and_approve(app: AsyncPerennial) -> int:
 ```
 
 - `app.start(workflow, input, deadline=, delay=, priority=, retention=)`, `start_keyed`, `start_batch`, `start_batch_keyed`: the same outcomes as `send` (`Started`, `NotStarted`, `MaybeStarted`; a keyed start also `AlreadyStarted` and `KeyConflict`, and `MaybeKeyedStarted` for a lost reply; `start_batch_keyed` gives `KeyedBatchStarted`). For a lost reply, `start_batch` gives `MaybeBatchStarted` and `start_batch_keyed` gives `MaybeKeyedBatchStarted`.
+  `retention=` must be one that a registered definition uses. Another one gives `NotStarted` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 - `app.wait(run, max_wait=...)` gives `Completed`, a declared error, `NotCompleted(...)` or `StillOpen`. A graph adds `NotCompleted(EndJoinNotMet)`.
 - Commands: `app.pause(run, reason=)`, `app.resume`, `app.cancel(run, running_steps=RunningSteps.STOP_RUNNING_STEPS, reason=)`,
   `app.fail(run, running_steps=, reason=)`, `app.request_end(run, window=, reason=)`, `app.unblock(run, quarantine=, reason=)`, `app.move_to_version`.
+  `running_steps=RunningSteps.LET_RUNNING_STEPS_FINISH` lets the running steps end first.
+  `request_end` gives `EndRequestRecorded` or `EarlierEndRequestKept`, and `move_to_version` gives `VersionMoveRecorded`, in place of `Applied` and `AlreadyInTargetState`.
   A pause lets running steps finish. Allowed commands depend on the state: match `await app.state(run)` with `Found(state)` and read `state.allowed_commands`. A run that is ending takes only a cancel.
 - A run whose body raises an exception, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it.
 

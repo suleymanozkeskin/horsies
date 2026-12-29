@@ -69,7 +69,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 - A client with no `worker` only sends, reads and commands. A client with a `worker` can also `serve()`.
 - `Database::new(url)` has builder calls: `.pool_size(15)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `perennial.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
-- Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
+- Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`. With `.refuse_sends_and_starts()` every send and start of this client gives `NotSent` or `NotStarted` with the `DeployError` `SENDS_AND_STARTS_TURNED_OFF`.
 - `app.close().await` closes the connections. There is no close on drop. A call after it is a defect, also on a client made from this one. The close waits up to 5 seconds for the calls in flight that write, so each of them ends with its answer. A write that takes longer can end with a defect, and what it wrote may be stored. A read or a wait in flight can end with a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
 - `perennial::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
@@ -104,13 +104,14 @@ pub fn full_worker() -> Worker {
 }
 ```
 
+- `max_drain_time`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`). A task needs the group of its execution mode, or isolated children, which also serve the shared modes: a worker with neither is refused (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps on that group, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - The function of `ChildProcessStart` returns `Ok(())`, or `Err(ChildStartFailure { message })` when the child is not ready. A failure, a panic or a timeout keeps the child from taking work (`CHILD_START_HOOK_FAILED`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
@@ -207,7 +208,7 @@ pub fn schedule_definitions() -> Definitions {
   A workflow target starts the version of its type.
   Set the options on the schedule: `Schedule::new(..).priority(n).start_within(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
-  A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
+  A wrong code schedule is a problem of `check` and `create`: `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT` or `SCHEDULE_LIMIT_KEY_INVALID`. `app.schedules().create` gives `ScheduleNotCreated` with an `InvalidCall`: `TEXT_FORM_MALFORMED` for the pattern, `INPUT_REFUSED` for an input that serde cannot encode or for an option on the target call.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - Give the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s) to make its worker fire schedules: the ones of the code and the ones of the database. A worker without it fires none; the command `check` gives the finding `WORKER_HAS_NO_SCHEDULER` when its definitions list one. Every worker of a service must still list every schedule of its set, because its start deletes the others. Several schedulers never fire one slot twice.
 - The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
@@ -351,7 +352,7 @@ Registered task bodies run in the test process, with no child process.
 | `TestSettings::new(url).wake_up_crash_limit(n).give_up_after(d)` | The settings of the runtime. |
 | `rt.app()` | A `&Client`. Send, start, signal, wait and read as in production. |
 | `rt.run_next().await` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `Ok(NextItem::ItemRan)` or `Ok(NextItem::NothingDue)`. |
-| `rt.run_until_idle(max_items).await` | Run every due item (1 to 1,000,000 items). `Ok(steps)`. |
+| `rt.run_until_idle(max_items).await` | Run every due item (1 to 1,000,000 items). `Ok(steps)`. It gives `Err` with `ITEM_LIMIT_REACHED` when it ran `max_items` items and did not yet find that nothing is due: give more than the count of due items. |
 | `rt.clock().advance(by).await` | Move the database clock. Due timers fire at the next step. `rt.clock().now().await?` reads it. |
 | `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |

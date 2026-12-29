@@ -5285,9 +5285,10 @@ export interface Cluster {
 /** Workflow execution policy of a worker running workflows:
  * - `wakeUpCrashLimit`: required count of failed wake-ups that quarantines a workflow run (1 to 1,000; also in `TestRuntime`).
  *   These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the
- *   run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an
- *   answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not
- *   count. A wake-up that ran well starts the count again.
+ *   run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an
+ *   answer of the database that breaks its contract, and a value codec that fails on the value that ends the run. A
+ *   stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well starts the count
+ *   again.
  * - `wakeUpTimeLimit`: max total wall time of one workflow wake-up (1 s to 1 h; default 60 s).
  * - `wakeUpTimeSlice`: max CPU/step slice before checkpointing within a wake-up (1 s to 10 min; default 10 s).
  * - `linger`: how long a wake-up keeps its seat for a task step, a child run or a signal (0 to 60 s; default 2 s).
@@ -6152,8 +6153,9 @@ export interface Feed {
   ): Promise<FeedRegisterOutcome>;
   unregister(name: string): Promise<FeedUnregisterOutcome>;
   /** Acknowledges the events up to `acknowledgeTo`, then reads at most 1,000 events after it, waiting up to `maxWait`
-   * (> 0). Retention may drop every event up to `acknowledgeTo`: pass only the position of the last event that you
-   * processed. A reader that saves the position of an event and crashes resumes at the next event, none lost or repeated. */
+   * (>= 0; zero gives what is there now). Retention may drop every event up to `acknowledgeTo`: pass only the position
+   * of the last event that you processed. A reader that saves the position of an event and crashes resumes at the next
+   * event, none lost or repeated. */
   acknowledgeAndRead(
     name: string,
     options: { readonly acknowledgeTo: FeedPosition; readonly maxWait: Duration },

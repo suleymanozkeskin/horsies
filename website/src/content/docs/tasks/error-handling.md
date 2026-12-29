@@ -315,7 +315,8 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 | `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. An inline step runs again in the next wake-up of its run |
 | `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
 
-- After a cancel, a timeout or a lost claim, Perennial drops every value that the body returns.
+- After a cancel of the task run, a timeout or a lost claim, Perennial drops every value that the body returns.
+- A step of a workflow run gets its stop request in the next wake-up after the run is `ENDING`. A body that returns before that keeps its value, and its step ends `COMPLETED`.
 - At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
 
 After a cancel or a timeout, a body has `cancel_grace` to end, and then Perennial stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/perennial/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.

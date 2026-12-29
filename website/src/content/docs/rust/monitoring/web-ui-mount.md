@@ -25,6 +25,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages and lists take `size=` and `after=`. A query value outside its closed set, such as `owner=LOST`, is refused with status 400 and the code `QUERY_VALUE_NOT_ACCEPTED`; the body has the fields `parameter`, `value` and `accepted` beside `code` and `detail`.
 - With `web_ui(false)` a command route answers 403 `NOT_AUTHORIZED`. With `web_ui(true)` it runs for every request that has the header `X-Perennial-Intent: action`: give the headers and the body of the request to `handle`.
 - The handler has no authentication. Every request that reaches it may read.
+- One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 - `handle` runs no schema step. A process that only monitors builds a normal `Client`; it installs nothing and reads a schema that a worker installed. On a database with no schema its reads give `DeployError` `DATABASE_SCHEMA_OBJECT_MISSING`. See [App Config](/perennial/rust/configuration/app-config/#install-at-startup).
 
 ## Mount in an HTTP Server

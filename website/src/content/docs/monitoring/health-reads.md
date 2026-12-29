@@ -14,7 +14,7 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 |------|-------|
 | `app.state(run)` | The state of one run. |
 | `app.ops.list_runs(filter, page_size=..., after=None)` | A page of runs. |
-| `app.ops.health()` | The workers and the eight health checks of the cluster. |
+| `app.ops.health()` | The workers and the nine health checks of the cluster. |
 | `app.ops.database_time()` | The clock of the database. |
 | `app.ops.registered_workflow(name, version=None)` | The versions of a workflow that workers registered, each with its queue, its execution mode and the time of its registration. |
 | `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/perennial/monitoring/broker-methods/). |

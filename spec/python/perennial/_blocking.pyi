@@ -351,9 +351,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
 @final
 class Schedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
-    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
-    reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
+    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: after a
+    lost reply `retry` is `SAME_CALL_READS_THE_STATE`, and `app.repeat` does not take it. Each write
+    sets a state, so the same call again is safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
@@ -1049,7 +1049,7 @@ class Perennial(NoWaitApp):
     ) -> HistoryReadOutcome:
         """The events of the run with their UTC times, in order (`page_size` 1 to 1,000)."""
     # Commands (`reason` 1 to 1,024 bytes, recorded in the history of the run). A lost command gives `MaybeApplied`
-    # with `retry` `ONLY_AS_REPEAT`.
+    # with `retry` `SAME_CALL_READS_THE_STATE`.
     @overload
     def cancel(
         self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str

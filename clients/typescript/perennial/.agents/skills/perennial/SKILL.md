@@ -175,12 +175,14 @@ Pass a definition to a call (`app.send(greet, ...)`), and its implementation (`i
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crashAt`, a lost worker, a lost reply (`loseNextReply`), a retry after `clock.advance`.
 - Run `perennial check ./setup.ts` in CI, and `perennial check ./setup.ts --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
-- Turn on `perennial/no-dropped-result`, `perennial/implement-return-type` and `@typescript-eslint/switch-exhaustiveness-check` (`eslint-plugin-perennial`): a dropped outcome, an `implement` body with no return type and a `switch` that misses an outcome are errors.
+- Turn on `perennial/no-dropped-result`, `perennial/implement-return-type` and `@typescript-eslint/switch-exhaustiveness-check` (`eslint-plugin-perennial`): a dropped outcome, an `implement` body with no return type and a `switch` that misses an outcome are errors. The plugin also has `perennial/no-made-up-fact`, `perennial/no-default-value-on-closed-union` and `perennial/only-defects-thrown`.
 
 ## Deployment facts
 
 - Use PostgreSQL 16 to 18.
+- Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`).
 - Use a dedicated PostgreSQL instance for the Perennial database. Ownership, ends and workflow transitions are transactional state changes in it.
+- One database serves one client family: a client of another language is refused (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside Perennial idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with `h.optional`. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `database: { poolerSessionUrl }` a direct session URL.

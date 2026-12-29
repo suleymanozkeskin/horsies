@@ -458,7 +458,7 @@ impl Feed {
     /// Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
     /// processed. Every event has its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
     /// on at the next event, with no event lost or repeated.
-    /// `max_wait`: above 0, no maximum.
+    /// `max_wait`: 0 or above, no maximum. Zero gives what is there now.
     pub fn acknowledge_and_read(
         &self,
         name: &str,

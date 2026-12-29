@@ -43,6 +43,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), perennial::NoEr
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
 | `app.end_hooks(&workflow_run)` | `EndHooksReadAnswer::Found(runs)` or `SubjectNotEnded`. |
+| `app.step_end_hooks(&workflow_run, step)` | The runs that the end hooks of one step or one node started. `step` is a 1-based step number or a node id. |
 | `app.published(&run, VALUE)` | `PublishedReadAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: a workflow ref from its id alone. |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`. |
@@ -141,7 +142,7 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 
 ## Commands, Cancel and Rerun
 
-A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
+A command whose reply was lost gives `MaybeApplied` with `SameCallReadsTheState`: the same command again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `pause` answers `AlreadyInTargetState`. The `reason` of a command, a rerun and a schedule write is 1 to 1,024 bytes. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 ```rust
 use std::time::Duration;

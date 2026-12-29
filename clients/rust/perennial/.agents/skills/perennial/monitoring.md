@@ -3,7 +3,8 @@
 Every read and every command gives its outcome as a value. A read gives `Result<value, reason>`: `?` passes a failure on, and never an answer.
 A read with more than one answer gives an answer enum (`PublishedReadAnswer::Published` or `NotPublishedYet`).
 A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`.
-After `MaybeApplied`, make the same command again: its answer shows whether the first call was applied. `app.repeat` does not take it.
+After `MaybeApplied`, make the same command again. Its answer shows the state: `AlreadyInTargetState`, or `NotApplied` with the state that the command asked for (`RUN_ALREADY_ENDED` after a cancel, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED` after a remove). `app.repeat` does not take it.
+The `reason` of a command, a rerun and a schedule write is 1 to 1,024 bytes.
 No call panics. Only a defect of the program panics, with a `PerennialDefect` payload.
 
 All names import from the crate root: `use perennial::{...}`.
@@ -74,6 +75,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 | `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or the failure `SignalWaitTimedOut`. |
 | `app.history(&run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. Task run events come from the feed. |
 | `app.end_hooks(&workflow_run)` | `EndHooksReadAnswer::Found(runs)` (the runs that the end hooks started) or `SubjectNotEnded`. |
+| `app.step_end_hooks(&workflow_run, step)` | The runs that the end hooks of one step or one node started. `step` is a 1-based step number or a node id. |
 | `app.published(&run, VALUE)` | `PublishedReadAnswer::Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(&id)` | `EncodedWorkflowRunRef::DurableFunction(..)` or `Graph(..)`: the ref of a workflow run from its id alone (a log line, an event). |
 | `app.run_for_key(Definition::definition(), "key")` | `RunForKeyAnswer::Found(KeyedRun::Open(..) \| KeyedRun::Ended(..))` or `NoRunForKey`: the run that a `Once` key names. |
@@ -236,6 +238,7 @@ pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
 }
 ```
 
+- One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - `web_ui(true)` serves the commands: give `handle` the headers and the body of the request. A command needs the header `X-Perennial-Intent: action`.
 - `base_path` is the mount path, such as `/ops`. `path` may have it or not.

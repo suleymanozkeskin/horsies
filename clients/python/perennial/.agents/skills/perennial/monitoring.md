@@ -1,10 +1,10 @@
 # Monitoring and operations
 
 Every read and every command gives its outcome as a value. A read gives `Found(value)` or `NotRead(reason)` (or a call-specific word such as `Published`).
-A command gives `Applied`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied`. A command sets a state: after `MaybeApplied`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`.
+A command gives `Applied`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied`. A command sets a state. After `MaybeApplied`, make the same command again. Its answer shows the state: `AlreadyInTargetState`, or `NotApplied` with the state that the command asked for (`RUN_ALREADY_ENDED` after a cancel, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED` after a remove). `app.repeat` does not take `MaybeApplied`. The `reason` of a command, a rerun and a schedule write is 1 to 1,024 bytes.
 No call raises. Only a defect of the program raises `PerennialDefect`.
 
-All names import from the top level: `from perennial import ...`.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`.
 Open this page for: run reads, run lists, the event feed, queue and limit control, workers and health, the web UI, quarantines, telemetry.
 
 ## Read one run
@@ -50,7 +50,7 @@ async def describe(app: AsyncPerennial, run: TaskRunRef[Job, int, Rejected]) -> 
 | `app.step(durable_run, 1, task)` / `app.step(graph_run, 'node_id', task)` | One step of a durable function by number, or one node of a graph by id. The third argument is the definition of the step or node. A step of another definition, or of none (a recorded value, a sleep), gives `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(graph_run, 'node_id', SignalClass)` | One signal wait node of a graph: `Completed(payload)`, or the failure `SIGNAL_WAIT_TIMED_OUT`. |
 | `app.history(workflow_run, page_size=n)` | The events of a workflow run with UTC times, in order. It takes no task run. |
-| `app.end_hooks(workflow_run)` | The runs that the end hooks started. |
+| `app.end_hooks(workflow_run)` | The runs that the end hooks started. `app.end_hooks(run, step=1)` and `app.end_hooks(graph_run, step='node_id')` read the runs that the end hooks of one step or one node started. |
 | `app.published(run, value_decl)` | `Published(value)` or `NotPublishedYet`. |
 | `app.workflow_run(run_id)` | The ref of a workflow run from its id alone (a log line, an event). Match `DurableRunRef` or `GraphRunRef`. |
 | `app.run_for_key(definition, 'key')` | The run that a `Once` key names, open or ended. |
@@ -61,6 +61,7 @@ A workflow run is `WorkflowRunOpen` (`ACTIVE`, `ENDING`), `WorkflowRunPaused`, `
 
 Waits that read changes: `app.wait(run, max_wait=)` (the end), `app.wait_change(run, after=token, max_wait=)` (workflow state),
 `app.wait_published(...)`, `app.wait_reply(sent, max_wait=)`, `app.wait_output(run, ...)` (live output chunks of a task).
+`app.wait_output` gives `OutputRead`, `OutputCut` (the output limit was reached), `OutputDone` or `NoOutputYet`.
 `max_wait=timedelta(0)` reads the current answer once. A pause never ends a wait.
 
 ## List runs
@@ -99,6 +100,7 @@ def run_text(summary: RunSummary) -> str:
 The feed is a sequenced, durable stream of events (task run sent and ended, workflow run started, ended, state changed, quarantined, signals, step records, schedule fire refusals, child process incidents).
 A registered reader keeps its unread events for `max_lag` (at least 1 minute). The position that you pass as `acknowledge_to` acknowledges every event up to it. Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you processed.
 The first read uses the `position` that `register` gives (`ReaderRegistered` or `ReaderAlreadyRegistered`). A first read with `acknowledge_to=` set to `app.feed.current_position()` skips every unread event.
+`app.feed.unregister(name)` removes a reader. After `MaybeReaderRegistered` or `MaybeAcknowledged`, make the same call again.
 
 ```python
 from datetime import timedelta
@@ -128,7 +130,7 @@ async def drain_feed(app: AsyncPerennial, position: FeedPosition | None) -> Feed
 
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
-- `app.ops.on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler is a `def` function: nothing awaits an `async def` handler. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
+- `app.ops.on_notice(handler)` registers a handler for the events that this worker writes. It is best effort. Call it before `serve()` on an app that has a `Worker`, at most 32 times; every other call raises `PerennialDefect`. The handler is a `def` function: nothing awaits an `async def` handler. The handler runs in a child process of the worker, not in the program that called `serve`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
 
 ## Queues, limits, schedules
 
@@ -180,7 +182,7 @@ async def repair_if_quarantined(app: AsyncPerennial, run: DurableRunRef[object, 
 
 ## Web UI
 
-`app.ops.web_ui(allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link=` takes the `TraceLink` of `TraceLink.parse('https://traces.example.com/{trace_id}')` (`Ok`, or `Err` with `TEXT_FORM_MALFORMED`) and links the trace id of a task, and `style_sheet_url=` adds your style sheet to the page.
+`app.ops.web_ui(allow_commands=False)` gives an ASGI 3.0 app. Serve it with any ASGI server, or mount it in an ASGI framework. `allow_commands=False` is read only. Options: `trace_link=` takes the `TraceLink` of `TraceLink.parse('https://traces.example.com/{trace_id}')` (`Ok`, or `Err` with `TEXT_FORM_MALFORMED`) and links the trace id of a task, and `style_sheet_url=` adds your style sheet to the page. One request of the page waits up to 20 s for events. Set the idle limit of your server and your proxy above that.
 
 <!-- check: skip partial -- uvicorn is not installed in the test environment -->
 ```python

@@ -14,7 +14,7 @@ Perennial is a task queue and a workflow engine on PostgreSQL. It has three part
 A task runs in one of three execution modes: an async seat, a thread seat, or an isolated child process.
 Graphs and durable functions call each other in both directions.
 
-All names import from the top level: `from perennial import ...`. Importing starts no thread and no connection.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`. Importing starts no thread and no connection.
 
 | File | Open it for |
 |---|---|
@@ -25,7 +25,7 @@ All names import from the top level: `from perennial import ...`. Importing star
 
 ## The model in six rules
 
-1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`.
+1. Every call gives its outcome as a value. A call never raises. Only a defect of the program raises `PerennialDefect`. More than 65,536 calls in flight on one event loop are a defect: bound the concurrency, or use `send_batch`.
    Do not wrap Perennial calls in `try`. Match the outcome.
 2. A write has three facts: it happened (`Sent`, `Started`, `Signaled`, `Rerun`), it did not happen (`NotSent`, ...: nothing was written and nothing will be),
    or it may have happened (`MaybeSent`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.
@@ -150,7 +150,7 @@ async def run_first_program(url: str) -> None:
 
 Reasons are `InvalidCall` (change the call), `DeployError` (change the deployment), `TransientError` (try later) and the named reasons of one call (`RunLimitFull`, `RunAlreadyEnded`, ...).
 
-The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendOutcome` is what `app.send` gives, `KeyedBatchSendOutcome` what `app.send_batch_keyed` gives. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. So `TxKeyedSendOutcome` is what `tx.after_commit.send_keyed` gives. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial.sets` and not in the root. Import one only to type a value that you pass on; the classes that you match (`Sent`, `NotSent`) are in `perennial`.
+The types of one call have names by one rule: `[place][Keyed][Batch][target]Verb`, and then `Outcome`, `Reason` or `Answer`. `SendOutcome` is what `app.send` gives, `KeyedBatchSendOutcome` what `app.send_batch_keyed` gives. The place says where the call is made: `Tx` (in your transaction), `Outbox`, `Held`, `NoWait`, `Recorded` (in a durable body) or `Repeat`; no place is the app. `NoWait` is the app of a task body, `attempt.app`. So `TxKeyedSendOutcome` is what `tx.after_commit.send_keyed` gives. The codes of one reason have the same name with `Transient`, `Deploy` or `Invalid` (`SendDeploy`). These exact sets are in `perennial.sets` and not in the root. Import one only to type a value that you pass on; the classes that you match (`Sent`, `NotSent`) are in `perennial`.
 
 A body returns `perennial.Ok(value)`, `perennial.Err(error)` with an error that this run declares, or a failed-call or control outcome of `ctx` or `attempt` (`NotCompleted`, `NotSent`, `EndRunCancelled`, `NewSegment`, `StopRequested`, ...) unwrapped, as it came. A call returns `Ok` or `Err` only when it has exactly two outcomes. A call that can lose a reply, or that runs a step, has its own variants (`Sent`, `NotSent` and `MaybeSent`; `Completed`, `NotCompleted` and the declared error itself). A declared error of a step is not the error of the run until the body wraps it in `Err`.
 

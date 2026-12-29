@@ -275,7 +275,7 @@ A run declares each published value in `published`. The task body publishes with
 The feed holds the events of every run in the order of the transactions. A reader has a name and a position.
 
 - `feed.register(name, { start, maxLag })` creates a durable reader. `start` is `"NOW"`, `"OLDEST"` or a `FeedPosition`. `maxLag` is at least 1 minute: the feed keeps the unread events of the reader for that long.
-- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait`.
+- `feed.acknowledgeAndRead(name, { acknowledgeTo, maxWait })` acknowledges every event up to `acknowledgeTo`. Then it returns up to 1,000 events after it, or waits up to `maxWait`. `maxWait` can be zero: the read then gives what is there now.
 - `feed.unregister(name)` removes the reader.
 - `feed.currentPosition()` reads the end of the feed.
 
@@ -302,7 +302,7 @@ A command takes the run and a `reason` text (1 to 1,024 bytes). The reason is st
 
 `runningSteps` is `STOP_RUNNING_STEPS` or `LET_RUNNING_STEPS_FINISH`. Waiting and claimed steps are always cancelled.
 
-A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. Three commands have their own outcome for a command that happened: `requestEnd` gives `END_REQUEST_RECORDED` (or `EARLIER_END_REQUEST_KEPT` when a request is open), `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again: the answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take a `MAYBE_APPLIED`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
+A command returns `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` with a `reason`, or `MAYBE_APPLIED`. Three commands have their own outcome for a command that happened: `requestEnd` gives `END_REQUEST_RECORDED` (or `EARLIER_END_REQUEST_KEPT` when a request is open), `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. The reason `RUN_ALREADY_ENDED` has the retry value `NEVER`. After `MAYBE_APPLIED`, send the same command again. Its answer shows the state: `ALREADY_IN_TARGET_STATE` (for example, after a second `pause`), or `NOT_APPLIED` with the state that the command asked for (`RUN_ALREADY_ENDED` after a cancel, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED` after a remove). `app.repeat` does not take a `MAYBE_APPLIED`. See [The Same Call Again](/perennial/tasks/errors/#the-same-call-again).
 
 `commands.ts` starts two durable runs, a graph run with two tasks of 3 seconds, and one slow task. It changes each of them:
 

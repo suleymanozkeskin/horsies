@@ -152,8 +152,9 @@ impl Cluster {
 /// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value: the
 /// count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event
 /// loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses
-/// for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker
-/// and a database failure that can clear do not count. A wake-up that ran well starts the count again.
+/// for a cause that stays, a stored row or an answer of the database that breaks its contract, and a value codec that
+/// fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A
+/// wake-up that ran well starts the count again.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
 /// `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that
 /// finds no free seat takes the seat at once.
@@ -1616,7 +1617,7 @@ impl Feed {
     /// Retention may drop every event up to `acknowledge_to`: pass only the position of the last event that you
     /// processed. Every event has its own position: a reader that saves the position of an event and crashes passes it as `acknowledge_to` and goes
     /// on at the next event, with no event lost or repeated.
-    /// `max_wait`: above 0, no maximum.
+    /// `max_wait`: 0 or above, no maximum. Zero gives what is there now.
     pub async fn acknowledge_and_read(
         &self,
         name: &str,

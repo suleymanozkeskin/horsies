@@ -4,7 +4,7 @@ A task is an `async def` or `def` function with a name, a typed input, a typed o
 Every call that sends, reads or waits gives its outcome as a value. No call raises.
 Only a defect of the program raises `PerennialDefect`.
 
-All names import from the top level: `from perennial import ...`.
+All names import from the top level (`from perennial import ...`), except the names of the outcome sets (`SendOutcome`, `StepOutcome`, `NodeOutcome`), which are in `perennial.sets`.
 Open this page for: task definitions, execution modes, retry, sends, waits, lost replies, reruns, caller transactions.
 For graphs and durable functions, open `workflows.md`. For the app, worker and checks, open `configs.md`.
 
@@ -67,6 +67,7 @@ Rules of a definition:
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
   enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
   A type that cannot cross the wire is refused at `create` (`TYPE_CANNOT_CROSS_WIRE`). A value that does not fit the input type is refused at the call, before any write: `NotSent(InvalidCall)` with `INPUT_REFUSED`.
+  Two members of a union must not share one JSON form: `check` and `create` refuse `datetime | str`, `bytes | str`, `UUID | str` and `timedelta | int` (`UNION_MEMBERS_SHARE_JSON_FORM`).
 - A value must read back equal. A class whose `__post_init__`, validator or own `__init__` changes a field again at each read is refused, and so is a set field with `init=False`: a returned value ends the attempt with `RESULT_DOES_NOT_READ_BACK`, and a call answers `INPUT_REFUSED`.
 - Change a stored type with care. Add a field with a default, and deploy the workers before the producers: a build refuses a stored value that has a field its type does not have, and the run then ends `STORED_INPUT_UNREADABLE`.
   To remove, rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
@@ -115,7 +116,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and Perennial kills its child process.
 - A body that returned, and whose result Perennial could not encode and send in time, ends `TASK_STUCK_AFTER_RETURN`. No timeout code retries it: name this code only for a body that can run twice.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
-  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
+  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()` in its loop, or waits with `attempt.wait_stop_request()`. `check` lists a body that never does (`STOP_REQUEST_NOT_READ`, a finding). Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`). With `LEAVE_TO_BODY` a declared `cancel_grace` is not used.
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. With one run in it, the attempt ends with `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` when the child ran nothing before, and else with `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED`.
@@ -124,7 +125,7 @@ After a crash, a retry and the next wake-up of a workflow run in an isolated chi
 
 ## Retry
 
-`Retry.none()` is the default: at most one attempt. A retry policy names the failures that start a new attempt.
+`Retry.none()` is the default: at most one attempt. A retry policy names the failures that start a new attempt. A policy that names no code is a check problem (`RETRY_POLICY_HAS_NO_CODES`).
 
 ```python
 from perennial import PROCESS_LOSS_CODES
@@ -140,7 +141,7 @@ FLAKY_NETWORK = Retry.exponential(
 STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDeclined,))
 ```
 
-- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent. The delay never exceeds `max_delay`, with its jitter too.
+- `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent. The delay never exceeds `max_delay`, with its jitter too. A delay and a maximum delay are at least 1 second.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on=(*TIMEOUT_CODES,)` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
   `create` also refuses `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
@@ -187,12 +188,12 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `PerennialDefect`. The test runtime does not show this. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
-| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). |
-| `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). |
+| `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `output_limit=` sets another limit: `OutputLimit.at_most(bytes)` or `OutputLimit.UNLIMITED`. |
+| `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). `await attempt.read_published(value_decl)` reads the latest value that this run published, also from an earlier attempt. |
 | `attempt.stop_request()` | `StopRequested` or `NoStopRequest`. |
 | `await attempt.wait_stop_request()` | Waits for a stop request and gives its `StopRequested` (`async def` only). |
 
-A body that sees a stop request returns the `StopRequested` that it got. A cancel ends the run `Cancelled`.
+A body that sees a stop request returns the `StopRequested` that it got. A cancel ends the run `Cancelled`. After a timeout the returned `StopRequested` is dropped, and the attempt ends by its timeout.
 At a drain (`WORKER_DRAINING`), a body that returns it releases its attempt with no failure and no retry, and a worker claims the run again. A body that goes on can finish and return its own result within `shutdown_wait_limit`.
 
 ```python
@@ -242,9 +243,10 @@ async def send_charge(app: AsyncPerennial) -> str:
 ```
 
 - `Sent(run)`: the run is committed. `run` is a typed `TaskRunRef`.
-- `NotSent(reason)`: nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
+- `NotSent(reason)`: nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works. Its values are `AFTER_CALL_CHANGE`, `NEVER`, `AFTER_DEPLOYMENT_CHANGE`, `LATER`, `AFTER_TARGET_STATE_CHANGE` and `AFTER_CALLER_TRANSACTION_RESTART`.
 - `MaybeSent(reason)`: the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay=timedelta | datetime`, `start_by=FirstAttempt(...)` or `EveryAttempt(...)`, `priority=`, `retention=`, `queue=`.
+  `retention=` must be one that a registered definition uses. Another one gives `NotSent` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 - The library repeats a lost write inside the call, within `give_up_after` (5 s by default), always with the same run id.
   Only after that does a call give `Not...` or `Maybe...`.
 
@@ -327,7 +329,7 @@ A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeSta
 | `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `AlreadyInTargetState`). `app.repeat` does not take it. |
-| `RECONCILE_BY_IDS` | `app.repeat` answered a `Maybe...`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
+| `RECONCILE_BY_IDS` | Only `app.repeat` and `app.held_answer` give it: retention removed the record of the first call, so no call can tell whether it committed. Read the runs that `maybe.reason.run_ids` names. |
 
 ```python
 from perennial import Err, MaybeSent, Ok

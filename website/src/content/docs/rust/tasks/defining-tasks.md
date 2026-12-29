@@ -72,7 +72,7 @@ Rules of a definition:
 
 - `#[perennial::task]` goes above `impl Task for ...` or `impl BlockingTask for ...`. `NAME` is the task name. `Input`, `Output` and `Error` are associated types.
 - A task body is `async fn run(attempt: Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `Task`, and `fn run(attempt: perennial::blocking::Attempt, input: Self::Input) -> Result<Self::Output, AttemptStop<Self::Error>>` for `BlockingTask`.
-- A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure.
+- A task returns `Ok(value)` or `Err(error.into())`. The body does not panic for an expected failure. A body that panics ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A declared error is an enum with `#[derive(PerennialError, Serialize, Deserialize)]`. Each variant has `#[perennial(code = "CODE")]`, and the code is unique in the enum. The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that is a built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `perennial check` with `ERROR_CODE_RESERVED`. The derive also makes one constant per variant: `ChargeError::CARD_DECLINED`. A task with no declared error has `type Error = NoError`.
 - `Err(AttemptStop::Failed(error))` and `Err(error.into())` are the same. `AttemptStop` also holds the failed outcome of a call (`CallFailed`) and a stop (`Stopped`).
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s, `output_limit` 1 GiB for each attempt. A length is whole microseconds.
@@ -265,12 +265,13 @@ The first argument of a body is the attempt: `perennial::Attempt` for `async fn`
 |---|---|
 | `attempt.operation_key()` | The same in every attempt of the run and in every rerun of it. The equality key for outside systems. |
 | `attempt.fencing_token()` | Strictly grows per attempt. |
-| `attempt.number()`, `attempt.run_id()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
+| `attempt.number()`, `attempt.run_id()` | The 1-based attempt number and the run id. |
+| `attempt.worker()` | `attempt.worker()` gives the worker id (`AttemptWorker::Worker(id)`), or `AttemptWorker::RanOnTestRuntime` on the test runtime. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
-| `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
+| `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. In a worker child, call only `attempt.app()`: a call of the outer client is a defect. |
 | `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. An attempt stores at most the output limit of its task (`TaskSpec::output_limit(OutputLimit::AtMost(bytes))` or `OutputLimit::Unlimited`; 1 GiB when it names none). The limit counts the bytes of each chunk and 112 bytes for its row and index entry. The chunk that would pass it is not stored, and the body goes on. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
-| `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
+| `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. A value that does not encode, a value over the stored value limit and a name that the task does not declare are a defect (a panic) of the body. A write that fails for another cause is recorded, and the attempt goes on. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
 | `attempt.wait_stop_request().await` | Wait until a stop request reaches the attempt, and get its `StopRequested` (`async fn` only). |

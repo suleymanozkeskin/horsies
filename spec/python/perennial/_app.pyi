@@ -108,7 +108,7 @@ class AppDatabase:
 @final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): the count of failed
-    wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, and a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well starts the count again. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, and a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well starts the count again. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
     flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
     task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s."""
@@ -1100,9 +1100,9 @@ class WorkerStopped:
 @final
 class AsyncSchedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
-    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
-    reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
-    safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
+    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: after a
+    lost reply `retry` is `SAME_CALL_READS_THE_STATE`, and `app.repeat` does not take it. Each write
+    sets a state, so the same call again is safe (see `MaybeScheduleCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     async def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
@@ -1800,7 +1800,7 @@ class AsyncPerennial(AsyncNoWaitApp):
     ) -> HistoryReadOutcome:
         """The events of the run with their UTC times, in order (`page_size` 1 to 1,000)."""
     # Commands (`reason` 1 to 1,024 bytes, recorded in the history of the run). A lost command gives `MaybeApplied`
-    # with `retry` `ONLY_AS_REPEAT`.
+    # with `retry` `SAME_CALL_READS_THE_STATE`.
     @overload
     async def cancel(
         self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str

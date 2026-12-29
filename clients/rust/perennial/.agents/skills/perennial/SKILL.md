@@ -94,7 +94,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 `Client::create` does no I/O. It gives `Ok(client)`, or `Err(InvalidConfig)` with every problem at once.
 A worker installs the schema and registers the definitions when it starts. Its database role needs `CREATE` on the database, and every worker uses that same role. Start a worker with the same `Definitions` before the first send. A send before that gives `NotSent` with a `DeployError`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TransientError` with `ID_RANGE_NOT_OPEN`: repeat it later.
-The `FutureIdRanges` check of `app.ops().health()` passes when the app is ready.
+The app is ready for sends when `app.ops().health()` has the worker with its snapshot (`WorkerEntry::Reported`) and its check `FutureIdRanges` passes. Before a worker has registered its definitions, that check passes too, with 0 classes.
 
 A Rust program is its own binary. Its `main` builds the app and starts it.
 A worker runs task bodies in child processes. A child process is the same binary, started again with child arguments.
@@ -124,7 +124,8 @@ fn main() -> ExitCode {
 | `worker` | Serves until a stop signal or a drain request. The config needs a `Worker`. It takes no flag. |
 | `check` | The static check, with no database. |
 | `check --live` | The static check, then the live check against the database. |
-| `--help` | The usage, exit 0. Any other command line gives the usage and exit 64. |
+| `--help` | The usage, exit 0. |
+| `--version` | The version, exit 0. Any other command line gives the usage and exit 64. |
 
 Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
 6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
@@ -241,7 +242,7 @@ Make a call from the definition type (`app.send(Greet::call(input))`), and list 
   `#[perennial::workflow]` is required on `impl DurableFunction`, `impl BlockingDurableFunction` and `impl Graph`; it denies `unused_must_use` on the body and scans it at compile time.
 - Input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static`. They are stored as JSON.
 - Units: `std::time::Duration`, `chrono::DateTime<Utc>` (`perennial::Timestamp`) and `chrono_tz::Tz`.
-- No public enum is `#[non_exhaustive]`: a `match` with no `_` arm names each new variant at compile time. A new variant comes in a minor release with a migration note. A result struct can be: `NotCompleted`, `TaskRunOpen`, `RunEnded` and `QueueState` are. A pattern on a struct like that ends with `..`.
+- No public enum is `#[non_exhaustive]`: a `match` with no `_` arm names each new variant at compile time. A new variant comes in a minor release with a migration note. Nearly every result struct is `#[non_exhaustive]`: a pattern on its fields ends with `..`, and a program cannot build one.
   `Box<dyn Error>` and `anyhow` take a reason, but not a `Maybe...`.
 - Build with `panic = "unwind"` (the default). In a build that does not unwind (`panic = "abort"`), `Client::create` and the `check` command refuse the program with `PANIC_STRATEGY_IS_ABORT`, and each blocking durable function with `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`. A test build always unwinds, so a check in a `#[test]` does not report these two codes.
 
@@ -279,6 +280,7 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 - Use PostgreSQL 16 or later (tested 16 to 18). A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
 - One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - Use a dedicated PostgreSQL instance for the Perennial database. Ownership, ends and workflow transitions are transactional state changes in it.
+- Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem (`IDLE_TRANSACTION_TIMEOUT_OFF`).
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside Perennial idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `Database::pooler_session_url(..)` a direct session URL.

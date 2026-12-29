@@ -13,7 +13,7 @@ A read returns an outcome. It does not throw for an expected failure. A read wri
 |------|-------|
 | `app.state(run)` | The state of one task run or one workflow run. |
 | `app.ops.listRuns(filter, { pageSize, after })` | One page of runs. |
-| `app.ops.health()` | The workers and the eight health checks of the cluster. |
+| `app.ops.health()` | The workers and the nine health checks of the cluster. |
 | `app.ops.databaseTime()` | The clock of the database. |
 | `app.ops.checkLive()` | The live checks of this build against the database and its server settings. |
 | `app.ops.replayTest({ maxRuns })` | Replays the active and paused runs of each durable function on this build, with no side effect. `maxRuns` is 1 to 1,000,000. |

@@ -30,7 +30,9 @@ pub async fn print_health(app: &Client) -> Result<HealthReport, String> {
 `app.ops().health().await` gives `Ok(HealthReport)` with one entry per worker and a list of named checks. A check has
 a name, a detail and `HealthCheckStatus::Passing` or `Failing`. The named checks include `Schema`,
 `FutureIdRanges`, `FeedReaderLag` and `TaskBodyMissing`. A worker state is `WorkerStateCode::Live`,
-`DrainRequested`, `Stopped` or `DeclaredDead`.
+`DrainRequested`, `Stopped` or `DeclaredDead`. The app is ready for sends when the report has the worker with its
+snapshot (`WorkerEntry::Reported`) and the check `FutureIdRanges` passes. Before a worker has registered its definitions,
+that check passes too, with 0 classes.
 
 A worker snapshot lists up to 64 child processes (`ChildProcessFacts`). A child process has a `ChildProcessState`:
 `Serving`, `Closing`, `Draining` or `KilledExitNotSeen`. Its `drain` field is a `DrainClock`. The clock is

@@ -84,6 +84,9 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
 | `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
+- Each group also takes `recycleAfterCount` and `recycleAboveMemoryBytes`: the worker replaces a child process after that many attempts, or above that memory. With no setting it replaces none for these reasons.
+- `maxDrainTime`: when a body does not stop, its child process takes no new run, and the worker kills the child after this time at the latest. It kills it earlier when only stuck runs remain.
+
 ```ts
 import type { Worker } from "perennial-engine";
 
@@ -102,11 +105,11 @@ const FULL_WORKER: Worker = {
   A worker with `databaseStepConnections: 0` refuses a workflow that calls `runDatabaseStep` (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`). With no setting the worker runs the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wakeUpTimeLimit` 60 s,
+- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: the count of failed wake-ups that quarantines a run. These count: a crash of the child process alone, a blocked event loop, the wake-up time limit in the code of the run, a body that does not stop, a statement that the database refuses for a cause that stays, a stored row or an answer of the database that breaks its contract, a value codec that fails on the value that ends the run. A stop, a lost worker and a database failure that can clear do not count. A wake-up that ran well sets the count to 0), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
-  `incidentRecords` 30 days, `batchesAtOnce` 4, `clusterCap`. A live worker with other settings is a finding of the live check.
+  `incidentRecords` 30 days, `batchesAtOnce` 4, `lockEntriesForOtherApps` 1,000, `clusterCap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -139,6 +142,7 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: ScheduleSet({ 
   `app.schedules.create` gives `SCHEDULE_NOT_CREATED` with an `INVALID_CALL`: `TEXT_FORM_MALFORMED` for the pattern, `TIME_ZONE_MISSING` for a time zone that is absent or unknown, `INPUT_REFUSED` for an input that does not fit.
   A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, { fireTime, reason })`, `state(name)` and `fires(name, { pageSize })` work on both.
+  `fire` gives `FIRED`, `ALREADY_FIRED`, `NOT_FIRED` or `MAYBE_FIRED`.
   A fire that made no run is a `FIRE_REFUSED` with a `code` of the closed type `FireRefusalCode`.
 - `pattern.fireTimes({ timezone, start, end, limit })` gives the fire times in `[start, end)`, at most `limit` (1 to 10,000), with no database. It is a method of a pattern value:
 
@@ -172,7 +176,7 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 | `configureLogging({ levels: { default: "INFO", loggers: { "perennial.sql": "WARNING" } }, sink })` | Thresholds and sink of the log records of a process. Call it where the program loads. With no call, a worker and its children write INFO and above. |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
 | `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
-| `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
+| `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. `app.withGiveUpAfter(bound)` is the same app with another `giveUpAfter` for its calls. It shares the connections. A bound of zero is one try. |
 
 ## The CLI
 
@@ -269,7 +273,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 - A dropped outcome is a lint error, not a check problem: turn on `perennial/no-dropped-result` of `eslint-plugin-perennial`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
 - Turn on `perennial/implement-return-type` too: it asks for the return type of each `implement` body, so that a new declared error of a step is reported on its `return`.
 - `await app.ops.checkLive()` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
-  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` (with `problems`) or `NOT_CHECKED`.
+  synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_REPORT` (with `problems` and `findings`; `problems` can be empty) or `NOT_CHECKED`.
 - `await app.ops.replayTest({ maxRuns: 1_000 })` replays the open durable-function runs on this build with no side effects. It gives `REPLAY_CLEAN`, `REPLAY_FOUND_PROBLEMS` (runs that would quarantine, grouped by first difference), `REPLAY_INCOMPLETE` or `NOT_TESTED`. Run it before a deploy.
 
 ## Test runtime
@@ -281,10 +285,10 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 
 | Call | Meaning |
 |---|---|
-| `await TestRuntime.create(definitions, { url })` | `OK` with the runtime, or `ERR`. The runtime needs no worker profile and runs every supported execution kind. `wakeUpCrashLimit` (default 3) is an option. |
+| `await TestRuntime.create(definitions, { url })` | `OK` with the runtime, or `ERR`. The runtime needs no worker profile and runs every supported execution kind. `wakeUpCrashLimit` (default 3) and `giveUpAfter` (default 5 s) are options. |
 | `runtime.app` | A `Perennial`. Send, start, signal, wait and read as in production. |
 | `await runtime.runNext()` | Run one due item (an attempt, a wake-up, a timer, a schedule fire). `ok(false)`: nothing was due. |
-| `await runtime.runUntilIdle({ maxItems })` | Run every due item. `OK` with the step count, or `ERR` with `ITEM_LIMIT_REACHED`. |
+| `await runtime.runUntilIdle({ maxItems })` | Run every due item. `OK` with the step count. It gives `ERR` with `ITEM_LIMIT_REACHED` when it ran `maxItems` items and did not yet find that nothing is due: give more than the count of due items. |
 | `await runtime.clock.advance(by)` | Move the database clock. Due timers fire at the next step. `clock.now()` reads it. |
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |

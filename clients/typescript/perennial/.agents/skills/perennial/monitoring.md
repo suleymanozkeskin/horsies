@@ -1,7 +1,7 @@
 # Monitoring and operations
 
 Every read and every command gives its outcome as a value. A read gives `FOUND` with `value` or `NOT_READ` with `reason` (or a call-specific kind such as `PUBLISHED`).
-A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. Three commands have their own outcome in place of the first two: `requestEnd` gives `END_REQUEST_RECORDED` or `EARLIER_END_REQUEST_KEPT`, `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. Three commands have their own outcome in place of the first two: `requestEnd` gives `END_REQUEST_RECORDED` or `EARLIER_END_REQUEST_KEPT`, `moveToVersion` gives `VERSION_MOVE_RECORDED`, and `limits.setMaxOpen` gives `MAX_OPEN_CHANGED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows the state: `ALREADY_IN_TARGET_STATE`, or `NOT_APPLIED` with the state that the command asked for (`RUN_ALREADY_ENDED` after a cancel, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED` after a remove). `app.repeat` does not take `MAYBE_APPLIED`. The `reason` of a command, a rerun and a schedule write is 1 to 1,024 bytes.
 No call throws for an expected failure. A defect of the program throws `PerennialDefect`.
 
 All names import from the top level: `import { ... } from "perennial-engine"`.
@@ -64,7 +64,7 @@ async function describe(app: Perennial, run: RunRefOf<typeof checkedJob>): Promi
 | `app.step(durableRun, 1, task)` / `app.step(graphRun, "nodeId", task)` | One step of a durable function by number, or one node of a graph by id, typed by the definition. A step of another definition, or of none (a recorded value, a sleep), gives `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
 | `app.step(graphRun, "nodeId", signal)` | One signal wait node of a graph: `COMPLETED` with the payload, or the failure `SIGNAL_WAIT_TIMED_OUT`. |
 | `app.history(workflowRun, { pageSize })` | The events of a workflow run with UTC times, in order. A task run has no history call: read its attempts. |
-| `app.endHooks(workflowRun)` | The runs that the end hooks started, or `SUBJECT_NOT_ENDED`. |
+| `app.endHooks(workflowRun)` | The runs that the end hooks started, or `SUBJECT_NOT_ENDED`. `app.endHooks(run, { step })` and `app.endHooks(run, { node })` read the runs that the end hooks of one step or one node started. |
 | `app.published(run, declaration)` | `PUBLISHED` with the value, or `NOT_PUBLISHED_YET`. |
 | `app.workflowRun(runId)` | The ref of a workflow run from its id alone (a log line, an event), with encoded values. Check `form`: `DURABLE_FUNCTION` or `GRAPH`. |
 | `app.runForKey(definition, "key")` | The run that a `Once` key names, open or ended (`FOUND`), or `NO_RUN_FOR_KEY`. |
@@ -169,6 +169,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 }
 ```
 
+- `maxWait` of `acknowledgeAndRead` can be zero: the read then gives what is there now.
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NOT_READ` with `FEED_GAP`: the reader lagged past `maxLag` and events were lost (`lowestPosition` says where to resume). `FEED_READER_NOT_REGISTERED`: register first.
 - `app.ops.onNotice(handler)` registers a handler for the events that this worker writes. It is best effort. The handler runs in a child process of the worker, not in the program that called `app.serve()`: a counter or another variable of that program does not change. Send the result out of the process, for example as a log line or to a metrics service. Use the feed for durable delivery.
@@ -186,7 +187,7 @@ async function drainFeed(app: Perennial, saved: FeedPosition | undefined): Promi
 
 - `app.ops.health()` gives `FOUND` with a report: one entry per worker (`WORKER_FACTS` with its snapshot, or `WORKER_WITHOUT_SNAPSHOT`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or `FAILING`, with a detail.
-  `refusedHeldCalls` counts the held calls that were refused at their apply in the last 24 hours, by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
+  `refusedHeldCalls` counts the held calls that were refused at their apply in the last 24 hours, or a shorter time when there were more than 10,000 refusals (`window`), by code. It is a fact, and no check fails for it. `check --live` lists the same counts as the finding `HELD_CALLS_REFUSED`.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
 - `app.ops.drainWorker(workerId, { reason })` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.checkLive()` runs the live checks (see `configs.md`). `app.ops.registeredWorkflow(name)` lists the registered versions of a workflow.

@@ -58,14 +58,16 @@ Rules of a definition:
 - Write the return type of the body: `Promise<TaskResult<O, E>>`. `O` is the output. `E` is the union of the declared errors. Leave `E` out when there are none.
   With the written type, a declared error that the task does not list fails the type check on that line.
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
+  A body that throws ends the attempt with `UNHANDLED_EXCEPTION`. The attempt retries only when the retry policy lists that code.
 - A returned value belongs to Perennial until the end of the run is stored. Other code must not change it: a large value is encoded in pieces, and other code of the process runs between them. Return a copy when other code keeps the object.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
   The code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, `WORKFLOW_STOPPED`, another end code of a run (such as `CANCELLED_BY_RUN`), an outcome kind, or a reason name or code is refused by `check` (`ERROR_CODE_RESERVED`).
   The data schema has no field named `kind`: `check` refuses it (`ERROR_DATA_MEMBER_RESERVED`).
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
-  Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.
+  Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s, `outputLimit` 1 GiB.
   Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
+  One attempt stores at most 1 GiB of live output by default. The output is cut there, and the body goes on. `outputLimit` sets another limit: `OutputLimit.atMost(bytes)` or `OutputLimit.UNLIMITED`.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
@@ -146,7 +148,7 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 
 ## Retry
 
-`Retry.none()` is the default: at most one attempt. A retry policy names the failures that start a new attempt.
+`Retry.none()` is the default: at most one attempt. A retry policy names the failures that start a new attempt. A policy that names no code is a check problem (`RETRY_POLICY_HAS_NO_CODES`).
 
 ```ts
 import { PROCESS_LOSS_CODES } from "perennial-engine";
@@ -162,7 +164,7 @@ const FLAKY_NETWORK = Retry.exponential({
 const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [CardDeclined] });
 ```
 
-- `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too.
+- `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent. The delay never exceeds `maxDelay`, with its jitter too. A delay and a maximum delay are at least 1 second.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause. `TIMEOUT_CODES` are `TASK_TIMEOUT` and `TASK_STUCK`: a body that does not stop after its timeout ends with the second one, so write `on: [...TIMEOUT_CODES]` to retry after every timeout.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it. The same holds for `STORED_INPUT_UNREADABLE`, `TASK_RUN_RECORD_UNREADABLE`, `TASK_RUN_BEGIN_REFUSED`, `RESULT_TOO_LARGE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
 - `attempt.operationKey` is the same in every attempt of the run and in every rerun of it. Pass it to an outside system as its idempotency key: the system then does one effect for the run and all its reruns.
@@ -205,12 +207,13 @@ The first argument of a body is the attempt.
 |---|---|
 | `attempt.operationKey` | The same in every attempt of the run and in every rerun of it. The idempotency key for outside systems. |
 | `attempt.fencingToken` | Strictly grows per attempt. |
-| `attempt.number`, `attempt.runId`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
+| `attempt.number`, `attempt.runId`, `attempt.worker` | The 1-based attempt number and the run id. `attempt.worker` gives the worker id, or `RAN_ON_TEST_RUNTIME` on the test runtime. |
 | `attempt.origin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |
 | `attempt.output` | Live output chunks (`await attempt.output.write(bytes)`, a `Uint8Array` of 1 to 65,536 bytes; another size is a defect). |
 | `attempt.publish(declaration, value)` | Publish a named value that readers see (see below). It gives no outcome. |
+| `attempt.readPublished(declaration)` | Reads the latest value that this run published, also from an earlier attempt: `PUBLISHED` (`value`), `NOT_PUBLISHED_YET` or `NOT_READ`. |
 | `attempt.stopRequest()` | `STOP_REQUESTED` or `NO_STOP_REQUEST`. |
 | `attempt.stopSignal` | An `AbortSignal` that aborts at the first stop request. |
 
@@ -249,7 +252,7 @@ const importRowsBody = implement(importRows, async (attempt, input): Promise<Tas
 ```
 
 A task that uses a published value lists it in `published: [...]`.
-Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`: `SEEN` (`value`, `token`), `NO_NEW_VALUE_YET` (the run is open: wait again) or `NO_MORE_VALUES` (`end`; the run ended: stop).
+Read the latest value with `app.published(run, PROGRESS)` or wait for a newer one with `app.waitPublished(...)`: `SEEN` (`value`, `token`), `NO_NEW_VALUE_YET` (the run is open: wait again), `NO_MORE_VALUES` (`end`; the run ended: stop) or `NOT_READ` (`reason`).
 
 ## Send a task
 
@@ -279,6 +282,7 @@ async function sendCharge(app: Perennial): Promise<string> {
 - `NOT_SENT` (`reason`): nothing was written, and nothing will be. `reason.code` names the cause. `reason.retry` says what must change before a second try works.
 - `MAYBE_SENT` (`run`, `reason`): the reply was lost and the write may have committed. Never call `send` again. See `Lost replies`.
 - Options: `delay: Duration | Date | Instant`, `startBy: FirstAttempt(time)` or `EveryAttempt(time)`, `priority`, `retention`, `queue`.
+  `retention` must be one that a registered definition uses. Another one gives `NOT_SENT` with the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 - The library repeats a lost write inside the call, within `giveUpAfter` (5 s by default), always with the same run id.
   Only after that does a call give `NOT_...` or `MAYBE_...`.
 
@@ -377,6 +381,7 @@ A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_S
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again, or call `app.repeat(maybe)`. |
 | `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 | `"SAME_CALL_READS_THE_STATE"` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `ALREADY_IN_TARGET_STATE`). `app.repeat` does not take it. |
+| `"RECONCILE_BY_IDS"` | `app.repeat` and `app.heldAnswer` give it: retention removed the record of the first call, so no call can tell whether it committed. The `MAYBE_COMMITTED` of `app.inTransaction` has it too: the reply of the `COMMIT` was lost. Read the runs that `reason.runIds` names. |
 
 ```ts
 async function sendAndRepair(app: Perennial, input: ChargeInput): Promise<string> {
@@ -398,6 +403,7 @@ async function sendAndRepair(app: Perennial, input: ChargeInput): Promise<string
 }
 ```
 
+- While the database does not answer, `app.repeat` gives the same `MAYBE_...` again: the first call may still have written the run. Call `app.repeat` again later.
 - `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `chargeCard.parseLostKeyedSend(text)` reads back the text of a keyed send. Each refuses the text of the other with `TEXT_OF_ANOTHER_KIND`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
@@ -436,7 +442,7 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 ```
 
 - `scope: "STOP_IF_RUNNING"` stops a running attempt (it gets a stop request). `"ONLY_IF_NOT_RUNNING"` cancels only a waiting run.
-  A cancel gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
+  A cancel gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. After `MAYBE_APPLIED`, make the same command again. Its answer shows the state: `ALREADY_IN_TARGET_STATE`, or `NOT_APPLIED` with the state that the command asked for (`RUN_ALREADY_ENDED` after a cancel, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED` after a remove). `app.repeat` does not take `MAYBE_APPLIED`.
 - `APPLIED` for a running task says that the stop was requested, not that the run has ended. Wait for the end with `app.wait` before `app.rerun`: a rerun of a run that has not ended gives `NOT_RERUN` with `RERUN_REFUSED_SOURCE_NOT_ENDED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
   `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
@@ -445,6 +451,7 @@ async function cancelThenRerun(app: Perennial, run: RunRefOf<typeof chargeCard>)
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the Perennial database.
+Give one client (`await pool.connect()`), not a `Pool` of `pg`: a pool is a defect.
 Perennial sends `BEGIN` and `COMMIT`. A new run with no key is written in that transaction; every other call is held. The object of a call says when the call takes effect:
 
 | Are your tables in the Perennial database? | Which call do you make? | Use | What it guarantees |
