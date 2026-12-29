@@ -91,7 +91,7 @@ async fn payload_of(h: &GraphTestHarness, command_id: Uuid) -> Option<Vec<u8>> {
 #[tokio::test]
 async fn a_signal_or_start_is_held_through_a_driver_adapter_and_survives_only_its_commit() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-1", None),
         definition(),
@@ -164,7 +164,7 @@ async fn owed_relay_notices(h: &GraphTestHarness) -> i64 {
 #[tokio::test]
 async fn the_commit_of_a_held_call_sends_its_relay_notice_with_no_other_drain() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-watch", None),
         definition(),
@@ -201,7 +201,7 @@ async fn the_commit_of_a_held_call_sends_its_relay_notice_with_no_other_drain() 
 #[tokio::test]
 async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let req = request(&h, "k-3", None);
     let command_id = req.start.workflow_run_id;
     let make = || {
@@ -263,7 +263,7 @@ async fn the_core_own_transaction_writes_the_same_row_as_a_driver_adapter() {
 async fn a_signal_or_start_is_outboxed_on_the_app_database_in_the_names_form_and_never_committed_by_the_core(
 ) {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let outbox =
         AppOutbox::in_public_schema_without_notice(AppDatabaseName::parse("orders").expect("name"));
     ensure_app_outbox_schema(&h.pool, &outbox, StatementLog::Off)
@@ -460,7 +460,7 @@ impl CallerTransaction for FailingCaller {
 async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_failed_and_leaves_the_transaction(
 ) {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let inner = TestCallerTransaction::begin(h.db.url()).await;
     inner
         .client()
@@ -506,7 +506,7 @@ async fn a_statement_that_fails_with_a_conflict_answers_caller_transaction_faile
 #[tokio::test]
 async fn a_start_in_a_class_that_is_not_a_workflow_class_is_a_deploy_refusal_in_the_transaction() {
     let h = fixture().await;
-    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let on = Connected::for_test_url(h.db.url()).await;
     let op = SignalOrStartWorkflowInCaller::on_perennial(
         request(&h, "k-6", Some(h.task_class_id)),
         definition(),

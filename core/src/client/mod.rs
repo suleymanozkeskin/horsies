@@ -70,7 +70,7 @@ pub use crate::process_exit::{ExitDrain, ProcessExit};
 // The stop signal of `serve`.
 pub use crate::worker::executor::child_host::{ProcessRole, ThreadRole};
 pub use connect_stage::ConnectWait;
-pub use connected::{Connected, RegisteredNameCache, RegistryId, Remembered};
+pub use connected::Connected;
 pub(crate) use connected::{ConnectedScope, ListenerAccess};
 pub use creating::{run_creation_of, RunCreation};
 pub use defaults::{

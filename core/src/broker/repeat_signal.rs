@@ -29,7 +29,6 @@ use crate::workflow_engine::signals::{
     send_signal, signal_or_start_again, PreparedSignal, PreparedSignalOrStart, SignalOrStartAnswer,
     SignalOrStartError, SignalSendAnswer, SignalSendError,
 };
-use crate::workflow_engine::start_statement::StartMode;
 
 /// What a repeat of a signal found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,9 +95,7 @@ pub async fn repeat_signal_or_start(
     codec: Option<&dyn ValueCodec>,
     prepared: &PreparedSignalOrStart,
 ) -> Result<SignalOrStartRepaired, SignalOrStartError> {
-    let mut as_repeat = prepared.clone();
-    as_repeat.start_mode = StartMode::Repeat;
-    let answer = signal_or_start_again(pool, log, notice_pump, codec, &as_repeat).await?;
+    let answer = signal_or_start_again(pool, log, notice_pump, codec, prepared).await?;
     Ok(SignalOrStartRepaired {
         first_call_committed: signal_or_start_first_call_committed(&answer),
         answer,

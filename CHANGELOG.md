@@ -25,6 +25,8 @@ and there is no migration contract between pre-1.0 versions.
   `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
   and `error_slot`. Their output named a private module of `perennial-core`,
   so no other crate could use them.
+- `perennial-core`: `client::RegisteredNameCache`, `client::RegistryId`,
+  `client::Remembered` and `Connected::names`. Nothing wrote into that cache.
 
 ## [0.9.0] - 2026-12-29
 
