@@ -25,8 +25,9 @@
 //! - `NotSent`: `COMMIT` was not sent, because a statement of the transaction
 //!   failed (the transaction is rolled back) or the connection was discarded.
 //!   Nothing committed.
-//! - `OutcomeUnknown`: the `COMMIT` reply was lost. The transaction may have
-//!   committed.
+//! - `OutcomeUnknown`: the `COMMIT` reply was lost, or did not come before the
+//!   deadline. The transaction may have committed, or can still commit: the core
+//!   does not cancel a `COMMIT` ([`super::pool`]).
 //!
 //! A transaction dropped while open discards its connection: no `ROLLBACK`
 //! can be awaited in a drop, and an open transaction must not wait in the
@@ -50,6 +51,7 @@ use super::install_lock::InstallLockHeld;
 use super::pool::{CancelTarget, LateCancel, PooledConnection, SessionSetup};
 use super::retention_class_cache::RetentionClassCache;
 use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
+use crate::core::length::postgres_millis_setting;
 use crate::core::sql_state::SqlStateOf;
 
 /// The isolation level of a transaction.
@@ -66,6 +68,10 @@ pub enum IsolationLevel {
 /// [`StatementFailure::statement`] of a failed [`Transaction::commit`].
 pub const COMMIT_STATEMENT_NAME: &str = "commit";
 
+/// The shortest `statement_timeout` that is a limit: PostgreSQL reads 0 as no
+/// limit, and counts in milliseconds.
+const SHORTEST_STATEMENT_LIMIT: Duration = Duration::from_millis(1);
+
 /// The name of `BEGIN` (each isolation level) in errors and logs.
 pub(crate) const BEGIN_STATEMENT_NAME: &str = "begin";
 
@@ -77,7 +83,8 @@ pub(crate) const ROLLBACK_STATEMENT_NAME: &str = "rollback";
 pub enum FailedTransactionOutcome {
     /// Nothing of the transaction committed.
     NotCommitted,
-    /// The reply to `COMMIT` was lost: the transaction may have committed.
+    /// The reply to `COMMIT` was lost or did not come in time: the transaction
+    /// may have committed, or can still commit.
     Unknown,
 }
 
@@ -229,7 +236,17 @@ impl TransactionCommand {
                 let left = deadline.left().unwrap_or(Duration::ZERO);
                 idle.statement_after_begin(left.saturating_add(WORST_END_AFTER_DEADLINE))
             }
-            TransactionCommand::Commit(_) | TransactionCommand::Rollback(_) => None,
+            // The return of the permits can wait for a lock, and the core cancels no
+            // commit command: the server ends that statement at the deadline. The limit
+            // does not reach the `COMMIT` behind it: PostgreSQL ends no commit by it.
+            TransactionCommand::Commit(PermitReturns::OwedUntilCommit) => {
+                let left = deadline.statement_left().unwrap_or(Duration::ZERO);
+                let limit = postgres_millis_setting(left.max(SHORTEST_STATEMENT_LIMIT));
+                return Cow::Owned(format!("SET LOCAL statement_timeout = '{limit}'; {sql}"));
+            }
+            TransactionCommand::Commit(PermitReturns::AtOnce) | TransactionCommand::Rollback(_) => {
+                None
+            }
         };
         match set_bound {
             Some(set_bound) => Cow::Owned(format!("{sql}; {set_bound}")),
@@ -821,8 +838,8 @@ impl Transaction<'_> {
     }
 
     /// Commits the transaction within `deadline`. The outcomes are in the
-    /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// module documentation; a `COMMIT` with no reply at its deadline is
+    /// `OutcomeUnknown` and is not cancelled. The failure of the read of a feed tap
     /// is the failure of the commit: nothing committed, and the cause of the
     /// read says whether it may clear.
     ///
