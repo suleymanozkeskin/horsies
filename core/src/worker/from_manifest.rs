@@ -258,9 +258,6 @@ pub struct WorkerStart {
     /// The app that this worker serves: a child whose program serves another
     /// one takes no work.
     pub served_app: ServedApp,
-    /// A fault that a test plants in one service loop of the worker.
-    #[cfg(test)]
-    pub loop_fault: LoopFault,
 }
 
 /// One step of the worker boot, in its order.
@@ -548,22 +545,21 @@ pub async fn run_worker(
     start: WorkerStart,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {
-    run_worker_with(start, &StartRetrySchedule::WORKER_START, stop).await
+    let no_fault = supervision::LoopFault::default();
+    run_worker_with(start, &StartRetrySchedule::WORKER_START, no_fault, stop).await
 }
 
-/// [`run_worker`] with the retry rule `schedule` of the database start.
+/// [`run_worker`] with the retry rule `schedule` of the database start, and
+/// with `fault` planted in one service loop. Only a test plants a fault.
 ///
 /// Errors: as [`run_worker`].
 async fn run_worker_with(
     start: WorkerStart,
     schedule: &StartRetrySchedule,
+    fault: supervision::LoopFault,
     stop: CancellationToken,
 ) -> Result<WorkerRunEnd, WorkerStartRefused> {
     crate::refusal::install_defect_panic_hook();
-    #[cfg(test)]
-    let fault = start.loop_fault;
-    #[cfg(not(test))]
-    let fault = supervision::LoopFault::default();
     // The endpoint answers the probes from the start of the boot to the end of
     // the drain: a start can take minutes, when the database is away.
     let endpoint = WorkerEndpoint::of_setting(&start.manifest.metrics_endpoint);

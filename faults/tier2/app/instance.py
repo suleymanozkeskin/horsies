@@ -319,6 +319,36 @@ def fault_l50_one_step(g: perennial.GraphBuilder, value: L50StepInput) -> perenn
     return g.end(output=step, completes_when=perennial.AllOf(step))
 
 
+@perennial.signal('fault_release', buffer_limit=2)
+@dataclass(frozen=True)
+class FaultRelease(perennial.Signal):
+    """The signal that ends one run of `fault_waits_for_release`."""
+
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class WaitForReleaseInput:
+    label: str
+
+
+RELEASE_WINDOW: Final = timedelta(hours=1)
+"""Far above the length of a row, so the time bound of the wait ends no run."""
+
+
+@perennial.durable_function(
+    'fault_waits_for_release', version=1, execution=perennial.Execution.SHARED, deadline=None, signals=(FaultRelease,),
+)
+async def fault_waits_for_release(
+    ctx: perennial.AsyncWorkflowContext, value: WaitForReleaseInput,
+) -> perennial.WorkflowResult[str]:
+    match await ctx.wait(FaultRelease.arrival(), until=RELEASE_WINDOW):
+        case perennial.SignalReceived(payload=release):
+            return perennial.Ok(f'{value.label}:{release.text}')
+        case perennial.TimeReached():
+            raise RuntimeError(f'{value.label}: no release within {RELEASE_WINDOW}')
+
+
 def build_definitions() -> perennial.Definitions:
     """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added. Every worker lists the schedules, and only
     the worker of `scheduler_app` fires them."""
@@ -327,7 +357,7 @@ def build_definitions() -> perennial.Definitions:
         tasks=(  # pyright: ignore[reportPrivateUsage]
             *base._tasks, l46_marker, l50_retry_on_process_loss, l50_retry_on_lost_end, l50_capped, l8_retryable_echo, l8_hold_echo,
         ),
-        workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond, fault_l50_one_step),  # pyright: ignore[reportPrivateUsage]
+        workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond, fault_waits_for_release, fault_l50_one_step),  # pyright: ignore[reportPrivateUsage]
         schedules=perennial.ScheduleSet('fault-l19', build_l19_schedules()),
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )
