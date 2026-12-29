@@ -45,7 +45,6 @@
 "core::history" = "store"
 "db" = "db"
 "definitions" = "core"
-"error_catalog" = "model"
 "events" = "model"
 "events::from_feed" = "store"
 "failure_cause" = "store"

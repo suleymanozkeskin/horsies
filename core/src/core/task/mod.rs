@@ -58,10 +58,7 @@ pub use result_blocks::{
     RESULT_OVER_BOUND_TASK_NAME_KEY,
 };
 pub use seat_relay::SeatRelayCode;
-pub use send_types::{
-    DeadlineScope, EnqueueFailureCause, SendOnce, SendOnceError, SentKey, TaskSendError,
-    TaskSendErrorCode, TaskSendPayload, TaskSendResult,
-};
+pub use send_types::{DeadlineScope, SendOnce, SendOnceError, TaskSendErrorCode};
 
 #[cfg(test)]
 mod model_tests {

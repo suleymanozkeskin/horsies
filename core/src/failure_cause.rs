@@ -26,7 +26,7 @@
 use tokio_postgres::error::{DbError, SqlState};
 
 use crate::broker::process_listener::ListenError;
-use crate::broker::{BrokerError, BrokerOperationSource};
+use crate::broker::BrokerError;
 use crate::core::history::errors::HistoryError;
 use crate::db::{
     CheckoutFailure, ConnectError, ConnectFailure, ListenerStartFailure, NotSentCause,
@@ -275,25 +275,6 @@ impl BrokerError {
             | Self::PoolSettings(_)
             | Self::EndNotEncoded(_)
             | Self::ProcessRuntime(_) => FailureCause::PreconditionFailed,
-        }
-    }
-}
-
-impl BrokerOperationSource {
-    /// The cause of what a failed broker operation met. Pure.
-    ///
-    /// - A broker error: its own cause.
-    /// - Stored data that a class read or a snapshot read cannot read:
-    ///   [`FailureCause::ContractViolation`].
-    /// - A task that moved between the two reads of a task info on every
-    ///   pass, and an argument that a client could not read:
-    ///   [`FailureCause::PreconditionFailed`].
-    pub fn failure_cause(&self) -> FailureCause {
-        match self {
-            Self::Broker(error) => error.failure_cause(),
-            Self::TaskInfoMoved { .. } | Self::ArgumentUnreadable(_) => {
-                FailureCause::PreconditionFailed
-            }
         }
     }
 }

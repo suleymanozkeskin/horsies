@@ -75,15 +75,11 @@ mod workflow_start_bounds_tests;
 pub mod workflow_waits;
 
 pub use core_rows::RowDecodeError;
-pub use error::{is_retryable_statement_failure, BrokerError, EnqueueRefusal, EnqueueRefusalCause};
+pub use error::{is_retryable_statement_failure, BrokerError};
 pub use pools::{PoolProfile, PoolSettingsError};
 pub use process_listener::{
     CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
 };
-pub use result_types::{
-    BrokerCheckCause, BrokerOperationSource, BrokerRefusalCause, DatabaseErrorCode,
-    DatabaseOperationError, DatabaseOperationFailedCode, DatabaseResult, RawResultRecord,
-    StoredEnvelopeRefused, StoredEnvelopeText,
-};
+pub use result_types::{DatabaseErrorCode, StoredEnvelopeRefused, StoredEnvelopeText};
 pub use row::heartbeat::HeartbeatRow;
 pub use row::task::{ExpiredTaskRow, StaleTaskRow, TaskAttemptRow, TaskInfoRow};
