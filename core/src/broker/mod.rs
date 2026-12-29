@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod attempt_writes;
+pub(crate) mod caller_transaction;
 pub mod claims;
 pub mod class_coverage;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
 pub mod connect;
+pub(crate) mod connected;
 pub mod contract_breach;
 pub mod core_rows;
 #[cfg(test)]

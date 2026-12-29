@@ -13,11 +13,11 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::caller_transaction::runner::CallerTxError;
 use crate::core::history::rerun::{
     CallerColumn, CallerRow, CallerRowRefused, CallerStatement, CallerType, RowBound, RowShape,
     StatementValue, CALLER_ROWS_MAXIMUM,
 };
-use crate::operations::caller::runner::CallerTxError;
 
 /// A Rust type that a caller statement binds and reads: it has one
 /// [`CallerType`].
