@@ -1,14 +1,14 @@
-"""Tier 2 rows L50: an asynchronous failover loses the end of attempts, and the worker that ran them lives on.
+"""Tier 2 rows L55: an asynchronous failover loses the end of attempts, and the worker that ran them lives on.
 
 Promise: a begun attempt ends as long as any worker lives, also when the commit of its end was lost and its own worker
 lives on. ``L46`` loses an end too, but it stops its worker before the failover, so there the reaper ends the attempt.
 
-- ``L50-worker-lives``: the replication is cut, four bodies end on the old primary, a fifth one still runs. The primary
+- ``L55-worker-lives``: the replication is cut, four bodies end on the old primary, a fifth one still runs. The primary
   dies and the standby takes over. The same worker process then ends the four attempts. A policy with the process-loss
   codes does not run the body again, a policy that names the code does, the capped queue goes on, and the workflow gets the end of its step. The fifth body ends once, with its result.
-- ``L50-worker-stops``: the same loss, and the worker gets SIGTERM as soon as it beats on the new primary. The attempts
+- ``L55-worker-stops``: the same loss, and the worker gets SIGTERM as soon as it beats on the new primary. The attempts
   end at its stop, and its row says that it stopped.
-- ``L50-nothing-lost`` (known good): the standby has every end. No attempt is ended as lost.
+- ``L55-nothing-lost`` (known good): the standby has every end. No attempt is ended as lost.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from typing import Any, Final
 
 import psycopg
@@ -34,10 +35,12 @@ from faults.tier1.harness.public_api import (
 from faults.tier1.harness.report import RowRecord
 from faults.tier2.app import instance
 from faults.tier2.harness.lost_end import (
+    INLINE_LABEL,
     LostEndObservation,
     decide_lost_end_verdict,
     lost_end_wait_s,
     read_begun_runs,
+    read_open_turns,
     read_task_end,
     read_worker_row,
     wait_for_beats,
@@ -62,8 +65,8 @@ WORKER_PROXIES: Final[tuple[str, ...]] = (
     'worker-session-pg',
     'producer-pg',
 )
-END_GATE: Final = 'l50_end'
-RUNNING_GATE: Final = 'l50_running'
+END_GATE: Final = 'l55_end'
+RUNNING_GATE: Final = 'l55_running'
 PROMOTE_WAIT_S: Final = 30
 PRIMARY_KILL_WAIT_S: Final = 15.0
 STAGE_TIMEOUT_S: Final = 45.0
@@ -93,6 +96,9 @@ _NOTHING_SEEN: Final = LostEndObservation(
     retry_body_runs=0,
     next_capped_completed=False,
     workflow_ended=False,
+    inline_turn_on_new_primary=False,
+    inline_output=None,
+    inline_body_runs=0,
     running_body_completed=False,
     running_body_runs=0,
     begun_at_stop=0,
@@ -113,6 +119,7 @@ class Staged:
     retry: Any
     capped: Any
     workflow: Any
+    inline: Any
     running: Any
     lost: frozenset[str] = field(default_factory=frozenset)
 
@@ -134,8 +141,24 @@ async def _send(task: Any, run_id: str, label: str, gate: str) -> Any:
 
 
 def _body_runs(env: Tier2FaultEnv, run_id: str, label: str) -> int:
-    path = env.shared_dir / run_id / instance.L50_BODY_LOG
+    path = env.shared_dir / run_id / instance.L55_BODY_LOG
     return path.read_text(encoding='utf-8').splitlines().count(label) if path.exists() else 0
+
+
+async def _began(env: Tier2FaultEnv, run_id: str, label: str) -> bool:
+    return await asyncio.to_thread(_body_runs, env, run_id, label) > 0
+
+
+async def _output_of(run: Any) -> str | None:
+    """The output of a workflow run that completed, or none while it is open."""
+    detail = await read_workflow_detail(app, run)
+    if detail is None or detail.run.status != 'COMPLETED':
+        return None
+    match await app.wait(run, max_wait=timedelta(seconds=10)):
+        case perennial.Completed(value=output):
+            return str(output)
+        case other:
+            raise RuntimeError(f'the completed run gave {other!r}')
 
 
 async def _completed(ref: Any) -> bool:
@@ -181,25 +204,35 @@ async def _start_asynchronous_cluster(env: Tier2FaultEnv) -> int:
 async def _stage(env: Tier2FaultEnv, run_id: str, worker_id: int) -> Staged:
     """Begin the five bodies, and wait until the standby has their begins."""
     started = await app.start(
-        instance.fault_l50_one_step,
-        instance.L50StepInput(run_id=run_id, label='step', gate=END_GATE),
+        instance.fault_l55_one_step,
+        instance.L55StepInput(run_id=run_id, label='step', gate=END_GATE),
     )
     if not isinstance(started, perennial.Started):
         raise RuntimeError(f'the start of the workflow failed: {started}')
+    inline = await app.start(instance.fault_l55_inline_step, instance.L55StepInput(run_id=run_id, label=INLINE_LABEL, gate=END_GATE))
+    if not isinstance(inline, perennial.Started):
+        raise RuntimeError(f'the start of the durable function failed: {inline}')
     staged = Staged(
         files=run_id,
         worker_id=worker_id,
-        no_retry=await _send(instance.l50_retry_on_process_loss, run_id, 'no_retry', END_GATE),
-        retry=await _send(instance.l50_retry_on_lost_end, run_id, 'retry', END_GATE),
-        capped=await _send(instance.l50_capped, run_id, 'capped', END_GATE),
+        no_retry=await _send(instance.l55_retry_on_process_loss, run_id, 'no_retry', END_GATE),
+        retry=await _send(instance.l55_retry_on_lost_end, run_id, 'retry', END_GATE),
+        capped=await _send(instance.l55_capped, run_id, 'capped', END_GATE),
         workflow=started.run,
-        running=await _send(instance.l50_retry_on_process_loss, run_id, 'running', RUNNING_GATE),
+        inline=inline.run,
+        running=await _send(instance.l55_retry_on_process_loss, run_id, 'running', RUNNING_GATE),
     )
 
     async def begun() -> bool:
         return len(await asyncio.to_thread(read_begun_runs, env.standby_direct_db_url, worker_id)) == STAGED + 1
 
     await _wait_until('the begin of the five bodies on the standby', begun, timeout_s=STAGE_TIMEOUT_S)
+    await _wait_until('the inline step', lambda: _began(env, run_id, INLINE_LABEL), timeout_s=STAGE_TIMEOUT_S)
+    await _wait_until(
+        'the turn of the inline step on the standby',
+        lambda: asyncio.to_thread(_replicated, env.primary_direct_db_url, env.standby_direct_db_url),
+        timeout_s=STAGE_TIMEOUT_S,
+    )
     runs = await asyncio.to_thread(read_begun_runs, env.standby_direct_db_url, worker_id)
     staged.lost = runs - {db_uuid_of(staged.running)}
     return staged
@@ -215,7 +248,8 @@ async def _end_the_bodies(env: Tier2FaultEnv, staged: Staged, *, lose: bool) -> 
     async def ended() -> bool:
         workflow = await read_workflow_detail(app, staged.workflow)
         tasks = [await _completed(ref) for ref in (staged.no_retry, staged.retry, staged.capped)]
-        return all(tasks) and workflow is not None and workflow.run.status == 'COMPLETED'
+        inline = await _output_of(staged.inline)
+        return all(tasks) and workflow is not None and workflow.run.status == 'COMPLETED' and inline == INLINE_LABEL
 
     await _wait_until(
         'the end of the four bodies on the old primary',
@@ -230,7 +264,7 @@ async def _end_the_bodies(env: Tier2FaultEnv, staged: Staged, *, lose: bool) -> 
         )
 
 
-async def _fail_over(env: Tier2FaultEnv, staged: Staged) -> int:
+async def _fail_over(env: Tier2FaultEnv, staged: Staged, seen: LostEndObservation) -> LostEndObservation:
     """Kill the primary, promote the standby, count the lost ends there, and only then let the worker reach it."""
     standby_db = env.standby_direct_db_url
     # Toxiproxy can block on a link whose server was killed, so each link closes before the kill.
@@ -245,10 +279,11 @@ async def _fail_over(env: Tier2FaultEnv, staged: Staged) -> int:
     if not promoted or in_recovery:
         raise RuntimeError('the standby was not promoted')
     begun = await asyncio.to_thread(read_begun_runs, standby_db, staged.worker_id)
+    turns = await asyncio.to_thread(read_open_turns, standby_db, staged.worker_id)
     env.active_direct_db_url = standby_db
     if not await asyncio.to_thread(env.repoint_proxies, WORKER_PROXIES, upstream=STANDBY_UPSTREAM, enabled=True):
         raise RuntimeError('the proxies were not pointed to the new primary')
-    return len(begun & staged.lost)
+    return replace(seen, begun_on_new_primary=len(begun & staged.lost), inline_turn_on_new_primary=turns > 0)
 
 
 async def _stop_the_worker(env: Tier2FaultEnv, staged: Staged, seen: LostEndObservation) -> LostEndObservation:
@@ -272,7 +307,7 @@ async def _stop_the_worker(env: Tier2FaultEnv, staged: Staged, seen: LostEndObse
 async def _observe_the_ends(env: Tier2FaultEnv, staged: Staged, seen: LostEndObservation) -> LostEndObservation:
     """Wait for every wanted end on the new primary, or for the time after which nobody ends them."""
     standby_db = env.standby_direct_db_url
-    next_capped = await _send(instance.l50_capped, staged.files, 'next_capped', END_GATE)
+    next_capped = await _send(instance.l55_capped, staged.files, 'next_capped', END_GATE)
     started = time.monotonic()
     deadline = started + lost_end_wait_s(env.timing)
     while True:
@@ -285,10 +320,18 @@ async def _observe_the_ends(env: Tier2FaultEnv, staged: Staged, seen: LostEndObs
             retry_completed=await _completed(staged.retry),
             retry_body_runs=_body_runs(env, staged.files, 'retry'),
             next_capped_completed=await _completed(next_capped),
+            inline_output=await _output_of(staged.inline),
+            inline_body_runs=_body_runs(env, staged.files, INLINE_LABEL),
             workflow_ended=workflow is not None and workflow.run.status in TERMINAL_WORKFLOW_STATUSES,
             begun_left=seen.begun_left if seen.worker_stops else len(left & staged.lost),
         )
-        done = end is not None and seen.retry_completed and seen.next_capped_completed and seen.workflow_ended
+        done = (
+            (end is not None)
+            and seen.retry_completed
+            and seen.next_capped_completed
+            and seen.workflow_ended
+            and seen.inline_output is not None
+        )
         if done or time.monotonic() > deadline:
             break
         await asyncio.sleep(POLL_S)
@@ -310,7 +353,7 @@ async def _observe_the_ends(env: Tier2FaultEnv, staged: Staged, seen: LostEndObs
 
 async def _run_row(env: Tier2FaultEnv, row: str, *, lose: bool, stop: bool) -> None:
     started = time.monotonic()
-    run_id = env.new_run_id('l50')
+    run_id = env.new_run_id('l55')
     env.reset_fault_state()
     seen = replace(_NOTHING_SEEN, ends_are_lost=lose, worker_stops=stop)
     staged: Staged | None = None
@@ -328,7 +371,7 @@ async def _run_row(env: Tier2FaultEnv, row: str, *, lose: bool, stop: bool) -> N
             try:
                 await _end_the_bodies(env, staged, lose=lose)
                 seen = replace(seen, completed_before_failover=True)
-                seen = replace(seen, begun_on_new_primary=await _fail_over(env, staged))
+                seen = await _fail_over(env, staged, seen)
                 beats = await asyncio.to_thread(
                     wait_for_beats,
                     env.standby_direct_db_url,
@@ -386,19 +429,19 @@ async def _run_row(env: Tier2FaultEnv, row: str, *, lose: bool, stop: bool) -> N
                 env.teardown_errors.append(f'stop {service}: {type(error).__name__}: {error}')
 
 
-@pytest.mark.fault_row('L50-worker-lives')
+@pytest.mark.fault_row('L55-worker-lives')
 @pytest.mark.asyncio(loop_scope='session')
-async def test_l50_the_worker_lives(tier2_env: Tier2FaultEnv) -> None:
-    await _run_row(tier2_env, 'L50-worker-lives', lose=True, stop=False)
+async def test_l55_the_worker_lives(tier2_env: Tier2FaultEnv) -> None:
+    await _run_row(tier2_env, 'L55-worker-lives', lose=True, stop=False)
 
 
-@pytest.mark.fault_row('L50-worker-stops')
+@pytest.mark.fault_row('L55-worker-stops')
 @pytest.mark.asyncio(loop_scope='session')
-async def test_l50_the_worker_stops(tier2_env: Tier2FaultEnv) -> None:
-    await _run_row(tier2_env, 'L50-worker-stops', lose=True, stop=True)
+async def test_l55_the_worker_stops(tier2_env: Tier2FaultEnv) -> None:
+    await _run_row(tier2_env, 'L55-worker-stops', lose=True, stop=True)
 
 
-@pytest.mark.fault_row('L50-nothing-lost')
+@pytest.mark.fault_row('L55-nothing-lost')
 @pytest.mark.asyncio(loop_scope='session')
-async def test_l50_nothing_is_lost(tier2_env: Tier2FaultEnv) -> None:
-    await _run_row(tier2_env, 'L50-nothing-lost', lose=False, stop=False)
+async def test_l55_nothing_is_lost(tier2_env: Tier2FaultEnv) -> None:
+    await _run_row(tier2_env, 'L55-nothing-lost', lose=False, stop=False)

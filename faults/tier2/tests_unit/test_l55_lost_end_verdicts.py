@@ -1,4 +1,4 @@
-"""Unit tests for the verdict of the L50 rows."""
+"""Unit tests for the verdict of the L55 rows."""
 
 from __future__ import annotations
 
@@ -7,8 +7,11 @@ from typing import Final
 
 import pytest
 
+from perennial import BuiltInCode
+
 from faults.tier1.harness.report import Verdict
 from faults.tier2.harness.lost_end import (
+    INLINE_LABEL,
     LOST_END_CODE,
     LostEndObservation,
     decide_lost_end_verdict,
@@ -29,6 +32,9 @@ LIVES: Final = LostEndObservation(
     retry_body_runs=2,
     next_capped_completed=True,
     workflow_ended=True,
+    inline_turn_on_new_primary=True,
+    inline_output=LOST_END_CODE.value,
+    inline_body_runs=1,
     running_body_completed=True,
     running_body_runs=1,
     begun_at_stop=0,
@@ -43,6 +49,8 @@ NOTHING_LOST: Final = replace(
     begun_on_new_primary=0,
     no_retry_code=None,
     retry_body_runs=1,
+    inline_turn_on_new_primary=False,
+    inline_output=INLINE_LABEL,
 )
 
 
@@ -55,6 +63,7 @@ def test_the_wanted_end_of_each_row_is_green(seen: LostEndObservation) -> None:
     'seen',
     [
         replace(LIVES, begun_on_new_primary=3),
+        replace(LIVES, inline_turn_on_new_primary=False),
         replace(LIVES, worker_same_process=False),
         replace(LIVES, worker_beats_on_new_primary=False),
         replace(LIVES, completed_before_failover=False),
@@ -63,6 +72,7 @@ def test_the_wanted_end_of_each_row_is_green(seen: LostEndObservation) -> None:
     ],
     ids=[
         'an-end-was-not-lost',
+        'the-turn-was-not-lost',
         'another-process',
         'no-beat',
         'no-end-before',
@@ -86,6 +96,8 @@ def test_a_row_whose_fault_did_not_fire_decides_nothing(
         replace(LIVES, next_capped_completed=False),
         replace(LIVES, workflow_ended=False),
         replace(LIVES, begun_left=1),
+        replace(LIVES, inline_output=BuiltInCode.ATTEMPT_LOST_WITH_WORKER.value),
+        replace(LIVES, inline_output=INLINE_LABEL, inline_body_runs=2),
         replace(LIVES, running_body_completed=False),
         replace(LIVES, running_body_runs=2),
         replace(STOPS, worker_row_stopped=False),

@@ -78,39 +78,39 @@ async def l46_marker(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -
     return perennial.Ok(str(payload['label']))
 
 
-L50_CAPPED_QUEUE: Final = perennial.Queue('fault-l50-capped', priority=50, cap=perennial.Cap.at_most(1))
-L50_BODY_LOG: Final = 'l50_body_runs.log'
-L50_GATE_WAIT_S: Final = 240.0
+L55_CAPPED_QUEUE: Final = perennial.Queue('fault-l55-capped', priority=50, cap=perennial.Cap.at_most(1))
+L55_BODY_LOG: Final = 'l55_body_runs.log'
+L55_GATE_WAIT_S: Final = 240.0
 
 
-async def _l50_body(payload: dict[str, Any]) -> perennial.TaskResult[str]:
+async def _l55_body(payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """Write one line for this run of the body, wait for the gate file ``payload['gate']``, and return the label."""
     run_dir = Path(os.environ.get('FAULT_SHARED_DIR', '/fault-shared')) / str(payload['run_id'])
-    with (run_dir / L50_BODY_LOG).open('a', encoding='utf-8') as log:
+    with (run_dir / L55_BODY_LOG).open('a', encoding='utf-8') as log:
         log.write(f"{payload['label']}\n")
     gate = run_dir / str(payload['gate'])
-    give_up_at = time.monotonic() + L50_GATE_WAIT_S
+    give_up_at = time.monotonic() + L55_GATE_WAIT_S
     while not gate.exists():
         if time.monotonic() > give_up_at:
-            raise TimeoutError(f'gate {gate} did not open within {L50_GATE_WAIT_S} s')
+            raise TimeoutError(f'gate {gate} did not open within {L55_GATE_WAIT_S} s')
         await asyncio.sleep(0.05)
     return perennial.Ok(str(payload['label']))
 
 
 @perennial.task(
-    'l50_retry_on_process_loss',
+    'l55_retry_on_process_loss',
     execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=10),
     retry=perennial.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=perennial.PROCESS_LOSS_CODES),
 )
-async def l50_retry_on_process_loss(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
+async def l55_retry_on_process_loss(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """A gated body whose task runs again after a process loss. A lost end is none, so it does not run again."""
     _ = attempt
-    return await _l50_body(payload)
+    return await _l55_body(payload)
 
 
 @perennial.task(
-    'l50_retry_on_lost_end',
+    'l55_retry_on_lost_end',
     execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=10),
     retry=perennial.Retry.fixed(
@@ -119,22 +119,22 @@ async def l50_retry_on_process_loss(attempt: perennial.AsyncAttempt, payload: di
         on=(perennial.BuiltInCode.ATTEMPT_LOST_NOT_HELD_BY_WORKER,),
     ),
 )
-async def l50_retry_on_lost_end(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
+async def l55_retry_on_lost_end(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """A gated body whose task names the code of a lost end, so it runs again."""
     _ = attempt
-    return await _l50_body(payload)
+    return await _l55_body(payload)
 
 
 @perennial.task(
-    'l50_capped',
+    'l55_capped',
     execution=perennial.Execution.SHARED,
     timeout=timedelta(minutes=10),
-    queue=L50_CAPPED_QUEUE,
+    queue=L55_CAPPED_QUEUE,
 )
-async def l50_capped(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
+async def l55_capped(attempt: perennial.AsyncAttempt, payload: dict[str, Any]) -> perennial.TaskResult[str]:
     """A gated body on a queue that runs one task at a time."""
     _ = attempt
-    return await _l50_body(payload)
+    return await _l55_body(payload)
 
 
 @perennial.task(
@@ -298,8 +298,8 @@ def fault_l24_diamond(g: perennial.GraphBuilder, value: L24DiamondInput) -> pere
 
 
 @dataclass(frozen=True, slots=True)
-class L50StepInput:
-    """Input of the L50 graph: one queued step with a gated body."""
+class L55StepInput:
+    """Input of an L55 workflow: one step with a gated body."""
 
     run_id: str
     label: str
@@ -307,16 +307,35 @@ class L50StepInput:
 
 
 @perennial.graph(
-    'fault_l50_one_step',
+    'fault_l55_one_step',
     version=1,
     execution=perennial.Execution.SHARED,
     deadline=timedelta(minutes=15),
-    check_inputs=(L50StepInput(run_id='check', label='check', gate='check'),),
+    check_inputs=(L55StepInput(run_id='check', label='check', gate='check'),),
 )
-def fault_l50_one_step(g: perennial.GraphBuilder, value: L50StepInput) -> perennial.GraphEnd[str]:
+def fault_l55_one_step(g: perennial.GraphBuilder, value: L55StepInput) -> perennial.GraphEnd[str]:
     """A workflow that waits for the end of one queued step."""
-    step = g.task('step', l50_retry_on_process_loss, {'run_id': value.run_id, 'label': value.label, 'gate': value.gate})
+    step = g.task('step', l55_retry_on_process_loss, {'run_id': value.run_id, 'label': value.label, 'gate': value.gate})
     return g.end(output=step, completes_when=perennial.AllOf(step))
+
+
+@perennial.durable_function(
+    'fault_l55_inline_step',
+    version=1,
+    execution=perennial.Execution.SHARED,
+    deadline=None,
+    other_targets=(l55_retry_on_process_loss,),
+)
+async def fault_l55_inline_step(ctx: perennial.AsyncWorkflowContext, value: L55StepInput) -> perennial.WorkflowResult[str]:
+    """Run one inline step, and return its label, or the code of its failure."""
+    payload = {'run_id': value.run_id, 'label': value.label, 'gate': value.gate}
+    match await ctx.run_inline_step(l55_retry_on_process_loss, payload):
+        case perennial.Completed(value=label):
+            return perennial.Ok(label)
+        case perennial.NotCompleted(perennial.BuiltInFailure(code=code)):
+            return perennial.Ok(code.value)
+        case perennial.NotCompleted() as failure:
+            return failure
 
 
 @perennial.signal('fault_release', buffer_limit=2)
@@ -355,9 +374,9 @@ def build_definitions() -> perennial.Definitions:
     base = tier1_instance.definitions
     return perennial.Definitions(
         tasks=(  # pyright: ignore[reportPrivateUsage]
-            *base._tasks, l46_marker, l50_retry_on_process_loss, l50_retry_on_lost_end, l50_capped, l8_retryable_echo, l8_hold_echo,
+            *base._tasks, l46_marker, l55_retry_on_process_loss, l55_retry_on_lost_end, l55_capped, l8_retryable_echo, l8_hold_echo,
         ),
-        workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond, fault_waits_for_release, fault_l50_one_step),  # pyright: ignore[reportPrivateUsage]
+        workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond, fault_waits_for_release, fault_l55_one_step, fault_l55_inline_step),  # pyright: ignore[reportPrivateUsage]
         schedules=perennial.ScheduleSet('fault-l19', build_l19_schedules()),
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )

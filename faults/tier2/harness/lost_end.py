@@ -1,4 +1,4 @@
-"""Observables and verdict of the L50 rows: an asynchronous failover loses the end of attempts, and their worker lives on."""
+"""Observables and verdict of the L55 rows: an asynchronous failover loses the end of attempts, and their worker lives on."""
 
 from __future__ import annotations
 
@@ -21,8 +21,11 @@ from faults.tier2.harness.verdicts import (
 DB_CONNECT_TIMEOUT_S: Final = 5
 BEGUN_STATES: Final = (3, 5)
 
+INLINE_LABEL: Final = 'inline'
+"""The label of the inline step of the rows, which its body returns."""
+
 LOST_END_CODE: Final = perennial.BuiltInCode.ATTEMPT_LOST_NOT_HELD_BY_WORKER
-"""The code of an attempt that its living worker does not hold any more. Core: ``code_of_a_lost_end``."""
+"""The code of an attempt that its living worker does not hold."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +54,16 @@ def read_begun_runs(db_url: str, worker_id: int) -> frozenset[str]:
             (worker_id, list(BEGUN_STATES)),
         ).fetchall()
     return frozenset(str(row[0]) for row in rows)
+
+
+def read_open_turns(db_url: str, worker_id: int) -> int:
+    """How many turns of workflow runs the database gives to ``worker_id``."""
+    with psycopg.connect(db_url, autocommit=True, connect_timeout=DB_CONNECT_TIMEOUT_S) as conn:
+        row = conn.execute(
+            'SELECT count(*) FROM perennial.perennial_wake_up_queue WHERE worker_id = %s',
+            (worker_id,),
+        ).fetchone()
+    return 0 if row is None else int(row[0])
 
 
 def read_worker_row(db_url: str, worker_id: int) -> WorkerRow | None:
@@ -109,7 +122,7 @@ def lost_end_wait_s(timing: ProfileTiming) -> float:
 
 @dataclass(frozen=True, slots=True)
 class LostEndObservation:
-    """What one L50 row saw."""
+    """What one L55 row saw."""
 
     setup_error: str | None
     post_fault_error: str | None
@@ -128,6 +141,11 @@ class LostEndObservation:
     retry_body_runs: int
     next_capped_completed: bool
     workflow_ended: bool
+    inline_turn_on_new_primary: bool
+    """Whether the new primary shows the turn of the inline step open and held by the worker."""
+    inline_output: str | None
+    """What the durable function returned: the label of its inline step, or the code of its failure."""
+    inline_body_runs: int
     running_body_completed: bool
     running_body_runs: int
     begun_at_stop: int
@@ -145,6 +163,7 @@ def _fault_fired(obs: LostEndObservation) -> bool:
         and obs.begun_on_new_primary == begun
         and obs.worker_same_process
         and obs.worker_beats_on_new_primary
+        and obs.inline_turn_on_new_primary == obs.ends_are_lost
         and (not obs.worker_stops or obs.begun_at_stop == obs.staged)
     )
 
@@ -157,12 +176,14 @@ def _ends_are_right(obs: LostEndObservation) -> bool:
         and obs.retry_body_runs == (2 if obs.ends_are_lost else 1)
         and obs.next_capped_completed
         and obs.workflow_ended
+        and obs.inline_output == (LOST_END_CODE.value if obs.ends_are_lost else INLINE_LABEL)
+        and obs.inline_body_runs == 1
         and obs.begun_left == 0
     )
 
 
 def decide_lost_end_verdict(obs: LostEndObservation) -> Tier2VerdictDecision:
-    """The verdict of an L50 row. Pure.
+    """The verdict of an L55 row. Pure.
 
     INCONCLUSIVE when the fault did not fire. RED when an attempt whose end was lost stays open, when an attempt that
     still runs is ended, or when the worker that stops leaves its row live.
@@ -176,6 +197,7 @@ def decide_lost_end_verdict(obs: LostEndObservation) -> Tier2VerdictDecision:
         f'worker=same_process:{obs.worker_same_process}/beats:{obs.worker_beats_on_new_primary}, '
         f'no_retry_code={obs.no_retry_code}, retry=completed:{obs.retry_completed}/bodies:{obs.retry_body_runs}, '
         f'next_capped={obs.next_capped_completed}, workflow_ended={obs.workflow_ended}, '
+        f'inline=turn_on_new_primary:{obs.inline_turn_on_new_primary}/output:{obs.inline_output}/bodies:{obs.inline_body_runs}, '
         f'running_body=completed:{obs.running_body_completed}/bodies:{obs.running_body_runs}, '
         f'stop=begun:{obs.begun_at_stop}/row_stopped:{obs.worker_row_stopped}, begun_left={obs.begun_left}, '
         f'healed_after_s={obs.healed_after_s}'
