@@ -162,10 +162,7 @@ fn retention_section() -> Value {
         "queue_retention": {
             "high": {"kind": "DAYS", "days": 14},
             "low": {"kind": "FOREVER"}
-        },
-        "partition_maintenance_interval_seconds": 900,
-        "retention_sweep_interval_seconds": 300,
-        "retention_delete_batch_size": 500
+        }
     })
 }
 
@@ -824,9 +821,6 @@ fn the_retention_section_maps_to_the_config_field_by_field() {
         Some(&Some(chrono::Duration::days(14)))
     );
     assert_eq!(config.queue_retention.get("low"), Some(&None));
-    assert_eq!(config.partition_maintenance_interval_seconds, 900);
-    assert_eq!(config.retention_sweep_interval_seconds, 300);
-    assert_eq!(config.retention_delete_batch_size, 500);
     assert!(config.validate().is_empty(), "{:?}", config.validate());
 }
 

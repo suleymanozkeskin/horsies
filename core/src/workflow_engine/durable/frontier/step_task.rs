@@ -105,7 +105,7 @@ impl DurableContext {
     ) -> Result<Row, DurableBodyError> {
         let name = &req.workflow_name;
         let target = DetailTarget::workflow(name);
-        req.candidates.require(step_seq, name, target)?;
+        require_candidate(&req.candidates, step_seq, name, target)?;
         let lookup = &LOOKUP_CHILD_WORKFLOW_VERSION;
         let read = lookup.bind().value(name).value(&req.version).finish();
         let rows = query_in(tx, self.log, &read, deadline).await?;
@@ -149,7 +149,7 @@ impl DurableContext {
         deadline: WorkDeadline,
     ) -> Result<RegisteredStepTask, DurableBodyError> {
         let target = DetailTarget::task(&req.task_name);
-        req.candidates.require(step_seq, &req.task_name, target)?;
+        require_candidate(&req.candidates, step_seq, &req.task_name, target)?;
         let meta = &LOOKUP_TASK_DISPATCH_META;
         let lookup = meta.bind().value(&req.task_name).finish();
         let rows = query_in(tx, self.log, &lookup, deadline).await?;

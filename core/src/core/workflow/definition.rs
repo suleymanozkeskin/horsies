@@ -4,19 +4,20 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use crate::broker::registries::{
-    ExecutionMode, HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitBinding, SegmentStepLimit, SignalDeclaration, WaitTarget, WorkflowDeclaration,
-    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+use crate::catalog::{GraphBuildStage, InvalidCallCode};
+use crate::core::declarations::{
+    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    SegmentStepLimit, SignalDeclaration, WaitTarget, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     RESERVED_END_REQUEST_SIGNAL,
 };
-use crate::catalog::{GraphBuildStage, InvalidCallCode};
 use crate::core::defaults::{
     DEFAULT_WAKE_UP_LINGER_MICROS, DEFAULT_WAKE_UP_TIME_LIMIT_MICROS,
     DEFAULT_WAKE_UP_TIME_SLICE_MICROS, DEFINITION_NAME_MAX_BYTES, HOOKS_PER_SUBJECT_MAXIMUM,
     MAX_STEPS_PER_SEGMENT_MAXIMUM, QUEUE_NAME_MAX_BYTES, SIGNAL_BUFFER_LIMIT_MAXIMUM,
     WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
+use crate::core::task::ExecutionMode;
 
 /// Minimum allowed workflow version number.
 pub const MIN_WORKFLOW_VERSION: i16 = 1;
@@ -603,7 +604,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             policy,
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
@@ -619,7 +620,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
         );
         assert_eq!(
@@ -648,7 +649,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
             DEFAULT_MAX_STEPS_PER_SEGMENT,
         );
@@ -695,7 +696,7 @@ mod tests {
                 ExecutionMode::SharedAsync,
                 "default",
                 workflow_retention(),
-                crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+                crate::core::declarations::WorkflowRunDeadline::NoDeadline,
                 WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
             )
         };
@@ -723,7 +724,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
             7,
         );
@@ -748,7 +749,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             "default",
             workflow_retention(),
-            crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            crate::core::declarations::WorkflowRunDeadline::NoDeadline,
             WorkflowWakeUpPolicy::new(TEST_WAKE_UP_CRASH_LIMIT),
             7,
         );

@@ -1163,10 +1163,10 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert _merge_child_state(ChildProcState.GONE, ChildProcState.RUNNING) is ChildProcState.GONE
     assert _merge_child_state(ChildProcState.RUNNING, ChildProcState.PROBE_FAILED) is ChildProcState.PROBE_FAILED
 
-    # Manifest notes for all 3 L7 entries include explicit W/I/RB values and state fast can never be GREEN.
+    # Manifest notes for all 3 L7 entries state that only default-bounds can be GREEN, and why.
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert manifest_text.count('fast can never be GREEN') == 3
-    assert manifest_text.count('W-I=24s <= RB=25s') == 3
+    assert manifest_text.count('Only default-bounds can be GREEN') == 3
+    assert manifest_text.count('on fast, self_stop_after is 25 s') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
@@ -5466,15 +5466,15 @@ def test_l20_l21_manifest_entries_registered() -> None:
     entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
     by_id = {str(e['id']): e for e in entries}
 
-    assert by_id['L20']['cell'] == 'task-end-survives-outage/sigterm-in-outage'
-    assert by_id['L20']['guarantee'] == 'task-end-survives-outage'
+    assert by_id['L20']['cell'] == 'L12/sigterm-in-outage'
+    assert by_id['L20']['guarantee'] == 'L12'
     assert by_id['L20']['client'] == 'python'
     assert by_id['L20']['runner'] == 'harness-row'
     assert by_id['L20']['kind'] == 'ROW'
     assert by_id['L20']['requires'] == ['docker-toxiproxy']
 
-    assert by_id['L21']['cell'] == 'task-end-survives-outage/past-regain-bound'
-    assert by_id['L21']['guarantee'] == 'task-end-survives-outage'
+    assert by_id['L21']['cell'] == 'L5/past-regain-bound'
+    assert by_id['L21']['guarantee'] == 'L5'
     assert by_id['L21']['client'] == 'python'
     assert by_id['L21']['runner'] == 'harness-row'
     assert by_id['L21']['kind'] == 'ROW'
@@ -5832,8 +5832,8 @@ def test_l22_l23_manifest_entries_registered() -> None:
     entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
     by_id = {str(e['id']): e for e in entries}
 
-    assert by_id['L22']['cell'] == 'worker-fails-closed/below-tolerance'
-    assert by_id['L22']['guarantee'] == 'worker-fails-closed'
+    assert by_id['L22']['cell'] == 'L4/below-tolerance'
+    assert by_id['L22']['guarantee'] == 'L4'
     assert by_id['L22']['client'] == 'python'
     assert by_id['L22']['runner'] == 'harness-row'
     assert by_id['L22']['kind'] == 'ROW'
@@ -6356,7 +6356,7 @@ def test_l6_manifest_entries_and_compose_cap_configured() -> None:
     entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
     by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
 
-    for cell in ('crash-at-most-once/oom', 'child-containment/oom'):
+    for cell in ('R14/oom', 'X1/oom'):
         assert (cell, 'L6') not in by_cell_id
         for row_id in ('L6-isolated', 'L6-shared-async'):
             entry = by_cell_id[(cell, row_id)]
@@ -6717,71 +6717,71 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     entries = tomllib.loads(manifest_path.read_text(encoding='utf-8')).get('entry', [])
     by_cell_id = {(str(e['cell']), str(e['id'])): e for e in entries}
 
-    l1_lock = by_cell_id[('task-end-survives-outage/lock', 'L1-lock')]
+    l1_lock = by_cell_id[('L4/lock', 'L1-lock')]
     assert l1_lock['runner'] == 'harness-row'
     assert l1_lock['client'] == 'python'
     assert l1_lock['kind'] == 'ROW'
-    assert 'no second attempt' in l1_lock['note']
+    assert 'one attempt each' in l1_lock['note']
 
-    l5_stale_after = by_cell_id[('task-end-once/stale-attempt', 'L5-after-beats-isolated-retryable')]
+    l5_stale_after = by_cell_id[('C20/stale-attempt', 'L5-after-beats-isolated-retryable')]
     assert l5_stale_after['runner'] == 'harness-row'
     assert l5_stale_after['client'] == 'python'
     assert 'code 83' in l5_stale_after['note']
 
-    l5_stale_before = by_cell_id[('task-end-once/stale-attempt', 'L5-before-first-beat-isolated-retryable')]
+    l5_stale_before = by_cell_id[('C20/stale-attempt', 'L5-before-first-beat-isolated-retryable')]
     assert l5_stale_before['runner'] == 'harness-row'
     assert l5_stale_before['client'] == 'python'
     assert '0 runner heartbeats' in l5_stale_before['note']
 
-    l5_crash_after = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-after-beats-isolated-default')]
+    l5_crash_after = by_cell_id[('L3/stalled-parent', 'L5-after-beats-isolated-default')]
     assert l5_crash_after['runner'] == 'harness-row'
     assert l5_crash_after['client'] == 'python'
     assert 'default no-retry' in l5_crash_after['note']
 
-    l5_crash_before = by_cell_id[('crash-at-most-once/stalled-parent', 'L5-before-first-beat-isolated-default')]
+    l5_crash_before = by_cell_id[('L3/stalled-parent', 'L5-before-first-beat-isolated-default')]
     assert l5_crash_before['runner'] == 'harness-row'
     assert l5_crash_before['client'] == 'python'
     assert '0 runner heartbeats' in l5_crash_before['note']
 
-    l5_overlap_after = by_cell_id[('no-overlapping-attempts/stalled-parent', 'L5-after-beats-isolated-retryable')]
+    l5_overlap_after = by_cell_id[('L17/stalled-parent', 'L5-after-beats-isolated-retryable')]
     assert l5_overlap_after['runner'] == 'harness-row'
     assert l5_overlap_after['client'] == 'python'
     assert 'ISOLATED retryable' in l5_overlap_after['note']
 
-    l5_overlap_before = by_cell_id[('no-overlapping-attempts/stalled-parent', 'L5-before-first-beat-isolated-retryable')]
+    l5_overlap_before = by_cell_id[('L17/stalled-parent', 'L5-before-first-beat-isolated-retryable')]
     assert l5_overlap_before['runner'] == 'harness-row'
     assert l5_overlap_before['client'] == 'python'
     assert 'ISOLATED retryable' in l5_overlap_before['note']
 
     for mode_suffix in ('shared-async', 'shared-thread'):
-        m_after = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', f'L5-after-beats-{mode_suffix}')]
+        m_after = by_cell_id[('L17/stalled-parent-modes', f'L5-after-beats-{mode_suffix}')]
         assert m_after['runner'] == 'harness-row'
         assert m_after['client'] == 'python'
         assert 'zero overlap' in m_after['note']
-        m_before = by_cell_id[('no-overlapping-attempts/stalled-parent-modes', f'L5-before-first-beat-{mode_suffix}')]
+        m_before = by_cell_id[('L17/stalled-parent-modes', f'L5-before-first-beat-{mode_suffix}')]
         assert m_before['runner'] == 'harness-row'
         assert m_before['client'] == 'python'
         assert 'SharedRun' in m_before['note']
 
-    l5_fence_after = by_cell_id[('fencing-token/stalled-overlap', 'L5-after-beats-isolated-retryable')]
+    l5_fence_after = by_cell_id[('C19/stalled-overlap', 'L5-after-beats-isolated-retryable')]
     assert l5_fence_after['runner'] == 'harness-row'
-    l5_fence_before = by_cell_id[('fencing-token/stalled-overlap', 'L5-before-first-beat-isolated-retryable')]
+    l5_fence_before = by_cell_id[('C19/stalled-overlap', 'L5-before-first-beat-isolated-retryable')]
     assert l5_fence_before['runner'] == 'harness-row'
 
     # Ensure each L5 cell maps strictly to its claimed mode(s) with no cross-mode shared row ID.
-    crash_ids = {str(e['id']) for e in entries if e['cell'] == 'crash-at-most-once/stalled-parent'}
-    modes_ids = {str(e['id']) for e in entries if e['cell'] == 'no-overlapping-attempts/stalled-parent-modes'}
-    stalled_ids = {str(e['id']) for e in entries if e['cell'] == 'no-overlapping-attempts/stalled-parent'}
+    crash_ids = {str(e['id']) for e in entries if e['cell'] == 'L3/stalled-parent'}
+    modes_ids = {str(e['id']) for e in entries if e['cell'] == 'L17/stalled-parent-modes'}
+    stalled_ids = {str(e['id']) for e in entries if e['cell'] == 'L17/stalled-parent'}
     assert crash_ids.isdisjoint(modes_ids)
     assert crash_ids.isdisjoint(stalled_ids)
     assert modes_ids.isdisjoint(stalled_ids)
 
-    l7_frozen = by_cell_id[('worker-fails-closed/frozen-server', 'L7')]
+    l7_frozen = by_cell_id[('L5/frozen-server', 'L7')]
     assert l7_frozen['runner'] == 'harness-row'
     assert l7_frozen['client'] == 'python'
     assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
-    assert 'Shared L7 row verdict' in l7_frozen['note']
-    assert 'observed exit 79' in l7_frozen['note']
+    assert 'One verdict for two cases' in l7_frozen['note']
+    assert 'exit code 5' in l7_frozen['note']
 
 
 def test_decide_l05_run_lease_phases_all_paths() -> None:
@@ -7913,9 +7913,9 @@ def test_l47_l48_manifest_markers_and_helpers() -> None:
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, RunnerOk), loaded
     target_cells = {
-        'send-in/conn-lost-before-commit',
-        'send-in/lost-commit-reply',
-        'rerun-in-caller-tx/lost-commit-reply',
+        'O22p/conn-lost-before-commit',
+        'O22p/send-in-lost-commit-reply',
+        'O22p/rerun-in-caller-tx-lost-commit-reply',
     }
     by_id = {e.id: e for e in loaded.value.entries if e.cell in target_cells}
 

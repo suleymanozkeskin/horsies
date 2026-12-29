@@ -5,14 +5,14 @@
 # - Unprivileged fault injection via Toxiproxy (timeout=0 blackholes, reset_peer,
 #   latency, proxy disable) and Docker Engine container lifecycle operations
 #   (kill, pause/unpause, restart). No iptables or NET_ADMIN.
-# - Worker and reaper use restart: "no" so fail-closed exit codes (77, 79, 137)
+# - Worker and reaper use restart: "no" so fail-closed exit codes (1 to 5, 137)
 #   remain inspectable by the test runner.
 
 name: ${FAULT_COMPOSE_PROJECT:-perennial-faults-tier1}
 
 services:
   postgres:
-    image: ghcr.io/suleymanozkeskin/horsies/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+    image: ghcr.io/suleymanozkeskin/perennial/postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     environment:
       POSTGRES_USER: perennial
       POSTGRES_PASSWORD: perennial

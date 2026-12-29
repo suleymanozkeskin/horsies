@@ -428,7 +428,7 @@ def test_pgbouncer_cancel_router_splits_startup_ssl_and_cancel_requests() -> Non
 def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
     compose_text = (REPO_ROOT / 'faults' / 'tier2' / 'compose.yaml').read_text(encoding='utf-8')
     assert not re.search(r'^\s*ports\s*:', compose_text, re.MULTILINE)
-    assert 'ghcr.io/suleymanozkeskin/horsies/pgbouncer:v1.24.1-p1@sha256:' in compose_text
+    assert 'ghcr.io/suleymanozkeskin/perennial/pgbouncer:v1.24.1-p1@sha256:' in compose_text
     for svc in ('pgbouncer-peer-1', 'pgbouncer-peer-2', 'pgbouncer-nopeer-1', 'pgbouncer-nopeer-2'):
         assert f'{svc}:' in compose_text
 
@@ -440,7 +440,7 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
     entries = {e.id: e for e in loaded.value.entries if e.id in {'L28-peered', 'L28-unpeered'}}
     assert set(entries.keys()) == {'L28-peered', 'L28-unpeered'}
     for e in entries.values():
-        assert e.cell == 'pooler-support/cancel'
+        assert e.cell == 'P12/cancel'
         assert e.runner is RunnerKind.HARNESS_ROW
         assert e.requires == (Requirement.DOCKER_TIER2,)
 

@@ -3,21 +3,22 @@
 //!
 //! Text bounds count characters (Unicode scalar values), as Python's `len`.
 
+pub use crate::host::child_start::{
+    AsyncSeats, ThreadSeats, MAX_SEATS_PER_SHARED_ASYNC_CHILD, MAX_SEATS_PER_SHARED_THREAD_CHILD,
+};
+pub use crate::host::running_body::reported_work::{
+    MAX_BLOCKED_WHERE_CHARS, MAX_LEFTOVER_NAME_CHARS, MAX_LEFTOVER_TASK_NAMES,
+};
+
 use super::values::BoundedCount;
 use crate::core::config::recovery::SELF_STOP_AFTER_MAX_MICROS;
 pub use crate::worker::retry::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
-/// A report of work left on a task loop names at most this many tasks.
-pub const MAX_LEFTOVER_TASK_NAMES: usize = 10;
-/// Each name in such a report has at most this many characters.
-pub const MAX_LEFTOVER_NAME_CHARS: usize = 200;
 /// The exception type name of a boot failure.
 pub const MAX_BOOT_ERROR_NAME_CHARS: usize = 200;
 /// The exception text of a boot failure.
 pub const MAX_BOOT_DETAIL_CHARS: usize = 2000;
-/// The source line that a blocked loop ran.
-pub const MAX_BLOCKED_WHERE_CHARS: usize = 500;
 /// The detail of a worker-level failure in a child (Python
 /// `MAX_FAILED_REASON_CHARS`). One character takes at most 12 bytes as JSON
 /// text, so the detail stays well under the metadata bound.
@@ -59,10 +60,6 @@ pub const MAX_HANDLER_NAME_CHARS: usize = 255;
 /// never sends a lease longer than its own liveness self-stop bound.
 pub const MAX_RUN_LEASE_MICROS: u64 = SELF_STOP_AFTER_MAX_MICROS;
 
-/// The most seats of one shared async child.
-pub const MAX_SEATS_PER_SHARED_ASYNC_CHILD: u64 = 1000;
-/// The most seats of one shared thread child.
-pub const MAX_SEATS_PER_SHARED_THREAD_CHILD: u64 = 256;
 /// The most connections of one pool of a child.
 pub const MAX_CHILD_POOL_CONNECTIONS: u64 = 1000;
 /// The most threads of the default executor of a shared async child.
@@ -76,10 +73,6 @@ pub type CancelGraceMicros = BoundedCount<MIN_CANCEL_GRACE_MICROS, MAX_CANCEL_GR
 /// The time that a run lease leaves, in microseconds after the child
 /// received its frame. 0 is valid: the lease ended at the send.
 pub type RunLeaseMicros = BoundedCount<0, MAX_RUN_LEASE_MICROS>;
-/// The seats of a shared async child.
-pub type AsyncSeats = BoundedCount<1, MAX_SEATS_PER_SHARED_ASYNC_CHILD>;
-/// The seats of a shared thread child.
-pub type ThreadSeats = BoundedCount<1, MAX_SEATS_PER_SHARED_THREAD_CHILD>;
 /// The default executor threads of a shared async child.
 pub type ExecutorThreads = BoundedCount<1, MAX_EXECUTOR_THREADS>;
 /// The connections a child pool keeps open when idle.

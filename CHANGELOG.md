@@ -16,6 +16,12 @@ and there is no migration contract between pre-1.0 versions.
   part of the database settings of the three clients, and it holds for the
   pools of a worker and of its child processes.
 
+### Removed
+- **`perennial-core-derive`: the derives `ErrorCatalog` and
+  `ErrorClassValues`**, with their attributes `error_catalog`, `error_class`
+  and `error_slot`. Their output named a private module of `perennial-core`,
+  so no other crate could use them.
+
 ## [0.9.0] - 2026-12-29
 
 0.9.0 runs graphs and durable functions on one engine, with one run model, in
