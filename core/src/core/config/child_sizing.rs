@@ -53,8 +53,10 @@ pub const SHARED_ASYNC_POOL_CONNECTIONS_CAP: u32 = 40;
 pub const SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE: u32 = 20;
 
 /// How long a wake-up waits for a returned connection before the pool of a shared async child
-/// grows by one. Engine tuning: a shorter wait opens more connections near the server, a longer
-/// one lets a pool on a slow network grow later. No answer depends on it.
+/// grows by one. Engine tuning, not measured yet: a shorter wait opens more connections near the
+/// server, a longer one lets a pool on a slow network grow later. Correctness does not depend on
+/// it: the call gets a connection either way, inside the one bound of its checkout, and the pool
+/// never passes its size.
 pub const SHARED_ASYNC_POOL_PATIENCE: Duration = Duration::from_millis(5);
 
 /// Seats of a shared async child per connection of the pool of its database steps, when no
@@ -64,7 +66,8 @@ pub const SHARED_ASYNC_POOL_PATIENCE: Duration = Duration::from_millis(5);
 pub const DATABASE_STEP_SEATS_PER_CONNECTION: u32 = 10;
 
 /// The most connections of the pool of the database steps that the seats of a shared async child
-/// derive.
+/// derive: the value of the released version, where the steps had the size of the pool of the
+/// wake-ups.
 pub const DATABASE_STEP_CONNECTIONS_CAP: u32 = 40;
 
 /// Seats of a shared thread child per connection of a derived pool size.
@@ -202,7 +205,8 @@ pub const SHARED_ASYNC_POOL_RULE: SeatRule = SeatRule::from_constants(
     SHARED_ASYNC_POOL_CONNECTIONS_CAP,
 );
 
-/// The rule of the size up to which the pool of a shared async child opens a connection at once.
+/// The rule of the size up to which the pool of a shared async child opens a connection at once,
+/// with the floor and the cap of its size.
 pub const SHARED_ASYNC_OPENED_AT_ONCE_RULE: SeatRule = SeatRule::from_constants(
     SHARED_ASYNC_SEATS_PER_CONNECTION_OPENED_AT_ONCE,
     POOL_CONNECTIONS_FLOOR,
