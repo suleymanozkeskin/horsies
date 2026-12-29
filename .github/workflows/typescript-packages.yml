@@ -8,6 +8,12 @@ name: TypeScript Packages
 # workflow packed and checked.
 on:
   workflow_dispatch:
+    inputs:
+      worker_on_musl:
+        description: Also run the live suites of the TypeScript and the Python client on Alpine, with the musl builds (worker-on-musl.yml)
+        required: false
+        default: false
+        type: boolean
   workflow_call:
     outputs:
       version:
@@ -249,6 +255,16 @@ jobs:
           name: typescript-addon-${{ matrix.platform }}
           path: ${{ env.ADDON_DIR }}/${{ env.ADDON_FILE }}
           if-no-files-found: error
+
+  # Real workers on Alpine, with the musl addons of this run. The release does not start it: no musl package is published.
+  worker-on-musl:
+    if: inputs.worker_on_musl
+    needs: [platforms, build-addons]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/worker-on-musl.yml
+    with:
+      build_matrix: ${{ needs.platforms.outputs.build_matrix }}
 
   # Builds perennial-engine (tsc of TypeScript 7 with perennial/tsconfig.build.json),
   # packs it, one platform package per row and the lint package, and checks
