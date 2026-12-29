@@ -6721,7 +6721,7 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l1_lock['runner'] == 'harness-row'
     assert l1_lock['client'] == 'python'
     assert l1_lock['kind'] == 'ROW'
-    assert 'no second attempt' in l1_lock['note']
+    assert 'one attempt each' in l1_lock['note']
 
     l5_stale_after = by_cell_id[('task-end-once/stale-attempt', 'L5-after-beats-isolated-retryable')]
     assert l5_stale_after['runner'] == 'harness-row'
@@ -6781,7 +6781,7 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l7_frozen['client'] == 'python'
     assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
     assert 'Shared L7 row verdict' in l7_frozen['note']
-    assert 'observed exit 79' in l7_frozen['note']
+    assert 'observed exit 5' in l7_frozen['note']
 
 
 def test_decide_l05_run_lease_phases_all_paths() -> None:

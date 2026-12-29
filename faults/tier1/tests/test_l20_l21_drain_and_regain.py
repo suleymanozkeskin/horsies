@@ -7,16 +7,16 @@
   state (public ``/livez`` / ``/readyz``) without exiting early, keeps all held ends alive through
   the remainder of the outage, commits every result once with exact value match after restore, and
   exits ``0`` within the derived ``StopBounds::worker_stop`` bound with zero restarts.
-- ``L21`` (``task-end-survives-outage/past-regain-bound``): ``db.refuse`` held longer than the
-  worker's derived liveness regain bound ``RB`` while the worker holds ONLY finished ends
+- ``L21`` (``task-end-survives-outage/past-regain-bound``): ``db.refuse`` held longer than
+  ``self_stop_after`` while the worker holds ONLY finished ends
   (``perennial_finalize_held_ends == live_tasks_at_fault == 2``, zero running child bodies). Strictly
   requires BOTH:
-  (a) the worker exits ``79`` (``LIVENESS_LOCK_LOST_EXIT_CODE``) within
-      ``[RB - LIVENESS_PROBE_INTERVAL - margin, RB + WATCH_INTERVAL + margin]``;
-  (b) peer recovery happens strictly AFTER worker exit ``79`` (same PostgreSQL server clock:
+  (a) the worker exits ``5`` (``LIVENESS_LOCK_LOST_EXIT_CODE``) between its earliest self-stop
+      (one beat interval and a margin before ``self_stop_after``) and its latest one;
+  (b) peer recovery happens strictly AFTER that exit (same PostgreSQL server clock:
       ``task_terminal_epoch > pg_worker_exit_epoch`` and never observed terminal while alive),
-      recording ``FAILED`` / ``WORKER_CRASHED`` with 1 attempt, ``recorded_by == 'recovery'``,
-      and public ``OWNER_GONE`` evidence (``TaskError.data['liveness_lock_free_since']``).
+      recording ``FAILED`` / ``ATTEMPT_LOST_WITH_WORKER`` with 1 attempt and
+      ``recorded_by == 'recovery'``.
 
 Clock model (both rows):
 - All task lifecycle ordering uses PostgreSQL server UTC timestamps on one clock:
@@ -146,7 +146,7 @@ L21_LIVENESS_WATCH_INTERVAL_S: Final = LIVENESS_WATCH_INTERVAL_MS / 1_000.0
 L21_EARLY_EXIT_MARGIN_S: Final = 1.0
 # Bounds exit detection delay from L21_EXIT_POLL_S (0.25s) plus per-loop monitoring/DB reads.
 L21_EXIT_POLL_LAG_BOUND_S: Final = 1.0
-# Covers OS process teardown and Docker container exit status propagation after exit(79).
+# Covers OS process teardown and Docker container exit status propagation after exit(5).
 L21_EXIT_UPPER_MARGIN_S: Final = 1.5
 # Ensures the outage runs past RB long enough to distinguish a stuck worker from late exit.
 L21_OUTAGE_PAST_RB_EXTRA_S: Final = 15.0

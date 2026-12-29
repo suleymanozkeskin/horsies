@@ -404,7 +404,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
       (scraped from ``worker --metrics-listen`` over the row);
     - completed tasks show public ``AttemptClaimsCountedInfo(count >= 2)``
       covering at least ``unstarted_released_from_running_delta`` extra claims;
-    - 0 unstarted ``WORKER_CRASHED`` tasks, 0 double body runs, every task
+    - 0 unstarted ``ATTEMPT_LOST_WITH_WORKER`` tasks, 0 double body runs, every task
       completes on 1 attempt, and the worker stays running.
     """
     started = time.monotonic()
@@ -686,7 +686,7 @@ async def test_l03_start_reply_reset_peer(fault_env: FaultEnv) -> None:
             'perennial_start_attempt reply after commit'
         ),
         invariant=(
-            'No task ends FAILED (WORKER_CRASHED) with zero body runs; lost start replies '
+            'No task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; lost start replies '
             'release the RUNNING row back to PENDING with no attempt charged and every task '
             'runs its body once and completes'
         ),

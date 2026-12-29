@@ -207,7 +207,7 @@ class Tier2VerdictReason(str, Enum):
 
 
 class L25TerminalOrder(str, Enum):
-    """Order of a recovered task's terminal timestamp relative to worker exit 79 on PostgreSQL's clock."""
+    """Order of a recovered task's terminal timestamp relative to the self-stop of the worker on PostgreSQL's clock."""
 
     BEFORE_EXIT = 'before_exit'
     AMBIGUOUS_EXIT_SLICE = 'ambiguous_exit_slice'
@@ -996,7 +996,7 @@ class L25Observation:
     ended_bodies_count_before_exit: int
     live_tasks_at_fault: int
 
-    # Worker exit 79 timing
+    # Worker self-stop timing
     worker_exited_during_fault: bool
     worker_exit_code: int | None
     worker_restart_count: int
