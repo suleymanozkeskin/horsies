@@ -11,7 +11,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::base64url::{b64url_encoded_len, decode_base64url_nopad, encode_base64url_nopad};
+use super::base64url::{append_base64url_nopad_parts, b64url_encoded_len, decode_base64url_nopad};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
     TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_CHILD_PROCESS_INCIDENT_ID,
@@ -276,18 +276,28 @@ pub fn encode_text_form(kind: TextFormKind, payload: &[u8]) -> Result<String, Te
 }
 
 /// The text form of `payload`, whose checked length is `encoded_len`.
+///
+/// Streams the 2-byte header, `payload`, and 4-byte checksum straight into
+/// one pre-sized output buffer without copying `payload` or building a
+/// second base64 string.
 fn write_text_form(kind: TextFormKind, payload: &[u8], encoded_len: usize) -> String {
-    let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));
-    raw.push(kind.format_version());
-    raw.push(kind.kind_byte());
-    raw.extend_from_slice(payload);
-    let checksum = compute_text_form_checksum(&raw);
-    raw.extend_from_slice(&checksum);
+    let mut out = Vec::with_capacity(encoded_len);
+    write_text_form_into(kind, payload, &mut out);
+    // Prefix and B64URL_ALPHABET are pure ASCII.
+    String::from_utf8(out).unwrap_or_default()
+}
 
-    let mut out = String::with_capacity(encoded_len);
-    out.push_str(kind.prefix());
-    out.push_str(&encode_base64url_nopad(&raw));
-    out
+fn write_text_form_into(kind: TextFormKind, payload: &[u8], out: &mut Vec<u8>) {
+    let header = [kind.format_version(), kind.kind_byte()];
+    let mut hasher = Sha256::new();
+    hasher.update(CHECKSUM_DOMAIN);
+    hasher.update(header);
+    hasher.update(payload);
+    let digest = hasher.finalize();
+    let checksum = [digest[0], digest[1], digest[2], digest[3]];
+
+    out.extend_from_slice(kind.prefix().as_bytes());
+    append_base64url_nopad_parts(out, &[&header, payload, &checksum]);
 }
 
 /// Decodes an opaque text form for `expected`, enforcing the pre-decode UTF-8
@@ -373,6 +383,7 @@ pub fn decode_text_form(expected: TextFormKind, text: &str) -> Result<Vec<u8>, T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::id_texts::encode_base64url_nopad;
 
     /// A checked form refuses exactly what the encoding refuses, with the same error, and
     /// gives the same text. The page cursor has the smallest bound, so the test is cheap.
@@ -387,5 +398,43 @@ mod tests {
             assert_eq!(checked, encode_text_form(kind, &payload), "{length} bytes");
         }
         assert!(refused > 0, "the bound was reached");
+    }
+
+    #[test]
+    fn write_text_form_streams_into_one_buffer_matching_reference_encoding() {
+        let kinds = [
+            (TextFormKind::ChangeToken, 128_usize),
+            (TextFormKind::OutcomeUnknown, 4096_usize),
+            (TextFormKind::HeldCall, 1024_usize),
+        ];
+        for (kind, large_len) in kinds {
+            for len in [0_usize, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17, large_len] {
+                let payload: Vec<u8> = (0..len)
+                    .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+                    .collect();
+                let encoded_len = text_form_len(kind, payload.len()).expect("fits");
+
+                let mut raw = Vec::with_capacity(raw_text_form_len(payload.len()));
+                raw.push(kind.format_version());
+                raw.push(kind.kind_byte());
+                raw.extend_from_slice(&payload);
+                raw.extend_from_slice(&compute_text_form_checksum(&raw));
+                let reference = format!("{}{}", kind.prefix(), encode_base64url_nopad(&raw));
+
+                let mut out = Vec::with_capacity(encoded_len);
+                let initial_ptr = out.as_ptr();
+                write_text_form_into(kind, &payload, &mut out);
+
+                assert_eq!(out.as_ptr(), initial_ptr, "no reallocation for len={len}");
+                assert_eq!(out.capacity(), encoded_len);
+                assert_eq!(out.len(), encoded_len);
+                let streamed = String::from_utf8(out).expect("ascii");
+                assert_eq!(streamed, reference);
+                assert_eq!(
+                    decode_text_form(kind, &streamed).expect("round-trip"),
+                    payload
+                );
+            }
+        }
     }
 }

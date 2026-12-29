@@ -14,8 +14,9 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::enqueue_task::{
-    send_task_batch_with_lineage, NoticeDrain, ReplayedRunEnd, SendItemOutcome, SendMode,
-    SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage, TaskAnswerFacts,
+    send_task_batch_with_lineage, send_task_with_lineage, NoticeDrain, ReplayedRunEnd,
+    SendItemOutcome, SendMode, SendTaskAnswer, SendTaskBatchAnswer, SendTaskError, SendTaskLineage,
+    TaskAnswerFacts,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
@@ -56,8 +57,8 @@ use crate::db::{
 };
 use crate::text_forms::LostCallSubtag;
 use crate::workflow_engine::start_statement::{
-    start_outcome_of_answer_facts, start_workflow_batch_with_lineage, version_for_the_statement,
-    StartAnswerFacts, StartLineage,
+    start_outcome_of_answer_facts, start_workflow_batch_with_lineage, start_workflow_with_lineage,
+    version_for_the_statement, StartAnswerFacts, StartLineage,
 };
 
 const OUTCOME_SUBTAG_TASK_SEND: u8 = LostCallSubtag::TaskSend.byte();
@@ -252,7 +253,12 @@ impl OutcomeUnknownTaskSend {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_TASK_SEND {
             return Err(TextFormError::Malformed {
@@ -309,7 +315,12 @@ impl OutcomeUnknownTaskSendBatch {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_TASK_SEND_BATCH {
             return Err(TextFormError::Malformed {
@@ -365,7 +376,12 @@ impl OutcomeUnknownWorkflowStart {
     /// remembers a class by its version, so no call makes such a start.
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_WORKFLOW_START {
             return Err(TextFormError::Malformed {
@@ -442,7 +458,12 @@ impl OutcomeUnknownWorkflowStartBatch {
 
     pub fn parse(text: &str) -> Result<Self, TextFormError> {
         let bytes = decode_text_form(TextFormKind::OutcomeUnknown, text)?;
-        let mut reader = BinaryReader::new(&bytes, TextFormKind::OutcomeUnknown);
+        Self::parse_bytes(&bytes)
+    }
+
+    /// Parses already-decoded `OutcomeUnknown` envelope bytes (single decode).
+    pub(crate) fn parse_bytes(bytes: &[u8]) -> Result<Self, TextFormError> {
+        let mut reader = BinaryReader::new(bytes, TextFormKind::OutcomeUnknown);
         let subtag = reader.read_u8()?;
         if subtag != OUTCOME_SUBTAG_WORKFLOW_START_BATCH {
             return Err(TextFormError::Malformed {
@@ -1272,22 +1293,15 @@ pub async fn repeat_task_send_with_lineage(
     lineage: Option<SendTaskLineage>,
     write: RepeatWrite,
 ) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
-    let batch = batch_of_one_send(item);
-    let outcome =
-        repeat_task_send_batch_with_lineage(pool, log, drain, &batch, lineage, write).await?;
-    outcome_of_one_send(outcome)
-}
-
-/// The batch that repeats the single send of `item`. Pure.
-pub fn batch_of_one_send(item: &PreparedTaskSend) -> PreparedTaskSendBatch {
-    PreparedTaskSendBatch {
-        total_stored_bytes: item.stored_bytes(),
-        items: vec![item.clone()],
+    match look_for_first_copy_of_send_items(pool, log, std::slice::from_ref(item)).await? {
+        FirstCopyLook::Answered(outcome) => outcome_of_one_send(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            write_of_repeated_send(pool, log, drain, item, lineage, (absent, write)).await
+        }
     }
 }
 
-/// The outcome of the repeat of one send, from the outcome of its batch of one item
-/// ([`batch_of_one_send`]). Pure.
+/// The outcome of the repeat of one send, from the outcome of its batch of one item. Pure.
 ///
 /// Errors: a row decode error for a repaired answer that holds no item.
 pub fn outcome_of_one_send(
@@ -1406,12 +1420,22 @@ pub async fn look_for_first_copy_of_sends(
     log: StatementLog,
     batch: &PreparedTaskSendBatch,
 ) -> Result<FirstCopyLook<SendTaskBatchAnswer>, RepeatSendError> {
-    if batch.items.is_empty() {
+    look_for_first_copy_of_send_items(pool, log, &batch.items).await
+}
+
+/// As [`look_for_first_copy_of_sends`], borrowing `items` directly so a single
+/// send repeat does not clone the item into a one-element batch.
+pub(crate) async fn look_for_first_copy_of_send_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+) -> Result<FirstCopyLook<SendTaskBatchAnswer>, RepeatSendError> {
+    if items.is_empty() {
         return Err(SendTaskError::from(SendValidationError::BatchEmpty).into());
     }
-    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+    if items.len() > BATCH_ITEM_MAXIMUM {
         let over = SendValidationError::BatchOverMaximum {
-            count: batch.items.len(),
+            count: items.len(),
             maximum: BATCH_ITEM_MAXIMUM,
         };
         return Err(SendTaskError::from(over).into());
@@ -1420,16 +1444,52 @@ pub async fn look_for_first_copy_of_sends(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
-    let class_meta = load_repeat_classes(&mut conn, log, &batch.items, deadline).await?;
-    let found = first_copy_of_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let class_meta = load_repeat_classes(&mut conn, log, items, deadline).await?;
+    let found = first_copy_of_sends(&mut conn, log, items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
         return Ok(FirstCopyLook::Answered(outcome));
     }
-    let absent =
-        answer_of_absent_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let absent = answer_of_absent_sends(&mut conn, log, items, &class_meta, deadline).await?;
     match absent {
         Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
         None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
+    }
+}
+
+/// Single-item form of [`write_of_repeated_sends`] that writes `item` without
+/// cloning it into a [`PreparedTaskSendBatch`].
+pub(crate) async fn write_of_repeated_send(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedTaskSend,
+    lineage: Option<SendTaskLineage>,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<SendTaskAnswer>, RepeatSendError> {
+    let written = match write {
+        RepeatWrite::Allowed => {
+            send_task_with_lineage(pool, log, drain, item, lineage, SendMode::Repeat).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => Err(SendTaskError::OptionsOfDefinitionDiffer {
+            task_name: item.task_name.clone(),
+        }),
+    };
+    match written {
+        Ok(answer) => Ok(RepeatOutcome::Repaired {
+            first_call_committed: false,
+            answer,
+        }),
+        Err(ended) => {
+            let outcome = after_ended_sends(
+                pool,
+                log,
+                std::slice::from_ref(item),
+                &absent.class_meta,
+                ended,
+            )
+            .await?;
+            outcome_of_one_send(outcome)
+        }
     }
 }
 
@@ -2347,22 +2407,16 @@ pub async fn repeat_workflow_start_with_lineage(
     item: &PreparedWorkflowStart,
     lineage: StartLineage,
 ) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
-    let batch = batch_of_one_start(item);
-    let outcome =
-        repeat_workflow_start_batch_with_lineage(pool, log, drain, &batch, lineage).await?;
-    outcome_of_one_start(outcome)
-}
-
-/// The batch that repeats the single start of `item`. Pure.
-pub fn batch_of_one_start(item: &PreparedWorkflowStart) -> PreparedWorkflowStartBatch {
-    PreparedWorkflowStartBatch {
-        total_stored_bytes: item.stored_bytes(),
-        items: vec![item.clone()],
+    match look_for_first_copy_of_start_items(pool, log, std::slice::from_ref(item)).await? {
+        FirstCopyLook::Answered(outcome) => outcome_of_one_start(outcome),
+        FirstCopyLook::MustWrite(absent) => {
+            let write = (absent, RepeatWrite::Allowed);
+            write_of_repeated_start(pool, log, drain, item, lineage, write).await
+        }
     }
 }
 
-/// The outcome of the repeat of one start, from the outcome of its batch of one item
-/// ([`batch_of_one_start`]). Pure.
+/// The outcome of the repeat of one start, from the outcome of its batch of one item. Pure.
 ///
 /// Errors: a row decode error for a repaired answer that holds no item.
 pub fn outcome_of_one_start(
@@ -2457,12 +2511,22 @@ pub async fn look_for_first_copy_of_starts(
     log: StatementLog,
     batch: &PreparedWorkflowStartBatch,
 ) -> Result<FirstCopyLook<StartWorkflowBatchAnswer>, RepeatStartError> {
-    if batch.items.is_empty() {
+    look_for_first_copy_of_start_items(pool, log, &batch.items).await
+}
+
+/// As [`look_for_first_copy_of_starts`], borrowing `items` directly so a
+/// single start repeat does not clone the item into a one-element batch.
+pub(crate) async fn look_for_first_copy_of_start_items(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+) -> Result<FirstCopyLook<StartWorkflowBatchAnswer>, RepeatStartError> {
+    if items.is_empty() {
         return Err(StartWorkflowError::from(WorkflowStartValidationError::BatchEmpty).into());
     }
-    if batch.items.len() > BATCH_ITEM_MAXIMUM {
+    if items.len() > BATCH_ITEM_MAXIMUM {
         let over = WorkflowStartValidationError::BatchOverMaximum {
-            count: batch.items.len(),
+            count: items.len(),
             maximum: BATCH_ITEM_MAXIMUM,
         };
         return Err(StartWorkflowError::from(over).into());
@@ -2471,16 +2535,49 @@ pub async fn look_for_first_copy_of_starts(
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
-    let class_meta = load_repeat_workflow_classes(&mut conn, log, &batch.items, deadline).await?;
-    let found = first_copy_of_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let class_meta = load_repeat_workflow_classes(&mut conn, log, items, deadline).await?;
+    let found = first_copy_of_starts(&mut conn, log, items, &class_meta, deadline).await?;
     if let Some(outcome) = found {
         return Ok(FirstCopyLook::Answered(outcome));
     }
-    let absent =
-        answer_of_absent_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    let absent = answer_of_absent_starts(&mut conn, log, items, &class_meta, deadline).await?;
     match absent {
         Some(outcome) => Ok(FirstCopyLook::Answered(outcome)),
         None => Ok(FirstCopyLook::MustWrite(AbsentFirstCopy { class_meta })),
+    }
+}
+
+/// Single-item form of [`write_of_repeated_starts`] that writes `item` without
+/// cloning it into a [`PreparedWorkflowStartBatch`].
+pub(crate) async fn write_of_repeated_start(
+    pool: &CorePool,
+    log: StatementLog,
+    drain: NoticeDrain<'_>,
+    item: &PreparedWorkflowStart,
+    lineage: StartLineage,
+    (absent, write): (AbsentFirstCopy, RepeatWrite),
+) -> Result<RepeatOutcome<StartWorkflowAnswer>, RepeatStartError> {
+    let written = match write {
+        RepeatWrite::Allowed => {
+            start_workflow_with_lineage(pool, log, drain, item, lineage, StartMode::Repeat).await
+        }
+        RepeatWrite::OptionsOfDefinitionDiffer => {
+            Err(StartWorkflowError::OptionsOfDefinitionDiffer {
+                workflow_name: item.workflow_name.clone(),
+                version: item.version,
+            })
+        }
+    };
+    match written {
+        Ok(answer) => Ok(RepeatOutcome::Repaired {
+            first_call_committed: false,
+            answer,
+        }),
+        Err(ended) => {
+            let call = (std::slice::from_ref(item), lineage);
+            let outcome = after_ended_starts(pool, log, call, &absent.class_meta, ended).await?;
+            outcome_of_one_start(outcome)
+        }
     }
 }
 

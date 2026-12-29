@@ -140,7 +140,7 @@ fn resolve_start_keyed_by(
         is_delayed: false,
         deadline: TimingDeadline::OfVersion,
     };
-    super::resolve::resolve_items(&[prepared], vec![version_keyed_by_tenant()], vec![timing])
+    super::resolve::resolve_items(&[prepared], &[version_keyed_by_tenant()], vec![timing])
 }
 
 #[test]
