@@ -104,7 +104,7 @@ fn quarantined_durable_run() -> WorkflowRunView {
         quarantine_detail: Some(MISMATCH_DETAIL.to_owned()),
         quarantine_step_seq: Some(2),
         quarantine_code_now: Some(CodeAtStepView::MakesCall {
-            kind: "QUEUED_TASK".to_owned(),
+            kind: "QUEUED_TASK",
             name: Some("review_claim".to_owned()),
             version: None,
             stopped_steps: Vec::new(),

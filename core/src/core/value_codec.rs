@@ -721,26 +721,27 @@ pub fn encode_stored_bytes(
     Ok(out)
 }
 
-/// Decode stored 1-byte-header bytes back to plain canonical bytes.
+/// Decode stored 1-byte-header bytes back to plain canonical bytes without
+/// copying when the value carries [`CODEC_HEADER_PLAIN`] (`0x00`).
 ///
-/// - Header [`CODEC_HEADER_PLAIN`] (`0x00`) always decodes directly as plain
-///   bytes, even when a custom `codec` is configured (supporting rolling deploys
-///   from plain to custom encoding).
+/// - Header [`CODEC_HEADER_PLAIN`] (`0x00`) returns `Cow::Borrowed` pointing
+///   directly at `stored[1..]`, even when a custom `codec` is configured
+///   (supporting rolling deploys from plain to custom encoding).
 /// - Header [`CODEC_HEADER_CUSTOM`] (`0x01`) requires a non-noop custom `codec`;
 ///   otherwise returns [`ValueCodecError::CodecMissingForEncodedValue`].
 /// - Panics inside `codec.decode` map to [`ValueCodecError::CodecPanicked`].
 /// - `codec.decode` returning `None` maps to [`ValueCodecError::Erased`].
-pub fn decode_stored_bytes(
+pub fn decode_stored_bytes_borrowed<'a>(
     codec: Option<&dyn ValueCodec>,
-    stored: &[u8],
+    stored: &'a [u8],
     context: &CodecContext,
-) -> Result<Vec<u8>, ValueCodecError> {
+) -> Result<Cow<'a, [u8]>, ValueCodecError> {
     let Some((&header, body)) = stored.split_first() else {
         return Err(ValueCodecError::MalformedHeader { header: None });
     };
 
     match header {
-        CODEC_HEADER_PLAIN => Ok(body.to_vec()),
+        CODEC_HEADER_PLAIN => Ok(Cow::Borrowed(body)),
         CODEC_HEADER_CUSTOM => {
             let Some(custom) = codec.filter(|c| !c.is_plain_noop()) else {
                 return Err(ValueCodecError::CodecMissingForEncodedValue {
@@ -752,7 +753,7 @@ pub fn decode_stored_bytes(
                 |payload| codec_panic(payload, context.role, context.root, CodecOperation::Decode),
             )?;
             match decoded {
-                Some(plain) => Ok(plain),
+                Some(plain) => Ok(Cow::Owned(plain)),
                 None => Err(ValueCodecError::Erased(ValueErased {
                     role: context.role,
                     root: context.root,
@@ -763,6 +764,34 @@ pub fn decode_stored_bytes(
             header: Some(other),
         }),
     }
+}
+
+/// Decode stored 1-byte-header bytes back to owned plain canonical bytes.
+///
+/// Callers that only inspect or parse `&[u8]` should prefer
+/// [`decode_stored_bytes_borrowed`] to avoid copying plain-header payloads.
+pub fn decode_stored_bytes(
+    codec: Option<&dyn ValueCodec>,
+    stored: &[u8],
+    context: &CodecContext,
+) -> Result<Vec<u8>, ValueCodecError> {
+    decode_stored_bytes_borrowed(codec, stored, context).map(Cow::into_owned)
+}
+
+/// Decode the owned stored 1-byte-header bytes `stored` to plain canonical
+/// bytes. A plain-header value keeps its allocation: its header byte goes out
+/// and its body moves one byte forward in place. A custom-header value is what
+/// `codec` answers. Errors: those of [`decode_stored_bytes_borrowed`].
+pub(crate) fn decode_owned_stored_bytes(
+    codec: Option<&dyn ValueCodec>,
+    mut stored: Vec<u8>,
+    context: &CodecContext,
+) -> Result<Vec<u8>, ValueCodecError> {
+    if let Cow::Owned(plain) = decode_stored_bytes_borrowed(codec, &stored, context)? {
+        return Ok(plain);
+    }
+    stored.drain(..1);
+    Ok(stored)
 }
 
 /// Compute a domain-separated 128-bit digest (`Uuid`) strictly over plain
@@ -1229,5 +1258,78 @@ mod tests {
             digest_plain_bytes(b"dom", &[b"ab", b"c"]),
             digest_plain_bytes(b"dom", &[b"a", b"bc"])
         );
+    }
+
+    /// Plain-header decoding via `decode_stored_bytes_borrowed` returns a
+    /// `Cow::Borrowed` slice pointing directly into `stored[1..]` (0 B copied).
+    #[test]
+    fn decode_stored_bytes_borrowed_borrows_plain_bytes_without_copying() {
+        let root = CodecRoot::task_run(Uuid::new_v4());
+        let ctx = CodecContext::new(CodecRole::Output, root);
+        let plain = vec![b'x'; 64 * 1024];
+        let stored_plain = encode_stored_bytes(None, &plain, &ctx, None).unwrap();
+
+        let decoded_plain = decode_stored_bytes_borrowed(None, &stored_plain, &ctx).unwrap();
+        assert!(
+            matches!(decoded_plain, Cow::Borrowed(_)),
+            "plain header must borrow without allocating"
+        );
+        assert_eq!(
+            decoded_plain.as_ptr(),
+            stored_plain[1..].as_ptr(),
+            "borrowed slice must point directly into stored[1..]"
+        );
+        assert_eq!(&*decoded_plain, plain.as_slice());
+
+        // Custom codec still decodes into Cow::Owned.
+        let codec = XorCodec {
+            key: 0x5A,
+            erased_root: None,
+        };
+        let stored_custom = encode_stored_bytes(Some(&codec), &plain, &ctx, None).unwrap();
+        let decoded_custom =
+            decode_stored_bytes_borrowed(Some(&codec), &stored_custom, &ctx).unwrap();
+        assert!(matches!(decoded_custom, Cow::Owned(_)));
+        assert_eq!(&*decoded_custom, plain.as_slice());
+
+        // Plain-header values still borrow even when a custom codec is configured.
+        let rolling = decode_stored_bytes_borrowed(Some(&codec), &stored_plain, &ctx).unwrap();
+        assert!(matches!(rolling, Cow::Borrowed(_)));
+        assert_eq!(rolling.as_ptr(), stored_plain[1..].as_ptr());
+    }
+
+    /// The owned decode of a plain-header value keeps the allocation of the
+    /// stored bytes and holds no second block; a custom-header value and a
+    /// refused value answer as the borrowed decode does.
+    #[test]
+    fn an_owned_plain_value_decodes_in_its_own_allocation() {
+        use crate::test_support::allocator::{
+            held_bytes_of_this_thread, peak_bytes_of_this_thread, start_peak_of_this_thread,
+        };
+        let ctx = CodecContext::new(CodecRole::Input, CodecRoot::task_run(Uuid::new_v4()));
+        let plain = vec![b'x'; 64 * 1024];
+        let stored = encode_stored_bytes(None, &plain, &ctx, None).unwrap();
+        let address = stored.as_ptr();
+
+        let held = held_bytes_of_this_thread();
+        start_peak_of_this_thread();
+        let decoded = decode_owned_stored_bytes(None, stored, &ctx).unwrap();
+        assert_eq!(peak_bytes_of_this_thread() - held, 0);
+        assert_eq!(decoded.as_ptr(), address);
+        assert_eq!(decoded, plain);
+
+        let codec = XorCodec {
+            key: 0x5A,
+            erased_root: None,
+        };
+        let custom = encode_stored_bytes(Some(&codec), &plain, &ctx, None).unwrap();
+        assert_eq!(
+            decode_owned_stored_bytes(Some(&codec), custom, &ctx).unwrap(),
+            plain
+        );
+        assert!(matches!(
+            decode_owned_stored_bytes(None, Vec::new(), &ctx),
+            Err(ValueCodecError::MalformedHeader { header: None })
+        ));
     }
 }
