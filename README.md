@@ -41,7 +41,7 @@ mode — on PostgreSQL:** 6,384 jobs/s on isolated processes (fastest
 across 10 tested Python queues, including Redis brokers), 19,442 jobs/s on
 shared async with full results stored, and 238–272 durable 10-step runs/s
 with steps in the process against 160–180 for Temporal's local activities,
-at 1/1.82 the total CPU per step ([benchmarks](<!-- bench url -->)).
+with about 40 % less CPU per step ([benchmarks](<!-- bench url -->)).
 - **A redefined worker architecture:** one Rust supervisor managing
 isolated single-task child processes alongside shared async seats and
 shared thread seats — chosen per task with explicit concurrency tuning,
@@ -196,9 +196,7 @@ duplicate executions — [full benchmark report](<!-- bench url -->)):
 
 - **10-step inline durable workflows:** **238 runs/s** at 8 open runs
 (**1.49×** Temporal 1.33.0's local activities, 160 runs/s) and **272
-runs/s** at 96 open runs (**1.51×** Temporal's 180 runs/s), at **1/1.82
-the total CPU per step** (system + PostgreSQL) at 8 open runs and
-**1/1.90** at 96.
+runs/s** at 96 open runs (**1.51×** Temporal's 180 runs/s).
 Perennial commits each step start before the body runs and each
 step end before the next step starts; Temporal's local activities store
 their results only when the workflow task completes, so a crash runs the
@@ -216,6 +214,25 @@ jobs/s** steady on shared async seats, storing full results in PostgreSQL
 PostgreSQL.
 
 ![Jobs per second on 8 processes with one job each: Perennial 0.9.0 on PostgreSQL 6,384, ArdiQ 1.2.1 on Redis 6,232, Procrastinate 3.11.0 on PostgreSQL 2,886, Procrastinate 3.12.0 2,877, Dramatiq 2.2.1 2,095, AsyncTasQ 1.7.0 1,423, pgqueuer 2.0.0 on PostgreSQL 1,240, pgqueuer 2.4.0 1,196, Celery 5.7.0 1,151, Taskiq 0.13.0 895, RQ 3.0.0 549, Huey 3.5.4 398.](https://raw.githubusercontent.com/suleymanozkeskin/perennial/main/docs/assets/readme/queue-throughput.png)
+
+**More work from each server you pay for.** Perennial records every step
+before it starts and after it ends, and still needs little CPU and little
+worker memory:
+
+- **Inline durable steps** use about 40 % less CPU per step than
+Temporal's local activities: 2.76 against 4.83 ms at 8 open runs, 2.85
+against 4.84 ms at 96.
+- **Dispatched durable steps** use the least CPU of all engines measured:
+10.3 and 7.95 ms per step, against 13.2 and 12.7 for Inngest, 17.3 and
+17.8 for Temporal, and 47.4 and 33.0 for Hatchet.
+- **The Python workers** need the least memory of the durable engines, each
+with its Python SDK: 222 to 286 MiB, against 332 to 335 for Inngest, 333 to
+408 for Temporal, 416 to 430 for DBOS, and 838 to 851 for Hatchet.
+- **The Rust client** has the lowest worker memory in every benchmark,
+durable and queue: 46 to 152 MiB.
+
+CPU is the time of the workers and the servers together. Memory is that of
+the workers, with shared pages counted once.
 
 ### Operations, visibility & clients
 
