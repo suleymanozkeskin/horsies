@@ -103,12 +103,12 @@ pub(crate) use crate::core::{AppConfig, PerennialError};
 pub(crate) use crate::core::codec::{JsonText, JsonTextRefused};
 // Stored value codec boundary, framing constants, and pre-codec digests.
 pub(crate) use crate::core::value_codec::{
-    decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
-    CodecRole, NoValueCodec, ValueCodec, ValueCodecError, ValueErased, CODEC_HEADER_CUSTOM,
-    CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
-    MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM,
-    STORED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
-    VALUE_CODEC_HEADER_LENGTH,
+    decode_stored_bytes, decode_stored_bytes_borrowed, digest_plain_bytes, encode_stored_bytes,
+    CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, ValueCodecError,
+    ValueErased, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN, KEY_TEXT_PLAIN_MAXIMUM,
+    KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MATCH_KEY_STORED_MAXIMUM,
+    OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM, VALUE_CODEC_HEADER_LENGTH,
 };
 
 // broker re-exports
