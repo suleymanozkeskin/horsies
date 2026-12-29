@@ -1,139 +1,333 @@
 ---
 title: Perennial
 section: site
+template: splash
 description: A PostgreSQL-backed background task queue, graph and durable function engine for Python, Rust and TypeScript.
 head:
   - tag: title
     content: Perennial | PostgreSQL Task Queue & Workflow Engine for Python, Rust and TypeScript
+hero:
+  tagline: A single Rust execution engine built solely on PostgreSQL, with clients for Python, TypeScript (Node and Bun), and Rust.
+  image:
+    html: '<img src="/perennial/images/wordmark.webp" alt="Perennial" width="1760" height="736" />'
+  actions:
+    - text: Get started
+      link: /perennial/quick-start/getting-started/
+      icon: right-arrow
+    - text: View on GitHub
+      link: https://github.com/suleymanozkeskin/perennial
+      icon: github
+      variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
-import FeatureCard from '../../components/FeatureCard.astro';
+import { CardGrid, LinkCard, TabItem, Tabs } from '@astrojs/starlight/components';
+import PageExample from '../../components/PageExample.astro';
+import doomArena from '../../assets/readme/doom-arena.mp4';
+import doomFirstFrame from '../../assets/readme/doom-arena-first-frame.webp';
 
-<div class="hero-video">
-  <video autoplay loop muted playsinline>
-    <source src="/perennial/galloping-horsie.mp4" type="video/mp4" />
-  </video>
-</div>
+Calling Perennial "a durable execution engine on PostgreSQL" or "a task
+queue" is like calling a Ferrari "a car".
 
-**PostgreSQL-backed background task queue and workflow engine for Python, Rust and TypeScript.**
+Technically true, and completely misses the point.
 
-Most businesses need durable, observable systems with strong execution guarantees. Traditional queues do not give you that out of the box. You end up writing tedious state machines around them, and your execution state gets mixed into your business logic, because your execution layer was never durable.
+Usually, you are forced to pick which guarantee to give up:
+- Redis-class speed or PostgreSQL durability;
+- plain tasks, declarative DAGs, or durable functions;
+- process isolation or high concurrency;
+- simple operations or real observability.
 
-Perennial lets you declare your conditional business logic as tasks and workflows, without managing execution state on top of it.
+Perennial refuses those trade-offs. You get **all** of it.
 
-The Python client, the Rust client and the TypeScript client run on one core, written in Rust. The docs have four sections:
+## What Perennial brings together
 
-- **Shared: Behaviour** states the behaviour and the guarantees of the core, for every client.
-- **Python API** states the API of the Python package.
-- **[Rust API](/perennial/rust/)** states the API of the `perennial` crate.
-- **[TypeScript API](/perennial/typescript/)** states the API of the `perennial` npm package, for Node and Bun.
+- **Strict durability on PostgreSQL alone, with zero shortcuts:** every
+run, step start, step result, send, command, schedule slot, and event
+commits synchronously as a PostgreSQL row under `fsync = on` and
+`synchronous_commit = on`. Only short-lived claim and wake-up writes,
+which are reclaimed after a crash, skip the flush. Nothing lives only in
+memory, and there is no
+separate broker or workflow server to operate.
+- **Bidirectional composition of workflow graphs and durable functions:**
+standalone tasks, declarative DAGs (with failure edges and success
+rules), and imperative durable functions run on the same engine. A graph
+node can run a durable function, and a durable function can start and
+wait on a graph.
+- **Redis-class queue speed and up to 1.88× Temporal throughput, mode for
+mode — on PostgreSQL:** with one job in each process, the Rust client is
+the fastest of the 10 queue libraries measured, Redis ones included (8,155
+jobs/s), and every client is faster than every other PostgreSQL queue.
+Durable functions reach 238–272 10-step runs/s with inline steps, **4.60×**
+and **4.45×** the speed of Temporal's activities, which use 6.3× the CPU per
+step ([benchmarks](/perennial/benchmarks/)).
+- **A redefined worker architecture:** one Rust supervisor managing
+isolated single-task child processes alongside shared async seats and
+shared thread seats — chosen per task with explicit concurrency tuning,
+real crash containment, and monotonic fencing.
+- **Zero happy-path assumptions:** function signatures enforced as the
+wire contract from definition to read, closed error families instead of
+untyped exceptions, explicit repairable outcomes for lost network
+replies, and offline static verification before boot.
+- **Proven guarantees, not claims:** every documented guarantee names its
+precondition, its exact boundary, and the test or fault-injection run
+that proves it ([guarantees](/perennial/concepts/guarantees/)).
+- **MIT-licensed and free forever:** no Pro tier, no paid add-ons, no
+paywalled recovery or retention, and no license trap.
 
-A database belongs to one client: the core refuses a database that another client installed.
+## Execution & composition
+
+![One example program as a drawing beside its code. The graph fulfil has two nodes that are durable functions, and each one runs a graph of its own. The durable function checkout waits for a signal, starts the graph fulfil and a second function, and waits for both.](../../assets/readme/composition.png)
+
+- **First-class background tasks:** enqueue single tasks or batches
+directly without wrapping simple work inside a workflow.
+- **Declarative workflow graphs:** declare nodes, dependencies, failure
+handlers, and success rules when the shape of the work is known up front.
+Downstream nodes can take an upstream failure as typed input and act on
+it.
+- **Durable functions:** write ordinary async or blocking code whose
+steps (inline or queued), sleeps, signals, and child runs are recorded in
+PostgreSQL. At an unresolved wait, the function suspends and holds no
+thread or process; when the answer arrives hours or days later, it
+replays from stored results without re-running completed work. If a code
+change makes a replay diverge, the run is quarantined for inspection
+instead of guessing.
+- **Bidirectional composition:** graphs embed durable functions as nodes,
+and durable functions start and await graphs, nesting arbitrarily deep on
+one engine.
+- **Transactional with your application data:** send tasks or start
+workflows inside your own PostgreSQL transaction so business writes and
+queued work commit or roll back together; run atomic database steps
+inside PostgreSQL; or bridge a separate application database through the
+built-in outbox relay.
+
+![One transaction writes an order and starts its workflow, with the rows that PostgreSQL holds after it. Recommended, two databases: the transaction writes the order and the call into your database, and a relay moves the call from the outbox table to the Perennial database after COMMIT. After ROLLBACK, all tables have 0 rows. Also supported, one database: on COMMIT the order row and the run row have the same transaction id. After ROLLBACK, or a crash before COMMIT, both tables have 0 rows.](../../assets/readme/transaction.png)
+
+- **Built-in coordination primitives:** idempotency keys (same key and
+input returns the same run; different input is refused as a conflict),
+per-queue and cluster concurrency caps, whole or keyed run limits,
+deduplicated signals with bounded buffers and replies, and terminal end
+hooks.
+
+## Worker architecture & crash safety
+
+![Eighteen exports run in three isolated processes of one worker, in a container with a memory limit of 1 GB. One export is too large, and the kernel kills its process after 1.85 seconds. The two exports beside it complete, a new process takes the place of the killed one, and the worker goes on. The killed attempt is on record with signal 9. In 4 of 7 runs the kernel also ended a neighbour.](../../assets/readme/crash-containment.png)
+
+- **Three execution modes inside one worker, chosen per task:**
+  - **Isolated child processes:** one task per child process. A segfault or
+  a timeout kills that child and nothing else. An out-of-memory kill ends
+  that child (and sometimes, in the same kernel event, a second one, which
+  is retried) but never the worker. The worker replaces the slot
+  immediately.
+  - **Shared async seats:** high-concurrency coroutine execution inside
+  shared child processes for I/O-bound work.
+  - **Shared thread seats:** thread seats inside shared child processes
+  for blocking or thread-safe work.
+
+![One worker declares three isolated processes, one shared async process with 64 seats and one shared thread process with 16 seats. Its process tree during a run: 67 tasks at once in 7 processes with 245 MiB of memory in total. 48 of the 64 async seats are busy, because the mail queue has a cap of 48.](../../assets/readme/execution-modes.png)
+
+- **Fine-grained concurrency control:** configure child process counts,
+seats per process, per-queue caps, cluster caps, drain deadlines, and
+periodic child recycling explicitly.
+- **Crash-before-start vs. crash-after-start detection:** Perennial
+records whether your code began before a crash. An attempt that died
+before starting returns to the queue; one that began retries only if your
+retry policy allows it, because side effects may already have happened.
+- **Solo probation after unexplained shared-child deaths:** when a shared
+child process dies unexpectedly, each affected run retries alone in an
+isolated process so one bad task cannot repeatedly kill healthy
+neighbors.
+- **Heartbeats, leases, and monotonic fencing tokens:** if a worker dies,
+its children stop with it. If a worker freezes, its heartbeats stop,
+another worker marks its attempts lost, and late writes from the old
+attempt are refused. Every subsequent attempt receives a strictly greater
+fencing token you can pass to your own external stores.
+- **Explicit retry boundary:** a retry never starts while an earlier
+attempt still runs on a live worker, and a durable function never
+advances while its previous wake-up still runs. That covers awaited work
+and child tasks on the seat; a detached thread or subprocess that user
+code spawns and does not wait for is outside that promise.
+
+![Worker A sends an UPDATE with token 1 and freezes while the request is on its way. Attempt 1 is declared lost, and worker B writes the row with token 2. Three seconds later the old request arrives, and PostgreSQL answers UPDATE 0: the row keeps token 2 and has one write.](../../assets/readme/fencing.png)
+
+## Doom, with every second on record
+
+<video controls autoplay loop muted playsinline width="1100" height="732" poster={doomFirstFrame.src} aria-label="A recording of the Doom arena. One page shows your match beside the matches of six bots, the two recorders and the two PostgreSQL servers. kill -9 ends one recorder, then the other one, then the PostgreSQL primary. Your game goes on each time, and the matches that waited catch up. At the end, the kills in the database and the kills in a replay of every match are the same number.">
+  <source src={doomArena} type="video/mp4" />
+</video>
+
+You play Doom beside six bots, and your game never waits for Perennial. A
+durable function per match plays the same input on its own copy of the
+game, checks that both copies agree, and writes each second as one row in
+PostgreSQL.
+
+Then `kill -9` ends one of the two workers that record, then the other
+one, then the PostgreSQL primary. A match that a killed worker held waits
+for the takeover; the others go on with the worker that is left. When no
+worker is left, the seconds wait in the database until one is back.
+
+At the end, one SQL query counts the kills, and a replay of every match
+counts them again. The numbers are equal, with no second lost and none
+recorded twice.
+
+<sub>Freedoom game data, doomgeneric engine.</sub>
+
+## Contracts, failure model & verification
+
+![The network goes down after PostgreSQL committed the run of a send and before the reply arrives. After 5 seconds the app gets MaybeSent with the run id, calls app.repeat, and gets Sent with the same run id. The tables hold one run and one charge.](../../assets/readme/lost-reply.png)
+
+- **The signature is the wire contract:** input and return types are
+checked at definition, at send, at return, and on read. Wiring
+incompatible outputs to inputs in a workflow fails statically, not
+halfway through a production run.
+- **Closed outcomes instead of hidden exceptions:** every task returns a
+typed value or a declared error code; every engine call returns a closed
+set of outcomes separating database outages, timeouts, contract
+violations, refusals, and business errors. Retries target exact codes.
+Neither a human nor an AI coding agent can swallow a failure behind a
+catch-all.
+- **Honest three-way network writes:** when a network reply drops in
+flight, Perennial returns an explicit unknown outcome rather than
+guessing. Because the run ID is chosen before the first attempt,
+repeating the call settles it safely without creating a second job.
+- **Offline static checks (`perennial check`):** validates tasks, queues,
+retry policies, and workflow graphs in CI with no worker and no database
+— running graph builders on example inputs and reporting compiler-style
+error codes, source locations, and fixes. Workers and schedulers refuse
+to boot on an invalid configuration.
+- **Deterministic test runtime (`TestRuntime`):** runs the real Rust core
+against a real PostgreSQL instance in a single process with a virtual
+clock and injectable crash points, so you can test races, timeouts, and
+mid-step crashes without running a worker fleet.
+
+![A graph gives the task ship the value of the task charge, but ship does not wait for charge. perennial check refuses it with no worker and no database: the output names the code NODE_INPUT_NOT_A_DEPENDENCY, the place orders.py:39:15, which is marked in the code, and the fix.](../../assets/readme/static-check.png)
+
+## Performance
+
+Measured on PostgreSQL 18 with `fsync = on` and `synchronous_commit = on`
+(3 cores for PostgreSQL, 4 cores for workers/engine, 0 lost and 0
+duplicate executions — [full benchmark report](/perennial/benchmarks/)):
+
+![Durable runs per second with 8 and with 96 runs open, 10 steps in each run, every engine with its Python client. The bars show the engines that record every step before it runs: Perennial 0.9.0 with inline steps 238 and 272, which is 4.60 and 4.45 times the speed of Temporal's activities, Perennial with queued steps 64.1 and 115, Temporal 1.33.0 with activities 51.9 and 61.2, Hatchet 15.2 and 25.8. Perennial records every attempt from before it starts; Temporal's history has the last attempt, written at the end. DBOS, Temporal local activities and Inngest record a step only after it ends and are not in this comparison.](../../assets/readme/durable-throughput.png)
+
+What is on record for one step, and what a crash does to it:
+
+| | Perennial, inline step | Temporal, activity (its most durable form) |
+|---|---|---|
+| **Before the step runs** | The step, its input, its first attempt and a started event | The [scheduled activity](https://docs.temporal.io/references/events#activitytaskscheduled), with its input, timeouts and retry policy |
+| **While it runs** | Which attempt runs, and since when | No start in its history: it is written [only when the activity closes](https://docs.temporal.io/references/events#activitytaskstarted). The current attempt is in its workflow state |
+| **A committed step survives a crash** | Yes | Yes |
+| **Attempt history** | Every attempt, with its start, end and cause (immutable) | [Only the last attempt](https://docs.temporal.io/references/events#activitytaskstarted) (mutable) |
+| **Crash semantics** | A recorded loss, retried only if your retry policy lists its code. A worker that loses its beat stops itself before its work goes to another worker. Each attempt has a fencing token | Runs again [after its timeout](https://docs.temporal.io/encyclopedia/detecting-activity-failures#start-to-close-timeout). The default retry policy has [no attempt limit](https://docs.temporal.io/encyclopedia/retry-policies#maximum-attempts) |
+| **Durability with your data** | One commit in your own PostgreSQL database: a workflow start in your transaction, and a database step with your rows | A [separate service](https://docs.temporal.io/temporal-service): your commit and the workflow start are two writes |
+| **Speed** (runs/s, 10 steps each) | **238 runs/s** at 8 runs open, **272** at 96 (**4.60×** and **4.45×**) | 51.9 runs/s at 8 runs open, 61.2 at 96 (with raised request limits) |
+
+- **10-step inline durable workflows:** **238 runs/s** at 8 open runs and
+**272 runs/s** at 96. That is **4.60×** and **4.45×** the speed of Temporal
+1.33.0's activities, with the record that the table above shows.
+- **10-step queued durable workflows:** **64.1 runs/s** at 8 open runs
+(**1.24×** Temporal's 51.9 runs/s) and **115 runs/s** at 96 open runs
+(**1.88×** Temporal with raised limits, **4.45×** Hatchet Lite).
+- DBOS, Temporal local activities and Inngest record a step only after it
+ends. They are not in this comparison; their runs are on the [benchmark
+page](/perennial/benchmarks/).
+- **No work, 8 processes × 1 job each (20,000 jobs):** **8,155 jobs/s**
+steady with the Rust client, **the fastest of the 10 libraries measured**,
+on Redis or PostgreSQL. The Python client has 6,384 jobs/s and the
+TypeScript client 5,325: **every client is faster than every other
+PostgreSQL queue** in this test. All run on isolated processes and store
+full results in PostgreSQL.
+- **No work, 8 processes × 100 jobs each (20,000 jobs):** **19,729
+jobs/s** steady with the Rust client, 19,442 with Python and 19,020 with
+TypeScript, on shared async seats, storing full results in PostgreSQL —
+faster than Huey, Taskiq and Celery on Redis, and Procrastinate on
+PostgreSQL.
+
+![Jobs per second on 8 processes with one job each: Perennial 0.9.0 with the Rust client on PostgreSQL 8,155, ArdiQ 1.2.1 on Redis 7,578, Perennial 0.9.0 with the Python client on PostgreSQL 6,384, Perennial 0.9.0 with the TypeScript client (Bun) on PostgreSQL 5,325, Procrastinate 3.11.0 on PostgreSQL 3,304, Procrastinate 3.12.0 on PostgreSQL 3,182, Dramatiq 2.2.1 on Redis 2,202, Taskiq 0.13.0 on Redis 2,118, AsyncTasQ 1.7.0 on Redis 1,822, Celery 5.7.0 on Redis 1,429, pgqueuer 2.0.0 on PostgreSQL 1,353, pgqueuer 2.4.0 on PostgreSQL 1,288, RQ 3.0.0 on Redis 549, Huey 3.5.4 on Redis 399.](../../assets/readme/queue-throughput.png)
+
+**More work from each server you pay for.** Perennial records every step
+before it starts and after it ends, and still needs little CPU and little
+worker memory:
+
+- **Inline durable steps** run in the process of the function and use 2.75 ms
+of CPU per step at 8 open runs and 2.82 ms at 96. Temporal's activities go
+to a worker and use 17.3 and 17.7 ms: **6.3×** as much.
+- **Dispatched durable steps** use the least CPU of the engines that record
+every step before it runs: 10.3 and 7.93 ms per step, against 17.3 and 17.7
+for Temporal's activities, and 47.4 and 33.1 for Hatchet.
+- **The Python workers** need the least memory of the same engines, each with
+its Python SDK: 222 to 286 MiB, against 333 to 385 for Temporal's activities
+and 838 to 851 for Hatchet.
+- **The Rust client** has the lowest worker memory in every benchmark,
+durable and queue: 46 to 152 MiB.
+
+CPU is the time of the workers and the servers together. Memory is that of
+the workers, with shared pages counted once.
+
+## Operations, visibility & clients
+
+- **PostgreSQL 16–18 is the only server:** no Redis, no separate workflow
+cluster, no external visibility store. Time-partitioned tables retire
+expired history by detaching partitions instead of vacuum-heavy bulk
+deletes.
+- **Embedded web UI & JSON API:** ships inside the client library and
+mounts directly in your own server (ASGI in Python; `WebUi.handle` in
+TypeScript and Rust). Reads the exact same PostgreSQL tables your workers
+write — tasks, attempts, workflow graphs, durable turns, signals,
+quarantines, run limits, schedules, workers, and health — with no sidecar
+or exporter.
+- **Observability built in:** durable event feed, Prometheus metrics,
+structured logs, and OpenTelemetry trace propagation.
+- **High-availability schedules:** run as many schedulers as you want.
+Each fire time takes a lock in PostgreSQL and derives one fixed run ID,
+so two schedulers never double-fire a slot.
+- **One Rust core, three clients:** Python, TypeScript (Node and Bun),
+and Rust share one Rust engine and one specification checked across all
+three clients. A database belongs to one client language; the core
+refuses a database installed by another.
+
+![The web UI shows a graph run: the child run of the shipping node completed, the capture_payment node failed with PAYMENT_ALREADY_CAPTURED, and the email node still ran.](../../assets/readme/web-ui-workflow-graph.png)
+
+![The web UI shows a durable function that waits for a person: its steps are on record, and it held a seat for 6 seconds of its first 1 minute 33 seconds.](../../assets/readme/web-ui-durable-function.png)
+
+## Free forever
+
+Perennial is **MIT-licensed**. There is no Pro tier, no Enterprise
+paywall, and no license trap. Every fix and every feature ships for
+everyone, and self-hosting stays first-class.
+
+Perennial is pre-1.0. Breaking API changes can occur before 1.0 and are
+recorded in the [changelog](/perennial/changelog/).
+
+## One task, in three languages
+
+Each example defines a task, sends it and waits for its result. The Getting Started page of each client has the whole program.
+
+<Tabs syncKey="client">
+  <TabItem label="Python" icon="seti:python">
+    <PageExample page="quick-start/getting-started" lang="python" title="tasks.py" />
+    <PageExample page="quick-start/getting-started" lang="python" title="producer.py" />
+
+    [Getting Started (Python)](/perennial/quick-start/getting-started/)
+  </TabItem>
+  <TabItem label="TypeScript" icon="seti:typescript">
+    <PageExample page="typescript/quick-start/getting-started" lang="ts" title="tasks.ts" />
+    <PageExample page="typescript/quick-start/getting-started" lang="ts" title="producer.ts" />
+
+    [Getting Started (TypeScript)](/perennial/typescript/quick-start/getting-started/)
+  </TabItem>
+  <TabItem label="Rust" icon="seti:rust">
+    <PageExample page="rust/quick-start/getting-started" lang="rust" />
+
+    [Getting Started (Rust)](/perennial/rust/quick-start/getting-started/)
+  </TabItem>
+</Tabs>
+
+## The docs
 
 <CardGrid>
-  <LinkCard title="Get Started" href="/perennial/quick-start/getting-started/" description="Install Perennial and run your first task" />
-  <LinkCard title="Concepts" href="/perennial/concepts/architecture/" description="How workers, PostgreSQL and workflows fit together" />
-  <LinkCard title="Web UI" href="/perennial/monitoring/web-ui-overview/" description="Live state, history and errors of your tasks and workflows" />
-  <LinkCard title="View on GitHub" href="https://github.com/suleymanozkeskin/perennial" description="Source code and contributions" />
+  <LinkCard title="Shared Behaviour" href="/perennial/concepts/architecture/" description="The behaviour and the guarantees of the core, for every client" />
+  <LinkCard title="Python API" href="/perennial/quick-start/getting-started/" description="The Python package perennial-engine, imported as perennial" />
+  <LinkCard title="Rust API" href="/perennial/rust/" description="The crate perennial-engine, imported as perennial" />
+  <LinkCard title="TypeScript API" href="/perennial/typescript/" description="The npm package perennial-engine, for Node and Bun" />
 </CardGrid>
 
-## What you get
-
-<CardGrid stagger>
-  <FeatureCard title="The signature is the contract" icon="/perennial/icons/shield-check.svg" href="/perennial/quick-start/getting-started/" description="The types of the input and the result are the contract of a task. Perennial holds every value to them for the whole life of a run, and a call returns an outcome for each expected failure instead of raising." />
-  <FeatureCard title="Graphs and durable functions, one engine" icon="/perennial/icons/network.svg" href="/perennial/quick-start/first-durable-function/" description="Declare the nodes of a graph, or write a durable function as ordinary async code that suspends at a wait and replays. Both run on the same engine, and each can start the other as a child." />
-  <FeatureCard title="Three execution modes" icon="/perennial/icons/cpu.svg" href="/perennial/quick-start/running-a-worker/" description="Run a task on an async seat or a thread seat of a shared child process, or alone in an isolated child process. A crash or a timeout ends the seat or the child, not the worker." />
-  <FeatureCard title="No unclear state" icon="/perennial/icons/postgresql.svg" href="/perennial/concepts/task-lifecycle/" description="Every state of a run is a row in PostgreSQL, except a result between the return of the body and its commit. Work is claimed under a lease, and a fencing token stops a lost attempt from writing." />
-  <FeatureCard title="Monitoring comes with it" icon="/perennial/icons/activity.svg" href="/perennial/monitoring/web-ui-overview/" description="The web UI is a page and an API that you mount in your own server (an ASGI app in Python) and that reads the same records the workers write. It needs no agent or exporter. Health, workers, queues, run limits and schedules are also calls in code." />
-  <FeatureCard title="No invalid boot" icon="/perennial/icons/circle-check.svg" href="/perennial/cli/" description="perennial check validates the definitions with no worker and no database, and replays each graph builder on its example inputs. A worker with an invalid configuration does not start." />
-  <FeatureCard title="Many schedulers, one fire" icon="/perennial/icons/clock.svg" href="/perennial/scheduling/scheduler-overview/" description="Run a scheduler in every worker for high availability. The run id of a fire comes from the schedule and the fire time, so a fire time makes one run." />
-</CardGrid>
-
-## Quick Example
-
-One file defines a task, builds the app of a worker and, when you run it, sends the task and waits for the result. A worker serves it with `perennial worker app:app`.
-
-```python title="app.py"
-import asyncio
-import os
-from dataclasses import dataclass
-from datetime import timedelta
-
-import perennial
-from perennial import (
-    AsyncAttempt,
-    AsyncPerennial,
-    Completed,
-    Database,
-    Definitions,
-    Err,
-    Execution,
-    NotCompleted,
-    Ok,
-    Sent,
-    SharedAsyncProcesses,
-    TaskResult,
-    Worker,
-)
-
-
-@dataclass(frozen=True)
-class Pair:
-    a: int
-    b: int
-
-
-@perennial.task("add_numbers", execution=Execution.SHARED, timeout=timedelta(seconds=15))
-async def add_numbers(attempt: AsyncAttempt, input: Pair) -> TaskResult[int]:
-    return Ok(input.a + input.b)
-
-
-app_or_error = AsyncPerennial.create(
-    Definitions(tasks=(add_numbers,)),
-    database=Database(url=os.environ["DATABASE_URL"]),
-    worker=Worker(
-        "worker-1",
-        shared_async=SharedAsyncProcesses(count=1, seats_per_process=8, max_drain_time=timedelta(seconds=30)),
-    ),
-)
-match app_or_error:
-    case Ok(app):
-        pass
-    case Err(error):
-        raise SystemExit(f"invalid Perennial config: {error.problems}")
-
-
-async def main() -> None:
-    async with app:
-        match await app.send(add_numbers, Pair(a=5, b=3)):
-            case Sent(run):
-                pass
-            case other:
-                raise SystemExit(f"not sent: {other}")
-        match await app.wait(run, max_wait=timedelta(seconds=30)):
-            case Completed(total):
-                print(total)
-            case NotCompleted(reason):
-                print(f"task did not complete: {reason.code}")
-            case other:
-                raise SystemExit(f"wait gave {other}")
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-```
-
-```bash
-export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/perennial
-perennial worker app:app    # terminal 1
-python app.py             # terminal 2
-```
-
-```text
-8
-```
-
-## For AI agents
-
-[`llms.txt`](/perennial/llms.txt) lists every page of these docs with its summary; [`rust/llms.txt`](/perennial/rust/llms.txt) and [`typescript/llms.txt`](/perennial/typescript/llms.txt) list the pages of each client.
+For AI agents: [`llms.txt`](/perennial/llms.txt) lists every page of these docs with its summary; [`rust/llms.txt`](/perennial/rust/llms.txt) and [`typescript/llms.txt`](/perennial/typescript/llms.txt) list the pages of each client.
