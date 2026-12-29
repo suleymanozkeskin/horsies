@@ -1112,15 +1112,14 @@ async def _execute_client_l3_start_row(env: FaultEnv, client: L37Client, *, row_
     spec = _build_client_spec(env, client)
     fault_label = (
         f'{spec.display_name} worker downstream reset_peer '
-        f'(toxicity={L3_START_RESET_TOXICITY}) hitting perennial_start_attempt reply after commit'
+        f'(toxicity={L3_START_RESET_TOXICITY}) hitting the replies to the begin of claimed tasks after commit'
     )
     invariant_label = (
         f'{spec.display_name}: no task ends FAILED (ATTEMPT_LOST_WITH_WORKER) with zero body runs; '
         'every task runs its body once and completes'
     )
     precondition_label = (
-        f'{spec.display_name} worker container built and created with --metrics-listen; '
-        'perennial_release_unstarted_attempt active'
+        f'{spec.display_name} worker container built and created with --metrics-listen'
     )
     if not _prepare_client_environment(
         env,

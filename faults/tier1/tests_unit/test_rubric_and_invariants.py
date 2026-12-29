@@ -1163,10 +1163,10 @@ def test_decide_l07_verdict_all_outcomes() -> None:
     assert _merge_child_state(ChildProcState.GONE, ChildProcState.RUNNING) is ChildProcState.GONE
     assert _merge_child_state(ChildProcState.RUNNING, ChildProcState.PROBE_FAILED) is ChildProcState.PROBE_FAILED
 
-    # Manifest notes for all 3 L7 entries include explicit W/I/RB values and state fast can never be GREEN.
+    # Manifest notes for all 3 L7 entries state that only default-bounds can be GREEN, and why.
     manifest_text = (REPO_ROOT / 'faults' / 'manifest.toml').read_text(encoding='utf-8')
-    assert manifest_text.count('fast can never be GREEN') == 3
-    assert manifest_text.count('W-I=24s <= RB=25s') == 3
+    assert manifest_text.count('Only default-bounds can be GREEN') == 3
+    assert manifest_text.count('on fast, self_stop_after is 25 s') == 3
 
 
 def test_l07_sample_worker_and_child_state_handles_409_exit_race() -> None:
@@ -6780,8 +6780,8 @@ def test_l1_lock_l5_l7_manifest_entries_registered() -> None:
     assert l7_frozen['runner'] == 'harness-row'
     assert l7_frozen['client'] == 'python'
     assert l7_frozen['requires'] == ['docker-toxiproxy', 'profile=default-bounds']
-    assert 'Shared L7 row verdict' in l7_frozen['note']
-    assert 'observed exit 5' in l7_frozen['note']
+    assert 'One verdict for two cases' in l7_frozen['note']
+    assert 'exit code 5' in l7_frozen['note']
 
 
 def test_decide_l05_run_lease_phases_all_paths() -> None:
