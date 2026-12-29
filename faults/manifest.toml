@@ -1063,6 +1063,28 @@ kind = "LINK"
 note = "Live workers, isolated and shared async: a worker is stopped with SIGSTOP in its body, its attempt ends as lost, and an operator reruns the task. The late write of the frozen attempt has the same attempt number as the rerun and a smaller token, and the store refuses it."
 
 [[entry]]
+cell = "fencing-token/across-reruns"
+guarantee = "fencing-token"
+client = "rust"
+runner = "cargo"
+id = "perennial-test-worker --exact the_fencing_token_of_a_rerun_is_above_every_attempt_before_it_in_the_chain"
+requires = ["postgres-createdb"]
+kind = "LINK"
+cargo_target = "layer1_tasks"
+cargo_manifest = "clients/rust/tests/worker/Cargo.toml"
+note = "Live worker, isolated: a sent run, its rerun and the rerun of that rerun have one operation key, and the token of each body start is greater than all before it."
+
+[[entry]]
+cell = "fencing-token/across-reruns"
+guarantee = "fencing-token"
+client = "typescript"
+runner = "ts-e2e"
+id = "clients/typescript/tests/e2e/scenarios/test_tok_01_rerun_tokens.test.ts::tok_01_each_rerun_outranks_every_attempt_before_it_and_the_store_refuses_their_late_writes"
+requires = ["postgres-createdb"]
+kind = "LINK"
+note = "Live worker, isolated and shared async: the chain of a run and two reruns, and a fenced store that refuses the late write of each earlier attempt."
+
+[[entry]]
 cell = "fencing-token/not-in-a-run"
 guarantee = "fencing-token"
 client = "core"

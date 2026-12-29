@@ -151,3 +151,65 @@ impl Task for FenceRetry {
         }
     }
 }
+
+/// The attempts of one run of [`FenceChain`].
+pub const CHAIN_ATTEMPTS: u32 = 2;
+/// The body starts of one token that fail: all attempts of a sent run and of
+/// its first rerun.
+pub const CHAIN_FAILED_STARTS: u32 = 2 * CHAIN_ATTEMPTS;
+
+/// One body start of [`FenceChain`], as it stands in the marker of the chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainStart {
+    pub operation_key: String,
+    pub attempt: u32,
+    pub fencing_token: u64,
+}
+
+/// The marker that holds one line for each body start of the chain `token`.
+pub fn chain_marker(token: &str) -> String {
+    format!("{token}-chain")
+}
+
+/// Fails its first [`CHAIN_FAILED_STARTS`] body starts of a token and
+/// completes the next one. A sent run and its first rerun fail, and the rerun
+/// of that rerun completes.
+pub struct FenceChain;
+#[perennial::task]
+impl Task for FenceChain {
+    const NAME: &'static str = "e2e_fence_chain";
+    type Input = TokenInput;
+    type Output = u32;
+    type Error = FenceCode;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Isolated, Duration::from_secs(30))
+            .queue(DEFAULT_QUEUE)
+            .cancel_grace(Duration::from_secs(2))
+            .retry(Retry::fixed(CHAIN_ATTEMPTS, Duration::from_secs(1)).on(FenceCode::TRANSIENT))
+            .retention(Retention::days(7))
+    }
+    async fn run(attempt: Attempt, input: TokenInput) -> Result<u32, AttemptStop<FenceCode>> {
+        let start = ChainStart {
+            operation_key: attempt.operation_key().to_owned(),
+            attempt: attempt.number(),
+            fencing_token: attempt.fencing_token(),
+        };
+        let line = serde_json::to_string(&start).map_err(|e| FenceCode::MarkerFailed {
+            detail: e.to_string(),
+        })?;
+        let number = markers::next_attempt(&input.token)
+            .and_then(|number| {
+                markers::append_line(&chain_marker(&input.token), &line).map(|()| number)
+            })
+            .map_err(|e| FenceCode::MarkerFailed {
+                detail: e.to_string(),
+            })?;
+        if number <= CHAIN_FAILED_STARTS {
+            return Err(FenceCode::Transient {
+                detail: format!("start {number}"),
+            }
+            .into());
+        }
+        Ok(number)
+    }
+}

@@ -23,6 +23,7 @@ import { program as fleetChurnProgram, workerName as fleetChurnWorkerName, worke
 import { program as parkedStepProgram, workerName as parkedStepWorkerName, workerProfile as parkedStepWorkerProfile } from "./programs/parked_step.ts";
 import { mixedSurfaceWorker, program as surfaceOpsProgram } from "./programs/surface_ops.ts";
 import { program as joinsProgram, workerName as joinsWorkerName, workerProfile as joinsWorkerProfile } from "./programs/joins.ts";
+import { program as rerunTokensProgram, workerName as rerunTokensWorkerName, workerProfile as rerunTokensWorkerProfile } from "./programs/rerun_tokens.ts";
 import { program as refundsProgram, workerName as refundsWorkerName, workerProfile as refundsWorkerProfile } from "./programs/refunds.ts";
 import { program as reviewsProgram, workerName as reviewsWorkerName, workerProfile as reviewsWorkerProfile } from "./programs/reviews.ts";
 import { program as mixClaimsProgram, workerName as mixClaimsWorkerName, workerProfile as mixClaimsWorkerProfile } from "./programs/claims.ts";
@@ -1235,6 +1236,15 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = fleetWorkerProfile(mode);
       workerName = fleetWorkerName(mode);
+      break;
+    }
+
+    case "rerun_tokens": {
+      const ported = portedMode(mode);
+
+      definitions = rerunTokensProgram(ported).definitions;
+      profile = rerunTokensWorkerProfile(ported);
+      workerName = rerunTokensWorkerName(ported);
       break;
     }
 
