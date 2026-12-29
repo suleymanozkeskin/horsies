@@ -14,7 +14,7 @@ This page states a guarantee only when a test proves it. Each row gives the guar
 
 Read this page before you depend on a guarantee. Read it again before a change to your replication, failover or worker stop settings.
 
-A guarantee holds only under its precondition. The section [Proven by the Fault Harness](#proven-by-the-fault-harness) gives the behaviour in an outage and a failover. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
+A guarantee holds only under its precondition. The section [Proven by Core Tests](#proven-by-core-tests) has claims about the engine itself. The section [Proven by the Fault Harness](#proven-by-the-fault-harness) gives the behaviour in an outage and a failover. The section [Not Proven](#not-proven) lists the intended behaviour that has no proof that ran. Do not depend on an item of that section as a guarantee.
 
 ## What the Guarantees Cover
 
@@ -51,7 +51,7 @@ Words for the status:
 
 A claim with no test that ran and passed is not in a table. It is in [Not Proven](#not-proven).
 
-The status states the Python client only. Tests of the core, of the Rust client and of the TypeScript client are named under [Named, Not Run](#named-not-run). They give no status.
+The status states the Python client only. Core tests that ran are under [Proven by Core Tests](#proven-by-core-tests). Other tests of the core, and the tests of the Rust client and of the TypeScript client, are named under [Named, Not Run](#named-not-run). They give no status.
 
 ## Kinds of Proof
 
@@ -66,7 +66,7 @@ The status states the Python client only. Tests of the core, of the Rust client 
 
 - The Python tests in the [Proof Index](#proof-index) ran on 2026-12-18 from `clients/python` in the 0.9.0 tree, one test at a time, against PostgreSQL 18.2 on macOS arm64 with Python 3.13.5.
 - The fault harness ran on 2026-12-28, in the CI run [52396623062](https://github.com/suleymanozkeskin/perennial/actions/runs/52396623062). Its results are in [Proven by the Fault Harness](#proven-by-the-fault-harness).
-- The core tests, the Rust tests and the TypeScript tests did not run for this page. They are named, with no result.
+- The core tests under [Proven by Core Tests](#proven-by-core-tests) ran on 2026-12-29. The other core tests, the Rust tests and the TypeScript tests did not run for this page. They are named, with no result.
 - Rows marked "Proven by scenario" name live-worker scenario tests. They were not rerun for this page.
 
 To run one Python proof:
@@ -483,6 +483,53 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Durable function | `durable function: newSegment, patchApplies, now/newId/record, EndRequest + app.requestEnd, declared workflow error` | `clients/typescript/tests/integration/durable_and_graph.test.ts` |
 | Caller transaction | `CallerTransaction: COMMIT (send, start, sendBatch, sendBatchKeyed, startBatch, signal, rerun, rerunKeyed + HeldCall.parse) and ROLLBACK (zero rows + CALL_NOT_COMMITTED)` | `clients/typescript/tests/integration/caller_tx_and_subsurfaces.test.ts` |
 | Live worker | `durable_order: the live worker takes the order to the payment wait, takes the signal and replies (ported waitFirst form)` | `clients/typescript/tests/e2e/spec_programs_live.test.ts` |
+
+## Proven by Core Tests
+
+These rows are about the engine, so they hold for the three clients. Each test runs the engine on a real PostgreSQL server. The tests of `inline-step-lost` also run a real worker with its child processes. The row `worker-stops-before-takeover` also has three rows of the [fault harness](#proven-by-the-fault-harness), which run whole workers in containers.
+
+| Condition | Value |
+| --------- | ----- |
+| Run | 2026-12-29, `cargo test -p perennial-core --lib` with the names below. All passed |
+| Commit | `d7e438b9ef` of the branch `0.9.1` |
+| Servers | PostgreSQL 18.7 on Linux x86_64 |
+| Compiler | rustc 1.100.1 |
+| Fault rows | `L21`, `L25-past-bound` and `L49-past-span` on the same commit and day: Python workers, `self_stop_after` 150 s (the default is 120 s). All `GREEN` |
+
+| Id | Promise ids | Guarantee | Precondition | Not covered by the proof |
+| -- | -- | --------- | ------------ | ---------------- |
+| <a id="guarantee-inline-step-lost"></a>`inline-step-lost` | `D07p`, `D11p` | When the child process of an inline step dies while the step runs, the next turn of the function records the attempt as lost: with the code of the loss, the worker, the claim and begin times, and the signal that ended the process. The step runs again only when its retry policy names that code. Without such a policy it ends with the code after one attempt, and the function reads the failure. A step that still runs at the drain deadline of a stopping worker is recorded in the same way, as `ATTEMPT_LOST_AT_WORKER_SHUTDOWN`. | A worker that serves the function runs its next turn. | A kill of the whole worker, or a network cut, while an inline step runs. |
+| <a id="guarantee-late-write-refused"></a>`late-write-refused` | `E1`, `C20` | A write to the Perennial tables with a claim that is no longer held changes nothing. This holds for the end of a task, a published value, a send from the body, the end of an inline step, a database step with its SQL, and the return of a durable function. When a worker ends two tasks while recovery ends the work of that worker, each task ends once or is retried once, in every order of their statements with at most two preemptions. | None. | A chunk of live output. A write to another system: use the [fencing token](/perennial/concepts/fencing-token/). |
+| <a id="guarantee-worker-stops-before-takeover"></a>`worker-stops-before-takeover` | `L1`, `L5`, `L17` | A worker that cannot confirm its heartbeat stops itself before recovery gives its attempts to another worker. Recovery declares a worker dead only after the [death span](/perennial/workers/heartbeats-recovery/#the-reaper), which is longer than `self_stop_after`. A worker that keeps beating is not declared dead. | The process of the worker runs. A process that is frozen as a whole, for example by a paused virtual machine, cannot stop itself. When it runs again, its late writes are refused: see `late-write-refused`. | A body that still runs when its worker stops: in the three fault rows the bodies had returned and the worker held their results. |
+
+The tests of `inline-step-lost` are in `core/src/worker/from_manifest/loss_tests.rs`:
+
+- `an_inline_step_whose_child_dies_is_recorded_lost_by_the_next_wake_up_with_the_code_of_the_loss`
+- `an_inline_step_lost_with_a_code_its_policy_does_not_name_ends_with_that_code_and_runs_once`
+- `an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown`
+- `an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown`
+
+The tests of `late-write-refused` are below `core/src/`:
+
+- `broker/end_kind_tests.rs`: `ended_by_worker_ends_a_begun_attempt_and_refuses_a_stale_claim_generation`
+- `broker/task_contract_tests.rs`: `a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing`
+- `sql_tests/v57/races/late_calls.rs`: `a_call_of_an_attempt_that_a_retry_replaced_writes_nothing` and `a_call_of_an_attempt_that_a_drain_gave_back_writes_nothing`
+- `workflow_engine/durable/claim_fence_tests.rs`: `an_inline_step_whose_wake_up_lost_its_claim_stops_at_its_next_check_and_writes_nothing` and `a_database_step_of_a_wake_up_that_lost_its_claim_rolls_back_its_sql_and_its_step`
+- `workflow_engine/durable/return_settle_tests.rs`: `a_return_whose_wake_up_lost_its_claim_writes_no_ending`
+- `sql_tests/v57/races/explore/pairs/end_reap.rs`: `a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once`, which walked all 14 orders
+
+The tests of `worker-stops-before-takeover` are below `core/src/worker/`:
+
+- `liveness/tests.rs`: `watchdog_self_stops_when_beats_blocked_while_main_pool_remains_healthy`
+- `from_manifest/death_span_tests.rs`: `the_attempt_of_a_dead_worker_ends_within_the_death_span_and_a_few_beat_intervals` and `a_worker_that_keeps_beating_is_not_declared_dead_at_the_short_wake_interval`
+
+In the three fault rows the database is away for longer than the worker can wait. Each worker had to stop between 119 s and 152.75 s after the start of the outage:
+
+| Row | Fault | Workers stopped after | Then |
+| --- | ----- | --------------------- | ---- |
+| `L21` | The database refuses connections | 147.1 s | No other worker recovered an attempt before the stop |
+| `L25-past-bound` | The primary is killed and its synchronous standby is promoted, with an outage of 160.0 s | 132.0 s | Recovery ended the 2 attempts after the stop and after the failover |
+| `L49-past-span` | A failover under load, with an outage of 182.9 s | 147.7 s to 148.4 s, 4 workers | Recovery ended all 32 attempts, and each task had one attempt |
 
 ## Proven by the Fault Harness
 
