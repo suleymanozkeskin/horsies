@@ -53,6 +53,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, DeadlineCause, RunEndKind, SeatEndCode};
+pub use crate::core::cut_text::truncate_utf8_to_bytes;
 use crate::core::defaults::{
     DECLARED_ERROR_CODE_MAX_BYTES, END_BATCH_MAXIMUM, ERROR_MESSAGE_MAXIMUM,
 };
@@ -693,19 +694,6 @@ impl From<TerminalizationError> for BrokerError {
 pub(crate) fn stored_error_message(message: &str) -> String {
     let storable = message.replace('\0', "\u{FFFD}");
     truncate_utf8_to_bytes(&storable, ERROR_MESSAGE_MAXIMUM)
-}
-
-/// Truncates `text` on a valid UTF-8 character boundary so its byte length is
-/// at most `max_bytes`.
-pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_owned();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 struct PreparedEndItem<'item> {
@@ -3171,8 +3159,6 @@ mod tests {
             prepare_items(None, &dups, EndBatchOptions::default()),
             Err(TerminalizationError::DuplicateTaskRunId { task_run_id }) if task_run_id == dup_id
         ));
-
-        assert_eq!(truncate_utf8_to_bytes("ééé", 3), "é");
     }
 
     /// Ending an attempt that held a permit of its queue tells the workers of the
