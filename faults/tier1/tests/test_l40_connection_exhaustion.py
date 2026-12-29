@@ -1,7 +1,7 @@
 """Fault Row L40: PostgreSQL ``max_connections`` exhaustion during load.
 
-Covers cells ``worker-fails-closed/conn-exhaust`` and
-``connection-bounds/exhaust`` with two consecutive subcases against real
+Covers cells ``L5/conn-exhaust`` and
+``L5/exhaust`` with two consecutive subcases against real
 PostgreSQL ``max_connections`` saturation (counted at the server via
 ``pg_stat_activity`` against ``max_connections - reserved_connections`` and
 confirmed with ``SQLSTATE 53300``):

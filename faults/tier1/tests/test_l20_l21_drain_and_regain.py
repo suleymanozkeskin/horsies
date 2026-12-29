@@ -1,13 +1,13 @@
 """Fault Rows L20 and L21: graceful drain on SIGTERM in outage, and past-regain-bound with held ends only.
 
-- ``L20`` (``task-end-survives-outage/sigterm-in-outage``): ``SIGTERM`` sent 1s into a short
+- ``L20`` (``L12/sigterm-in-outage``): ``SIGTERM`` sent 1s into a short
   ``db.refuse`` outage (fast 3s / default-bounds 15s) while 4 ``ISOLATED`` tasks hold their ends
   in parent ``HeldEnds`` (verified via public ``perennial_finalize_held_ends == 4`` and
   ``pg_stat_activity`` worker/session backend count == 0). Proves the worker enters its stopping
   state (public ``/livez`` / ``/readyz``) without exiting early, keeps all held ends alive through
   the remainder of the outage, commits every result once with exact value match after restore, and
   exits ``0`` within the derived ``StopBounds::worker_stop`` bound with zero restarts.
-- ``L21`` (``task-end-survives-outage/past-regain-bound``): ``db.refuse`` held longer than
+- ``L21`` (``L5/past-regain-bound``): ``db.refuse`` held longer than
   ``self_stop_after`` while the worker holds ONLY finished ends
   (``perennial_finalize_held_ends == live_tasks_at_fault == 2``, zero running child bodies). Strictly
   requires BOTH:
@@ -396,7 +396,7 @@ def _extract_error_code_str(err: TaskError[Any]) -> str:
 @pytest.mark.fault_row('L20')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
-    """Fault Row L20 (``task-end-survives-outage/sigterm-in-outage``)."""
+    """Fault Row L20 (``L12/sigterm-in-outage``)."""
     started = time.monotonic()
     timing = fault_env.timing
     is_default_bounds = timing.name == 'default-bounds'
@@ -1000,7 +1000,7 @@ async def test_l20_sigterm_in_outage(fault_env: FaultEnv) -> None:
 @pytest.mark.fault_row('L21')
 @pytest.mark.asyncio(loop_scope='session')
 async def test_l21_past_regain_bound(fault_env: FaultEnv) -> None:
-    """Fault Row L21 (``task-end-survives-outage/past-regain-bound``)."""
+    """Fault Row L21 (``L5/past-regain-bound``)."""
     started = time.monotonic()
     timing = fault_env.timing
     is_default_bounds = timing.name == 'default-bounds'

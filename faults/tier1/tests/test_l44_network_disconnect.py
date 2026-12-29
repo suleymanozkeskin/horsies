@@ -1,7 +1,7 @@
 """Fault Rows L44-net-cut, L44-silent-peer, and L44-socket: Direct network disconnect.
 
-Row ``L44-net-cut`` (cell ``no-overlapping-attempts/net-cut``) and row
-``L44-silent-peer`` (cell ``crash-detected/silent-peer``):
+Row ``L44-net-cut`` (cell ``L17/net-cut``) and row
+``L44-silent-peer`` (cell ``L2/silent-peer``):
 - Run a direct-connected worker (``worker-direct`` -> ``postgres:5432``, no
   Toxiproxy) executing an ``ISOLATED`` task (``fault_l7_blackhole``) across two
   back-to-back server-side TCP keepalive configurations:

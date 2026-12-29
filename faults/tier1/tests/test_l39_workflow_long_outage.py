@@ -1,6 +1,6 @@
 """Fault Row L39 and L39B: Long ``db.refuse`` outage and post-regain-bound claim gating.
 
-- ``L39`` (``workflow-terminates/long-outage``): Reuses the L4 four-node diamond
+- ``L39`` (``D60p/long-outage``): Reuses the L4 four-node diamond
   workflow fixture (8 diamonds = 32 tasks):
   1. Starts ``worker`` idle (``reaper`` stopped so only ``worker``'s reaper loop
      traverses ``worker-pg``).

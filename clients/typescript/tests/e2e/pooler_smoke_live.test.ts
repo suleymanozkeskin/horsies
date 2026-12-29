@@ -1,4 +1,4 @@
-// Live-worker PgBouncer transaction-mode tests for TypeScript (`pooler-support/smoke`).
+// Live-worker PgBouncer transaction-mode tests for TypeScript (`P12/smoke`).
 // Requires PERENNIAL_TEST_DATABASE_URL_TRANSACTION; runs a task and a graph through PgBouncer with
 // direct `poolerSessionUrl` matching Python's `test_pgbouncer_smoke`, and starts workers whose LISTEN goes through
 // PgBouncer, which must refuse their start.

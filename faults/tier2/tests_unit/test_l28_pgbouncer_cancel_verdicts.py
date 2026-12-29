@@ -440,7 +440,7 @@ def test_l28_compose_manifest_plan_runner_and_readme_contracts() -> None:
     entries = {e.id: e for e in loaded.value.entries if e.id in {'L28-peered', 'L28-unpeered'}}
     assert set(entries.keys()) == {'L28-peered', 'L28-unpeered'}
     for e in entries.values():
-        assert e.cell == 'pooler-support/cancel'
+        assert e.cell == 'P12/cancel'
         assert e.runner is RunnerKind.HARNESS_ROW
         assert e.requires == (Requirement.DOCKER_TIER2,)
 
